@@ -353,6 +353,28 @@ impl Snapshot {
         self.capabilities.values()
     }
 
+    /// The parent of a node; `None` for the root and for a node that does not exist.
+    #[must_use]
+    pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.nodes.get(&node).and_then(|entry| entry.parent)
+    }
+
+    #[must_use]
+    pub fn contains_node(&self, node: NodeId) -> bool {
+        self.nodes.contains_key(&node)
+    }
+
+    /// Whether `node` is `ancestor` or somewhere below it.
+    #[must_use]
+    pub fn is_at_or_below(&self, node: NodeId, ancestor: NodeId) -> bool {
+        self.path_to_root(node).any(|id| id == ancestor)
+    }
+
+    /// Every node, in no particular order.
+    pub fn node_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes.keys().copied()
+    }
+
     /// The snapshot as it would be after a change to its rows.
     pub(super) fn with(
         &self,

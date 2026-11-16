@@ -3,3 +3,8 @@
 //! tested and replayed.
 
 pub mod authz;
+pub mod builtin;
+pub mod registry;
+
+/// The product's name, in one place.
+pub const PRODUCT_NAME: &str = "PilotTree";

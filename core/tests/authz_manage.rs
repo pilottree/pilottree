@@ -405,3 +405,22 @@ fn moving_a_node_needs_both_capabilities_at_both_ends() {
         Err(Refusal::NoGrantManage(node(3)))
     );
 }
+
+#[test]
+fn the_last_owner_cannot_be_removed_as_an_account() {
+    let mut world = world();
+    let refused = Err(Refusal::NoRootManagerLeft { at: now() });
+    assert_eq!(
+        world.snapshot().check_account_removal(account(1), now()),
+        refused
+    );
+    assert_eq!(
+        world.snapshot().check_account_removal(account(2), now()),
+        Ok(())
+    );
+    world.member(9, 4);
+    assert_eq!(
+        world.snapshot().check_account_removal(account(1), now()),
+        Ok(())
+    );
+}

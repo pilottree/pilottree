@@ -169,6 +169,17 @@ impl Snapshot {
         after.require_root_manager(now)
     }
 
+    /// Whether the project would still have an owner once this account can
+    /// no longer act (disabled or deleted).
+    pub fn check_account_removal(
+        &self,
+        account: AccountId,
+        now: OffsetDateTime,
+    ) -> Result<(), Refusal> {
+        let after = self.with(|data| data.accounts.retain(|&id| id != account))?;
+        after.require_root_manager(now)
+    }
+
     /// Whether `actor` may set the AI policy of a node.
     pub fn check_ai_policy_change(
         &self,

@@ -80,7 +80,8 @@ Only a person does; an AI never.
 - **Moving a node**: `node.manage` and `grant.manage` on the node and on the
   new parent, since the move changes what the node inherits.
 - **No change may leave the project without an owner**, now or at any later
-  moment: grants that expire are taken into account.
+  moment: grants that expire are taken into account. Disabling or deleting
+  an account is such a change.
 
 ## Capabilities added to SPEC §4
 
