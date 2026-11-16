@@ -1,0 +1,205 @@
+// What is shown depends on how far signing in has got, then on the address.
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { type AuthState, ApiError, get, onReauthRequired, onSessionEnded, patch, post } from "./api";
+import { I18n, LOCALES, type Locale, initialLocale, translator, useI18n } from "./i18n";
+import { AccountPage } from "./pages/account";
+import { AdminPage } from "./pages/admin";
+import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
+import { RolesPage } from "./pages/roles";
+import { TreePage } from "./pages/tree";
+import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath } from "./ui";
+
+export interface Session {
+  account: NonNullable<AuthState["account"]>;
+  refresh: () => void;
+}
+
+export function App() {
+  const [locale, setLocaleState] = useState<Locale>(initialLocale);
+  const i18n = useMemo(() => {
+    const setLocale = (next: Locale) => {
+      localStorage.setItem("pilottree.locale", next);
+      setLocaleState(next);
+    };
+    return { locale, t: translator(locale), setLocale };
+  }, [locale]);
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+  return (
+    <I18n.Provider value={i18n}>
+      <Gate />
+    </I18n.Provider>
+  );
+}
+
+function Gate() {
+  const { t } = useI18n();
+  const path = usePath();
+  const auth = useLoad(() => get<AuthState>("/api/v1/auth/state"), []);
+  const setup = useLoad(() => get<{ initialized: boolean; recovery_pending: boolean }>("/api/v1/setup/status"), []);
+  useEffect(() => onSessionEnded(auth.reload), [auth.reload]);
+  // Once signed in, the pages for getting in have nothing left to show.
+  const signedIn = auth.data?.stage === "full";
+  useEffect(() => {
+    if (signedIn && (path === "/login" || path === "/setup" || path.startsWith("/invite/"))) navigate("/", true);
+  }, [signedIn, path]);
+
+  if (!auth.data || !setup.data) {
+    return (
+      <main className="entry">
+        <Loading of={auth.error ? auth : setup} />
+      </main>
+    );
+  }
+  const stage = auth.data.stage;
+  const refresh = () => {
+    auth.reload();
+    setup.reload();
+  };
+
+  if (stage === "enroll") return <EnrollPage onDone={refresh} />;
+  if (stage === "second_factor") return <SecondFactorPage onDone={refresh} />;
+  if (stage === "full" && auth.data.account) {
+    return <Console session={{ account: auth.data.account, refresh }} />;
+  }
+  if (path.startsWith("/invite/")) return <InvitePage token={path.slice("/invite/".length)} onDone={refresh} />;
+  if (!setup.data.initialized || (path === "/setup" && setup.data.recovery_pending)) {
+    return <SetupPage first={!setup.data.initialized} onDone={refresh} />;
+  }
+  return (
+    <LoginPage
+      onDone={refresh}
+      note={setup.data.recovery_pending ? <Link to="/setup">{t("setup.recoverLink")}</Link> : undefined}
+    />
+  );
+}
+
+function Console({ session }: { session: Session }) {
+  const { t, locale, setLocale } = useI18n();
+  const path = usePath();
+  const section = path.split("/")[1] ?? "";
+  const notifications = useLoad(() => get<{ unread: number }>("/api/v1/me/notifications"), [path]);
+
+  // The account's own language wins over the browser's, once.
+  useEffect(() => {
+    const preferred = session.account.locale;
+    if ((preferred === "en" || preferred === "zh-TW") && !localStorage.getItem("pilottree.locale")) setLocale(preferred);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const chooseLocale = async (next: Locale) => {
+    setLocale(next);
+    await patch("/api/v1/me", { locale: next }).catch(() => {});
+  };
+  const signOut = async () => {
+    await post("/api/v1/auth/logout").catch(() => {});
+    session.refresh();
+  };
+
+  const links = [
+    { to: "/", label: t("nav.tree"), on: section === "" || section === "node" },
+    { to: "/roles", label: t("nav.roles"), on: section === "roles" },
+    ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
+    {
+      to: "/account",
+      label: notifications.data?.unread ? `${t("nav.account")} (${notifications.data.unread})` : t("nav.account"),
+      on: section === "account",
+    },
+  ];
+  return (
+    <>
+      <header className="top">
+        <Link to="/" className="brand">
+          PilotTree
+        </Link>
+        <nav>
+          {links.map((link) => (
+            <Link key={link.to} to={link.to} current={link.on}>
+              {link.label}
+            </Link>
+          ))}
+        </nav>
+        <div className="who">
+          <select value={locale} onChange={(event) => chooseLocale(event.target.value as Locale)} aria-label={t("nav.language")}>
+            {LOCALES.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
+          <span className="muted">{session.account.display_name}</span>
+          <Button onClick={signOut}>{t("nav.signOut")}</Button>
+        </div>
+      </header>
+      <main className="page">
+        {section === "roles" ? (
+          <RolesPage />
+        ) : section === "admin" && session.account.platform_admin ? (
+          <AdminPage session={session} path={path} />
+        ) : section === "account" ? (
+          <AccountPage session={session} path={path} />
+        ) : (
+          <TreePage session={session} path={path} />
+        )}
+      </main>
+      <ReauthHost />
+    </>
+  );
+}
+
+/** Asks for the password and a fresh code when the server wants identity confirmed. */
+function ReauthHost() {
+  const { t } = useI18n();
+  const [pending, setPending] = useState<((confirmed: boolean) => void) | null>(null);
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const { run, busy, error, clear } = useAction();
+
+  const ask = useCallback(() => new Promise<boolean>((resolve) => setPending(() => resolve)), []);
+  useEffect(() => onReauthRequired(ask), [ask]);
+
+  if (!pending) return null;
+  const finish = (confirmed: boolean) => {
+    pending(confirmed);
+    setPending(null);
+    setPassword("");
+    setCode("");
+    clear();
+  };
+  return (
+    <Dialog title={t("reauth.title")} onClose={() => finish(false)}>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const confirmed = await run(async () => {
+            try {
+              await post("/api/v1/auth/reauth", { password, code });
+            } catch (caught) {
+              // The dialog is itself the answer to "confirm your identity".
+              if (caught instanceof ApiError && caught.code === "reauth_required") return;
+              throw caught;
+            }
+          });
+          if (confirmed) finish(true);
+        }}
+      >
+        <p>{t("reauth.why")}</p>
+        <Field label={t("entry.password")}>
+          <TextInput type="password" value={password} onChange={setPassword} autoComplete="current-password" required autoFocus />
+        </Field>
+        <Field label={t("entry.code")}>
+          <TextInput value={code} onChange={setCode} autoComplete="one-time-code" inputMode="numeric" required />
+        </Field>
+        <ErrorText error={error} />
+        <div className="actions">
+          <Button onClick={() => finish(false)}>{t("common.cancel")}</Button>
+          <Button type="submit" kind="primary" disabled={busy}>
+            {t("reauth.confirm")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

@@ -24,6 +24,21 @@ services:
       db:
         condition: service_healthy
 
+  # Node, for the web console.
+  web:
+    image: node:24-slim
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /src/web
+    volumes:
+      - ../..:/src
+      - cache:/cache
+    cpus: ${TOOLS_CPUS:-4}
+    mem_limit: ${TOOLS_MEMORY:-6g}
+    environment:
+      HOME: /cache/home
+      npm_config_cache: /cache/npm
+      npm_config_update_notifier: "false"
+
   # A throwaway PostgreSQL for the tests: nothing in it is kept.
   db:
     image: postgres:18

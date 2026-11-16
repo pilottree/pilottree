@@ -7,8 +7,9 @@ export CARGO_DENY_VERSION ?= 0.21.0
 COMPOSE := docker compose -f deploy/dev/compose.yml
 # -T: no terminal, so a target also works from a script or a pipe.
 RUN     := $(COMPOSE) run --rm -T tools
+WEB     := $(COMPOSE) run --rm -T web
 
-.PHONY: help tools check fmt fmt-check clippy deny test shell
+.PHONY: help tools check fmt fmt-check clippy deny test shell web-install web-check web-build e2e image
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -16,7 +17,7 @@ help: ## List the targets
 tools: ## Build the tools image
 	$(COMPOSE) build tools
 
-check: fmt-check clippy deny test ## Everything a commit must pass
+check: fmt-check clippy deny test web-check ## Everything a commit must pass
 
 fmt: ## Format the code
 	$(RUN) cargo fmt --all
@@ -35,3 +36,22 @@ test: ## Run the tests
 
 shell: ## A shell in the tools container
 	$(COMPOSE) run --rm tools bash
+
+web/node_modules: web/package.json web/package-lock.json
+	$(WEB) npm ci
+	@touch web/node_modules
+
+web-install: ## Install the web console's dependencies (after changing package.json)
+	$(WEB) npm install
+
+web-check: web/node_modules ## Type-check the web console and its locale files
+	$(WEB) npm run check
+
+web-build: web/node_modules ## Build the web console into web/dist
+	$(WEB) npm run build
+
+image: ## Build the server image (pilottree:local)
+	docker build -f deploy/Dockerfile -t pilottree:local .
+
+e2e: ## Install from scratch and walk through the console in a real browser
+	sh e2e/run.sh
