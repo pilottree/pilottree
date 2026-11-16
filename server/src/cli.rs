@@ -23,6 +23,7 @@ pt — PilotTree
   pt admin recover   print a one-time setup code for a new administrator
                      (when nobody can sign in any more)
   pt doctor          check this installation
+  pt healthcheck     exit 0 if the server on this host answers (for containers)
   pt version         print the version
 
 Configuration is read from PILOTTREE_* environment variables; see the installation guide.";
@@ -41,6 +42,7 @@ pub async fn run(args: &[String]) -> Result<i32, Failure> {
         ["server"] => server().await.map(|()| 0),
         ["admin", "recover"] => recover().await.map(|()| 0),
         ["doctor"] => doctor().await,
+        ["healthcheck"] => Ok(healthcheck()),
         ["version" | "--version" | "-V"] => {
             println!("pt {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
@@ -263,4 +265,44 @@ async fn applied_ok(pool: &PgPool) -> bool {
         .fetch_one(pool)
         .await
         .is_ok()
+}
+
+/// Asks the server in this container whether it is up, without needing
+/// curl in the image.
+fn healthcheck() -> i32 {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let listen = std::env::var(format!("{}LISTEN", crate::config::PREFIX)).unwrap_or_default();
+    let port = listen
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .unwrap_or(8080);
+    let answer = || -> std::io::Result<String> {
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.write_all(b"GET /readyz HTTP/1.0\r\n\r\n")?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response)
+    };
+    match answer() {
+        Ok(response)
+            if response.starts_with("HTTP/1.0 200") || response.starts_with("HTTP/1.1 200") =>
+        {
+            0
+        }
+        Ok(response) => {
+            eprintln!(
+                "pt: the server answered {}",
+                response.lines().next().unwrap_or("nothing")
+            );
+            1
+        }
+        Err(error) => {
+            eprintln!("pt: the server does not answer on port {port}: {error}");
+            1
+        }
+    }
 }

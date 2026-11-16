@@ -6,3 +6,5 @@ dist/
 !.env.example
 *.swp
 .DS_Store
+/deploy/secrets/
+/e2e/out/

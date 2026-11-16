@@ -14,7 +14,7 @@ pub mod settings;
 pub mod state;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::header::{
     CONTENT_SECURITY_POLICY, HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
@@ -90,11 +90,11 @@ pub fn router(state: AppState) -> Router {
             .fallback_service(ServeDir::new(web).fallback(ServeFile::new(web.join("index.html")))),
         None => api.fallback(not_found),
     };
-    app.layer(middleware::from_fn(security_headers))
+    app.layer(middleware::from_fn_with_state(state, security_headers))
 }
 
 /// Headers every response carries.
-async fn security_headers(request: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     let csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
@@ -103,9 +103,12 @@ async fn security_headers(request: Request, next: Next) -> Response {
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    headers.insert(
-        HeaderName::from_static("cross-origin-opener-policy"),
-        HeaderValue::from_static("same-origin"),
-    );
+    // Browsers only honour this one on an origin they trust, and say so loudly otherwise.
+    if state.config.is_secure() {
+        headers.insert(
+            HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
     response
 }

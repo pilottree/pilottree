@@ -1,0 +1,7 @@
+.git
+target
+**/node_modules
+web/dist
+deploy/secrets
+deploy/.env
+e2e/out
