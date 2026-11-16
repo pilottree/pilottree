@@ -1,0 +1,24 @@
+//! Authorization: who may do what on which node.
+//!
+//! This module is the single place a permission is decided
+//! (`docs/decisions/0002-authorization-rules.md`). The server's API, the
+//! simulation page and the tools given to an AI all call
+//! [`Snapshot::evaluate`]; there is no second implementation.
+//!
+//! - [`model`] — the data a decision is computed from.
+//! - [`evaluate`] — the decision for a person and for a person's AI.
+//! - [`manage`] — who may change grants, roles, AI policies and the tree.
+
+pub mod evaluate;
+pub mod manage;
+pub mod model;
+
+pub use evaluate::{
+    Actor, AiVerdict, AuthzError, Decision, PolicyResolution, Request, Resolution, Source, Verdict,
+};
+pub use manage::{GrantChange, Refusal, RoleChange};
+pub use model::{
+    AccountId, AiPolicy, CapabilityClass, CapabilityDef, CapabilityKey, Effect, GRANT_MANAGE,
+    Grant, GrantId, NODE_MANAGE, NodeEntry, NodeId, RoleId, Snapshot, SnapshotData, SnapshotError,
+    Subject, VIEW,
+};

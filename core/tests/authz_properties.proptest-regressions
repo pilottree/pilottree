@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d105a7ae337be8d6b1a2eb36fcc44116c350d953a09f68c7f567261302b2f91c # shrinks to world = World { nodes: [NodeEntry { id: NodeId(00000000-0000-0000-0000-000000001000), parent: None, ai_policy: None }], accounts: [AccountId(00000000-0000-0000-0000-000000002001), AccountId(00000000-0000-0000-0000-000000002002), AccountId(00000000-0000-0000-0000-000000002003)], role_members: [(RoleId(00000000-0000-0000-0000-000000003001), AccountId(00000000-0000-0000-0000-000000002001))], grants: [Grant { id: GrantId(00000000-0000-0000-0000-000000004000), subject: Account(AccountId(00000000-0000-0000-0000-000000002001)), node: NodeId(00000000-0000-0000-0000-000000001000), capability: CapabilityKey("view"), effect: Approval, expires_at: None }], halts: [] }
