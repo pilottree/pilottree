@@ -18,6 +18,27 @@ services:
     environment:
       CARGO_BUILD_JOBS: ${TOOLS_CPUS:-4}
       CARGO_TERM_COLOR: always
+      # The tests create and drop their own databases on this server.
+      PILOTTREE_TEST_DATABASE_URL: postgres://postgres:only-for-tests@db/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # A throwaway PostgreSQL for the tests: nothing in it is kept.
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: only-for-tests
+    command: ["postgres", "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "max_connections=300"]
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    cpus: 2
+    mem_limit: 1g
 
 volumes:
   cache:

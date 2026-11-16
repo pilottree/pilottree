@@ -1,0 +1,440 @@
+//! A server per test, on its own database, driven without a network.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use pilottree_server::config::Config;
+use pilottree_server::crypto::{MasterKey, Passwords, totp};
+use pilottree_server::state::AppState;
+use serde_json::{Value, json};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
+use time::{Duration, OffsetDateTime};
+use tokio::sync::OnceCell;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+pub const PASSWORD: &str = "a long and unusual phrase";
+pub const ORIGIN: &str = "https://tree.test";
+
+fn admin_url() -> String {
+    std::env::var("PILOTTREE_TEST_DATABASE_URL")
+        .expect("PILOTTREE_TEST_DATABASE_URL (run the tests with `make test`)")
+}
+
+fn url_for(database: &str) -> String {
+    let admin = admin_url();
+    let (base, _) = admin.rsplit_once('/').expect("a database URL");
+    format!("{base}/{database}")
+}
+
+/// A database with the schema and the built-in definitions, made once and
+/// copied for each test.
+static TEMPLATE: OnceCell<String> = OnceCell::const_new();
+
+async fn template() -> &'static str {
+    TEMPLATE
+        .get_or_init(|| async {
+            // What the server logs shows up in a failing test's output.
+            let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+            let mut admin = PgConnection::connect(&admin_url())
+                .await
+                .expect("the test database server");
+            // Whatever an earlier run left behind.
+            let stale: Vec<String> = sqlx::query_scalar(
+                "SELECT datname FROM pg_database WHERE datname LIKE 'pt\\_test\\_%'",
+            )
+            .fetch_all(&mut admin)
+            .await
+            .unwrap();
+            for name in stale {
+                sqlx::query(AssertSqlSafe(format!(
+                    "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+                )))
+                .execute(&mut admin)
+                .await
+                .unwrap();
+            }
+            let name = format!("pt_test_template_{}", Uuid::new_v4().simple());
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+                .execute(&mut admin)
+                .await
+                .unwrap();
+            let pool = PgPool::connect(&url_for(&name)).await.unwrap();
+            pilottree_server::prepare(&pool, OffsetDateTime::now_utc())
+                .await
+                .unwrap();
+            pool.close().await;
+            name
+        })
+        .await
+}
+
+pub struct TestApp {
+    pub state: AppState,
+    pub pool: PgPool,
+    router: Router,
+    offset_seconds: Arc<AtomicI64>,
+}
+
+impl TestApp {
+    pub async fn new() -> Self {
+        let template = template().await;
+        let name = format!("pt_test_{}", Uuid::new_v4().simple());
+        let mut admin = PgConnection::connect(&admin_url()).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(&url_for(&name))
+            .await
+            .unwrap();
+
+        let offset_seconds = Arc::new(AtomicI64::new(0));
+        let start = OffsetDateTime::now_utc();
+        let offset = Arc::clone(&offset_seconds);
+        let clock = Arc::new(move || start + Duration::seconds(offset.load(Ordering::SeqCst)));
+        let config = Config::from_lookup(|name| match name {
+            "PILOTTREE_DATABASE_URL" => Some("unused".to_owned()),
+            "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let state = AppState::new(
+            pool.clone(),
+            config,
+            MasterKey::ephemeral(),
+            Passwords::cheap(),
+            clock,
+        );
+        let router = pilottree_server::router(state.clone());
+        Self {
+            state,
+            pool,
+            router,
+            offset_seconds,
+        }
+    }
+
+    /// Moves the server's clock forward.
+    pub fn advance(&self, by: Duration) {
+        self.offset_seconds
+            .fetch_add(by.whole_seconds(), Ordering::SeqCst);
+    }
+
+    pub fn now(&self) -> OffsetDateTime {
+        self.state.now()
+    }
+
+    /// Someone not signed in.
+    pub fn visitor(&self) -> Client<'_> {
+        Client {
+            app: self,
+            cookie: None,
+            bearer: None,
+            origin: Some(ORIGIN.to_owned()),
+        }
+    }
+
+    pub async fn events(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM event")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The types of the events written since `since` events existed.
+    pub async fn event_types_since(&self, since: i64) -> Vec<String> {
+        sqlx::query_scalar("SELECT type FROM event WHERE seq > $1 ORDER BY seq")
+            .bind(since)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    pub async fn role_id(&self, key: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM role WHERE key = $1")
+            .bind(key)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    pub async fn root(&self) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM node WHERE parent_id IS NULL")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Sets PilotTree up: the first administrator, who is also the project
+    /// owner, fully signed in.
+    pub async fn set_up(&self) -> (Client<'_>, Person) {
+        let code = pilottree_server::offer_setup_code(&self.pool, self.now())
+            .await
+            .unwrap()
+            .expect("no account yet");
+        let mut client = self.visitor();
+        let body = json!({
+            "code": code, "username": "olivia", "display_name": "Olivia Owner",
+            "password": PASSWORD, "project_name": "Test project",
+        });
+        client.post("/api/v1/setup/admin", body).await.ok();
+        let person = client.enroll("olivia").await;
+        (client, person)
+    }
+
+    /// Invites someone and completes their sign-up. `roles` are role keys.
+    pub async fn join(
+        &self,
+        admin: &mut Client<'_>,
+        username: &str,
+        roles: &[&str],
+    ) -> (Client<'_>, Person) {
+        let mut ids = Vec::new();
+        for key in roles {
+            ids.push(self.role_id(key).await);
+        }
+        let invite = admin
+            .post(
+                "/api/v1/admin/invites",
+                json!({ "display_name": username, "roles": ids }),
+            )
+            .await
+            .ok();
+        let mut client = self.visitor();
+        let body = json!({ "token": invite["token"], "username": username, "password": PASSWORD });
+        client.post("/api/v1/invites/accept", body).await.ok();
+        let person = client.enroll(username).await;
+        (client, person)
+    }
+}
+
+/// An account as its owner knows it.
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub id: Uuid,
+    pub username: String,
+    pub secret: Vec<u8>,
+    pub recovery_codes: Vec<String>,
+}
+
+impl Person {
+    /// A code from the authenticator app. The clock moves on first, since a
+    /// code is accepted once per time step.
+    pub fn code(&self, app: &TestApp) -> String {
+        app.advance(Duration::seconds(31));
+        totp::code(&self.secret, totp::step_at(app.now().unix_timestamp()))
+    }
+}
+
+pub struct Reply {
+    pub status: StatusCode,
+    pub body: Value,
+}
+
+impl Reply {
+    /// The body of a successful reply.
+    #[track_caller]
+    pub fn ok(self) -> Value {
+        assert!(
+            self.status.is_success(),
+            "expected success, got {}: {}",
+            self.status,
+            self.body
+        );
+        self.body
+    }
+
+    /// Asserts a refusal with this status and error code.
+    #[track_caller]
+    pub fn refused(self, status: u16, code: &str) {
+        assert_eq!(
+            (
+                self.status.as_u16(),
+                self.body["error"]["code"].as_str().unwrap_or_default()
+            ),
+            (status, code),
+            "{}",
+            self.body
+        );
+    }
+}
+
+/// A browser, more or less: it keeps the session cookie.
+pub struct Client<'a> {
+    pub app: &'a TestApp,
+    pub cookie: Option<String>,
+    pub bearer: Option<String>,
+    pub origin: Option<String>,
+}
+
+impl<'a> Client<'a> {
+    pub async fn request(&mut self, method: &str, path: &str, body: Option<Value>) -> Reply {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("pt_session={cookie}"));
+        }
+        if let Some(token) = &self.bearer {
+            request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(origin) = &self.origin {
+            request = request.header("origin", origin);
+        }
+        let request = match body {
+            Some(body) => request
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.app.router.clone().oneshot(request).await.unwrap();
+        if let Some(set) = response.headers().get(SET_COOKIE) {
+            let value = set
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .trim_start_matches("pt_session=");
+            self.cookie = (!value.is_empty()).then(|| value.to_owned());
+        }
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes)));
+        Reply { status, body }
+    }
+
+    pub async fn get(&mut self, path: &str) -> Reply {
+        self.request("GET", path, None).await
+    }
+
+    pub async fn post(&mut self, path: &str, body: Value) -> Reply {
+        self.request("POST", path, Some(body)).await
+    }
+
+    pub async fn put(&mut self, path: &str, body: Value) -> Reply {
+        self.request("PUT", path, Some(body)).await
+    }
+
+    pub async fn patch(&mut self, path: &str, body: Value) -> Reply {
+        self.request("PATCH", path, Some(body)).await
+    }
+
+    pub async fn delete(&mut self, path: &str) -> Reply {
+        self.request("DELETE", path, None).await
+    }
+
+    /// Sets up the authenticator app for a session at the enrol stage.
+    pub async fn enroll(&mut self, username: &str) -> Person {
+        let begun = self.post("/api/v1/me/totp/begin", json!({})).await.ok();
+        let secret = data_encoding::BASE32_NOPAD
+            .decode(begun["secret"].as_str().unwrap().as_bytes())
+            .unwrap();
+        let code = totp::code(&secret, totp::step_at(self.app.now().unix_timestamp()));
+        let done = self
+            .post("/api/v1/me/totp/confirm", json!({ "code": code }))
+            .await
+            .ok();
+        assert_eq!(done["stage"], "full");
+        let recovery_codes = done["recovery_codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap().to_owned())
+            .collect();
+        let me = self.get("/api/v1/me").await.ok();
+        Person {
+            id: me["id"].as_str().unwrap().parse().unwrap(),
+            username: username.to_owned(),
+            secret,
+            recovery_codes,
+        }
+    }
+
+    /// Signs in from scratch, both steps.
+    pub async fn sign_in(app: &'a TestApp, person: &Person) -> Client<'a> {
+        let mut client = app.visitor();
+        let first = client
+            .post(
+                "/api/v1/auth/login",
+                json!({ "username": person.username, "password": PASSWORD }),
+            )
+            .await
+            .ok();
+        assert_eq!(first["stage"], "second_factor");
+        client
+            .post(
+                "/api/v1/auth/login/totp",
+                json!({ "code": person.code(app) }),
+            )
+            .await
+            .ok();
+        client
+    }
+
+    /// Confirms identity, for the routes that ask for it.
+    pub async fn reauth(&mut self, person: &Person) {
+        let body = json!({ "password": PASSWORD, "code": person.code(self.app) });
+        self.post("/api/v1/auth/reauth", body).await.ok();
+    }
+
+    /// Creates a node and returns its identifier.
+    pub async fn node(&mut self, parent: Uuid, kind: &str, name: &str) -> Uuid {
+        let created = self
+            .post(
+                "/api/v1/nodes",
+                json!({ "parent_id": parent, "type": kind, "name": name }),
+            )
+            .await
+            .ok();
+        created["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    /// Grants a capability on a node. `subject` is `("account" | "role" | "ai_of", id)`.
+    pub async fn grant(
+        &mut self,
+        node: Uuid,
+        subject: (&str, Uuid),
+        capability: &str,
+        effect: &str,
+    ) -> Reply {
+        let body = json!({ "subject_type": subject.0, "subject_id": subject.1, "capability": capability, "effect": effect });
+        self.post(&format!("/api/v1/nodes/{node}/grants"), body)
+            .await
+    }
+
+    /// The effect the simulation reports for one capability.
+    pub async fn simulated(
+        &mut self,
+        account: Uuid,
+        node: Uuid,
+        ai: bool,
+        capability: &str,
+    ) -> String {
+        let reply = self
+            .get(&format!(
+                "/api/v1/authz/simulate?account={account}&node={node}&ai={ai}"
+            ))
+            .await
+            .ok();
+        let found = reply["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == capability)
+            .unwrap()
+            .clone();
+        found["effect"].as_str().unwrap().to_owned()
+    }
+}

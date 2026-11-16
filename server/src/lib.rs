@@ -1,0 +1,111 @@
+//! PilotTree's server.
+
+pub mod accounts;
+pub mod api;
+pub mod authz;
+pub mod cli;
+pub mod config;
+pub mod crypto;
+pub mod error;
+pub mod events;
+pub mod http;
+pub mod registry;
+pub mod settings;
+pub mod state;
+
+use axum::Router;
+use axum::extract::Request;
+use axum::http::header::{
+    CONTENT_SECURITY_POLICY, HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::authz::{Permit, Via};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+/// The schema, embedded in the binary. Forward only.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Brings the database to this version's schema and registers the built-in
+/// definitions. Run at every start.
+pub async fn prepare(pool: &PgPool, now: OffsetDateTime) -> ApiResult<()> {
+    MIGRATOR.run(pool).await.map_err(ApiError::internal)?;
+    let mut tx = pool.begin().await?;
+    let permit = Permit::system(Via::System);
+    registry::apply(
+        &mut tx,
+        &permit,
+        &pilottree_core::builtin::registration(),
+        now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// When nobody has an account yet, creates the one-time setup code the
+/// first administrator needs. Only someone who can read the server's output
+/// gets it.
+pub async fn offer_setup_code(pool: &PgPool, now: OffsetDateTime) -> ApiResult<Option<String>> {
+    let mut tx = pool.begin().await?;
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM account")
+        .fetch_one(&mut *tx)
+        .await?;
+    if accounts > 0 {
+        return Ok(None);
+    }
+    let code = accounts::new_setup_code(&mut tx, "init", now).await?;
+    tx.commit().await?;
+    Ok(Some(code))
+}
+
+async fn not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "there is nothing at this address",
+    )
+}
+
+/// The whole application: the API, and the web console if there is one to serve.
+pub fn router(state: AppState) -> Router {
+    let api = api::api()
+        .into_router()
+        // An address under /api that is no route is an API error, never the console.
+        .route("/api/{*rest}", axum::routing::any(not_found))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http::authenticate,
+        ))
+        .with_state(state.clone());
+    let app = match &state.config.web_dir {
+        // Anything else is the console, which does its own routing.
+        Some(web) => api
+            .fallback_service(ServeDir::new(web).fallback(ServeFile::new(web.join("index.html")))),
+        None => api.fallback(not_found),
+    };
+    app.layer(middleware::from_fn(security_headers))
+}
+
+/// Headers every response carries.
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+               object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}

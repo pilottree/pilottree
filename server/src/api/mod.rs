@@ -1,0 +1,103 @@
+//! The API: every route, with the policy that says who may call it.
+
+pub mod admin;
+pub mod audit;
+pub mod auth;
+pub mod grants;
+pub mod me;
+pub mod ops;
+pub mod setup;
+pub mod tree;
+
+use crate::authz::Stage;
+use crate::http::Api;
+use crate::http::Policy::{AnyStage, At, Platform, Public, SignedIn};
+
+/// Marks a route that needs identity confirmed in the last few minutes.
+const REAUTH: bool = true;
+const NO: bool = false;
+
+#[must_use]
+#[rustfmt::skip]
+pub fn api() -> Api {
+    Api::default()
+        // Operations
+        .route("GET",    "/healthz",                                Public,   NO, "The process is running", ops::healthz)
+        .route("GET",    "/readyz",                                 Public,   NO, "The database answers", ops::readyz)
+        .route("GET",    "/metrics",                                Public,   NO, "Prometheus metrics", ops::metrics)
+        .route("GET",    "/api/v1/version",                         Public,   NO, "Name and version", ops::version)
+        .route("GET",    "/api/v1/openapi.json",                    Public,   NO, "This listing", ops::openapi)
+        // First start
+        .route("GET",    "/api/v1/setup/status",                    Public,   NO, "Whether PilotTree has been set up", setup::status)
+        .route("POST",   "/api/v1/setup/admin",                     Public,   NO, "Create an administrator with a setup code", setup::create_admin)
+        // Signing in
+        .route("GET",    "/api/v1/auth/state",                      Public,   NO, "Where the caller is in signing in", auth::state)
+        .route("POST",   "/api/v1/auth/login",                      Public,   NO, "First step: username and password", auth::login)
+        .route("POST",   "/api/v1/auth/login/totp",                 At(Stage::SecondFactor), NO, "Second step: a code from the authenticator app", auth::login_totp)
+        .route("POST",   "/api/v1/auth/login/recovery",             At(Stage::SecondFactor), NO, "Second step: a recovery code", auth::login_recovery)
+        .route("POST",   "/api/v1/auth/reauth",                     SignedIn, NO, "Confirm identity for sensitive actions", auth::reauth)
+        .route("POST",   "/api/v1/auth/logout",                     AnyStage, NO, "Sign out", auth::logout)
+        .route("GET",    "/api/v1/invites/{token}",                 Public,   NO, "What an invitation link is for", admin::invite_info)
+        .route("POST",   "/api/v1/invites/accept",                  Public,   NO, "Use an invitation", admin::accept_invite)
+        // One's own account
+        .route("GET",    "/api/v1/me",                              SignedIn, NO, "One's own account", me::get)
+        .route("PATCH",  "/api/v1/me",                              SignedIn, NO, "Change one's profile", me::patch)
+        .route("POST",   "/api/v1/me/password",                     SignedIn, NO, "Change one's password", me::change_password)
+        .route("POST",   "/api/v1/me/totp/begin",                   AnyStage, NO, "Start setting up the authenticator app", me::totp_begin)
+        .route("POST",   "/api/v1/me/totp/confirm",                 AnyStage, NO, "Confirm the authenticator app with a code", me::totp_confirm)
+        .route("POST",   "/api/v1/me/recovery-codes",               SignedIn, REAUTH, "Replace one's recovery codes", me::regenerate_recovery_codes)
+        .route("GET",    "/api/v1/me/sessions",                     SignedIn, NO, "Where one is signed in", me::sessions)
+        .route("DELETE", "/api/v1/me/sessions/{id}",                SignedIn, NO, "Sign one of one's devices out", me::revoke_session)
+        .route("GET",    "/api/v1/me/tokens",                       SignedIn, NO, "One's API tokens", me::tokens)
+        .route("POST",   "/api/v1/me/tokens",                       SignedIn, REAUTH, "Create an API token", me::create_token)
+        .route("DELETE", "/api/v1/me/tokens/{id}",                  SignedIn, NO, "Revoke an API token", me::revoke_token)
+        .route("GET",    "/api/v1/me/notifications",                SignedIn, NO, "One's notifications", me::notifications)
+        .route("POST",   "/api/v1/me/notifications/read",           SignedIn, NO, "Mark one's notifications read", me::read_notifications)
+        // Platform administration
+        .route("GET",    "/api/v1/admin/accounts",                  Platform, NO, "All accounts", admin::accounts)
+        .route("POST",   "/api/v1/admin/accounts/{id}/disable",     Platform, REAUTH, "Disable an account and end its sessions", admin::disable)
+        .route("POST",   "/api/v1/admin/accounts/{id}/enable",      Platform, REAUTH, "Enable a disabled account", admin::enable)
+        .route("DELETE", "/api/v1/admin/accounts/{id}",             Platform, REAUTH, "Delete an account", admin::delete)
+        .route("POST",   "/api/v1/admin/accounts/{id}/reset-credentials", Platform, REAUTH, "Reset an account's password and second factor", admin::reset_credentials)
+        .route("GET",    "/api/v1/admin/accounts/{id}/sessions",    Platform, NO, "Where an account is signed in", admin::account_sessions)
+        .route("DELETE", "/api/v1/admin/accounts/{id}/sessions",    Platform, NO, "Sign an account out everywhere", admin::revoke_account_sessions)
+        .route("DELETE", "/api/v1/admin/sessions/{id}",             Platform, NO, "Sign one device out", admin::revoke_session)
+        .route("GET",    "/api/v1/admin/invites",                   Platform, NO, "Invitations not used yet", admin::invites)
+        .route("POST",   "/api/v1/admin/invites",                   Platform, NO, "Invite someone", admin::create_invite)
+        .route("DELETE", "/api/v1/admin/invites/{id}",              Platform, NO, "Withdraw an invitation", admin::revoke_invite)
+        .route("POST",   "/api/v1/admin/platform-admins",           Platform, REAUTH, "Make an account a platform administrator", admin::add_platform_admin)
+        .route("DELETE", "/api/v1/admin/platform-admins/{id}",      Platform, REAUTH, "Remove a platform administrator", admin::remove_platform_admin)
+        .route("GET",    "/api/v1/admin/settings",                  Platform, NO, "The platform's settings", admin::get_settings)
+        .route("PATCH",  "/api/v1/admin/settings",                  Platform, REAUTH, "Change the platform's settings", admin::patch_settings)
+        .route("GET",    "/api/v1/admin/events",                    Platform, NO, "Events that are not about a node", admin::platform_events)
+        .route("GET",    "/api/v1/admin/events/verify",             Platform, NO, "Check the event log's hash chain", admin::verify_events)
+        .route("GET",    "/api/v1/admin/health",                    Platform, NO, "The state of the server", admin::health)
+        // The tree
+        .route("GET",    "/api/v1/tree",                            SignedIn, NO, "The nodes and edges the caller may see", tree::tree)
+        .route("POST",   "/api/v1/nodes",                           SignedIn, NO, "Create a node (node.manage on the parent)", tree::create_node)
+        .route("GET",    "/api/v1/nodes/{id}",                      SignedIn, NO, "One node (view)", tree::get_node)
+        .route("PATCH",  "/api/v1/nodes/{id}",                      SignedIn, NO, "Change a node (node.manage)", tree::patch_node)
+        .route("POST",   "/api/v1/nodes/{id}/move",                 SignedIn, NO, "Move a node (node.manage and grant.manage at both ends)", tree::move_node)
+        .route("DELETE", "/api/v1/nodes/{id}",                      SignedIn, NO, "Delete a node without children (node.manage)", tree::delete_node)
+        .route("POST",   "/api/v1/edges",                           SignedIn, NO, "Connect two nodes (node.manage on both)", tree::create_edge)
+        .route("DELETE", "/api/v1/edges/{id}",                      SignedIn, NO, "Remove an edge (node.manage on both ends)", tree::delete_edge)
+        .route("GET",    "/api/v1/environments",                    SignedIn, NO, "The environments", tree::environments)
+        .route("PUT",    "/api/v1/environments/{key}",              SignedIn, NO, "Create or change an environment (node.manage on the root)", tree::put_environment)
+        .route("DELETE", "/api/v1/environments/{key}",              SignedIn, NO, "Delete an environment (node.manage on the root)", tree::delete_environment)
+        .route("GET",    "/api/v1/registry",                        SignedIn, NO, "The kinds of node, edge, capability and event", tree::registry)
+        // Grants, AI policy, roles
+        .route("GET",    "/api/v1/nodes/{id}/grants",               SignedIn, NO, "Grants on a node and inherited (grant.manage)", grants::node_grants)
+        .route("POST",   "/api/v1/nodes/{id}/grants",               SignedIn, REAUTH, "Create a grant", grants::create_grant)
+        .route("DELETE", "/api/v1/grants/{id}",                     SignedIn, REAUTH, "Revoke a grant", grants::revoke_grant)
+        .route("PUT",    "/api/v1/nodes/{id}/ai-policy",            SignedIn, REAUTH, "Set what an AI may do on a node", grants::put_ai_policy)
+        .route("GET",    "/api/v1/nodes/{id}/effective",            SignedIn, NO, "Everyone's effective permissions on a node (grant.manage)", grants::effective)
+        .route("GET",    "/api/v1/authz/simulate",                  SignedIn, NO, "What an account or its AI may do on a node, and why", grants::simulate)
+        .route("GET",    "/api/v1/subjects",                        SignedIn, NO, "Accounts and project roles", grants::subjects)
+        .route("GET",    "/api/v1/roles",                           SignedIn, NO, "Project roles and their members", grants::roles)
+        .route("POST",   "/api/v1/roles",                           SignedIn, REAUTH, "Create a project role (project owner)", grants::create_role)
+        .route("DELETE", "/api/v1/roles/{id}",                      SignedIn, REAUTH, "Delete a project role (project owner)", grants::delete_role)
+        .route("POST",   "/api/v1/roles/{id}/members",              SignedIn, REAUTH, "Add someone to a project role (project owner)", grants::add_role_member)
+        .route("DELETE", "/api/v1/roles/{id}/members/{account}",    SignedIn, REAUTH, "Remove someone from a project role (project owner)", grants::remove_role_member)
+        // Audit
+        .route("GET",    "/api/v1/events",                          SignedIn, NO, "The history of a node and below (audit.read)", audit::events)
+}

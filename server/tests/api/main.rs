@@ -1,0 +1,23 @@
+//! The API, end to end, against a real PostgreSQL.
+
+mod harness;
+
+mod admin;
+mod extensions;
+mod grants;
+mod routes;
+mod sign_in;
+mod tree;
+
+use serde_json::Value;
+use uuid::Uuid;
+
+/// The identifier in a JSON value.
+#[track_caller]
+fn id(value: &Value) -> Uuid {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("an identifier, got {value}"))
+        .parse()
+        .unwrap()
+}

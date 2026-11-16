@@ -1,0 +1,164 @@
+//! Configuration: environment variables, validated once at start. The
+//! server refuses to start with a list of everything that is wrong.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+/// The prefix of every variable PilotTree reads.
+pub const PREFIX: &str = "PILOTTREE_";
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// `postgres://…`. `PILOTTREE_DATABASE_URL`, or `…_FILE` naming a file that holds it.
+    pub database_url: String,
+    /// Where keys and (later) transcripts and uploads live. `PILOTTREE_DATA_DIR`.
+    pub data_dir: PathBuf,
+    /// `PILOTTREE_LISTEN`, default `0.0.0.0:8080`.
+    pub listen: SocketAddr,
+    /// The origin people reach the console at, `https://host[:port]`.
+    /// `PILOTTREE_PUBLIC_URL`. Cookies, links and the cross-site check use it.
+    pub public_origin: String,
+    /// The built web console to serve. `PILOTTREE_WEB_DIR`, optional.
+    pub web_dir: Option<PathBuf>,
+    /// Whether to take the client address from `X-Forwarded-For`: only behind
+    /// a reverse proxy that sets it. `PILOTTREE_TRUST_FORWARDED_FOR`.
+    pub trust_forwarded_for: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the configuration is not usable:\n{}", .0.iter().map(|p| format!("  - {p}")).collect::<Vec<_>>().join("\n"))]
+pub struct ConfigError(pub Vec<String>);
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the configuration through `lookup`, so that it can be tested
+    /// without touching the process environment.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let var = |name: &str| lookup(&format!("{PREFIX}{name}")).filter(|v| !v.trim().is_empty());
+        let mut problems = Vec::new();
+
+        let database_url = match (var("DATABASE_URL"), var("DATABASE_URL_FILE")) {
+            (Some(url), _) => url,
+            (None, Some(path)) => match std::fs::read_to_string(&path) {
+                Ok(url) => url.trim().to_owned(),
+                Err(error) => {
+                    problems.push(format!(
+                        "{PREFIX}DATABASE_URL_FILE: cannot read {path}: {error}"
+                    ));
+                    String::new()
+                }
+            },
+            (None, None) => {
+                problems.push(format!(
+                    "{PREFIX}DATABASE_URL (or {PREFIX}DATABASE_URL_FILE) is required"
+                ));
+                String::new()
+            }
+        };
+
+        let listen = var("LISTEN").unwrap_or_else(|| "0.0.0.0:8080".to_owned());
+        let listen = listen.parse().unwrap_or_else(|_| {
+            problems.push(format!(
+                "{PREFIX}LISTEN: `{listen}` is not an address like 0.0.0.0:8080"
+            ));
+            SocketAddr::from(([0, 0, 0, 0], 8080))
+        });
+
+        let public_origin = match var("PUBLIC_URL") {
+            Some(url) => match origin_of(&url) {
+                Some(origin) => origin,
+                None => {
+                    problems.push(format!(
+                        "{PREFIX}PUBLIC_URL: `{url}` is not an origin like https://pilottree.example.com"
+                    ));
+                    String::new()
+                }
+            },
+            None => {
+                problems.push(format!("{PREFIX}PUBLIC_URL is required"));
+                String::new()
+            }
+        };
+
+        let trust_forwarded_for = match var("TRUST_FORWARDED_FOR").as_deref() {
+            None | Some("false" | "0") => false,
+            Some("true" | "1") => true,
+            Some(other) => {
+                problems.push(format!(
+                    "{PREFIX}TRUST_FORWARDED_FOR: `{other}` is not true or false"
+                ));
+                false
+            }
+        };
+
+        if problems.is_empty() {
+            Ok(Self {
+                database_url,
+                data_dir: var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from),
+                listen,
+                public_origin,
+                web_dir: var("WEB_DIR").map(PathBuf::from),
+                trust_forwarded_for,
+            })
+        } else {
+            Err(ConfigError(problems))
+        }
+    }
+
+    /// Whether the console is reached over TLS, and cookies must say so.
+    #[must_use]
+    pub fn is_secure(&self) -> bool {
+        self.public_origin.starts_with("https://")
+    }
+}
+
+/// `scheme://host[:port]` of a URL, without a trailing slash or a path.
+fn origin_of(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.contains(['/', '?', '#', ' ']) {
+        return None;
+    }
+    Some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        Config::from_lookup(|name| {
+            vars.iter()
+                .find(|(key, _)| format!("{PREFIX}{key}") == name)
+                .map(|(_, v)| (*v).to_owned())
+        })
+    }
+
+    #[test]
+    fn the_required_variables_are_all_reported_at_once() {
+        let ConfigError(problems) = config(&[("LISTEN", "nowhere")]).unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+    }
+
+    #[test]
+    fn the_public_url_is_reduced_to_its_origin() {
+        let vars = [
+            ("DATABASE_URL", "postgres://x"),
+            ("PUBLIC_URL", "HTTPS://Tree.Example.com:8443/"),
+        ];
+        let config = config(&vars).unwrap();
+        assert_eq!(config.public_origin, "https://tree.example.com:8443");
+        assert!(config.is_secure());
+        assert!(!config.trust_forwarded_for);
+        let with_path = [
+            ("DATABASE_URL", "postgres://x"),
+            ("PUBLIC_URL", "https://example.com/console"),
+        ];
+        assert!(self::config(&with_path).is_err());
+    }
+}
