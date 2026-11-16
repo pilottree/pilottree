@@ -1,0 +1,23 @@
+# Development only. The deployment compose file is deploy/compose.yml.
+name: pilottree-dev
+
+services:
+  tools:
+    build:
+      context: .
+      args:
+        RUST_VERSION: "1.100.0"
+        CARGO_DENY_VERSION: "${CARGO_DENY_VERSION:?set by the Makefile}"
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ../..:/src
+      - cache:/cache
+    # The build machine is shared; a compile must not starve it.
+    cpus: ${TOOLS_CPUS:-4}
+    mem_limit: ${TOOLS_MEMORY:-6g}
+    environment:
+      CARGO_BUILD_JOBS: ${TOOLS_CPUS:-4}
+      CARGO_TERM_COLOR: always
+
+volumes:
+  cache:

@@ -1,0 +1,22 @@
+# cargo-deny: every dependency's licence must be compatible with MIT, and none
+# may carry a known vulnerability (SPEC §11, §21).
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Only what a dependency actually uses; add a licence when one needs it, after
+# checking that it is compatible with MIT.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

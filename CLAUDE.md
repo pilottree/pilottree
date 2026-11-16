@@ -1,0 +1,43 @@
+# PilotTree — working rules
+
+- **Read `docs/SPEC.md` first**, then `docs/decisions/`. Where they disagree,
+  the decision record wins. Where the code would have to disagree with both,
+  stop and ask; do not change direction on your own.
+- **One milestone at a time** (SPEC §13). When its acceptance conditions are
+  met, stop and report.
+- **Every decision that shapes the code gets a short record** in
+  `docs/decisions/`, numbered, in English.
+
+## The environment
+
+Nothing is installed on the host and nothing will be: `make check`,
+`make test`, `make shell` run in the tools container
+(`deploy/dev/compose.yml`), capped at 4 CPUs and 6 GB because the machine also
+builds other projects. Deployment is Docker too.
+
+## Rules
+
+1. **Authorization is decided in one place**, `core/src/authz`. Every API
+   route and every tool given to an AI goes through it; nothing re-implements
+   a rule. A change there needs a person's review, and a test that fails
+   without it.
+2. **`core` stays pure**: no database, no network, no clock. What a decision
+   depends on is passed in.
+3. **No environment in source**: no domain, address, account or service name.
+   No secret in code, test data or logs.
+4. **No product's name in the core**: node types, edge types, capabilities and
+   event types are rows in registry tables, and support for "a kind of
+   service" is a registration, never a branch (SPEC §18). Tables, APIs and
+   interface text say "AI runtime", not a vendor's name.
+5. **Interface text lives in the locale files** (Traditional Chinese and
+   English).
+6. **English** in code, comments, commit messages and these documents.
+7. **Look it up, do not remember it**: before using an AI tool's hooks, flags,
+   permission settings or MCP configuration, read its current documentation.
+8. **The history is public from the first commit**: no secret, internal
+   domain or customer name ever enters it. Commits are signed off (`git
+   commit -s`, DCO).
+9. `unsafe` is forbidden. A dependency's licence must be compatible with MIT
+   (`make deny`).
+10. At the end of a milestone, update the installation guide and install from
+    scratch on a clean environment.
