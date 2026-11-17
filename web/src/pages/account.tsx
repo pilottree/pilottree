@@ -5,7 +5,8 @@ import { type EventRow, type Registry, del, get, patch, post } from "../api";
 import type { Session } from "../app";
 import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Loading, Tabs, TextInput, Time, useAction, useLoad } from "../ui";
-import { RecoveryCodes, TotpSetup } from "./entry";
+import { passkeysSupported } from "../webauthn";
+import { PasskeySetup, RecoveryCodes, TotpSetup } from "./entry";
 
 export function AccountPage({ session, path }: { session: Session; path: string }) {
   const { t } = useI18n();
@@ -75,7 +76,7 @@ function Profile({ session }: { session: Session }) {
 
 function Security() {
   const { t } = useI18n();
-  const me = useLoad(() => get<{ recovery_codes_left: number }>("/api/v1/me"), []);
+  const me = useLoad(() => get<{ recovery_codes_left: number; has_totp: boolean; passkeys: number }>("/api/v1/me"), []);
   const [passwords, setPasswords] = useState({ current: "", new: "" });
   const change = useAction();
   const [changed, setChanged] = useState<number | null>(null);
@@ -115,14 +116,34 @@ function Security() {
         <h2>{t("security.app")}</h2>
         <p className="hint">{t("security.appHint")}</p>
         <div className="actions">
-          <Button onClick={() => setReplacing(true)}>{t("security.replaceApp")}</Button>
+          {me.data?.has_totp && (me.data?.passkeys ?? 0) > 0 && (
+            <ConfirmButton
+              title={t("security.removeApp")}
+              message={t("security.removeAppAsk")}
+              confirmLabel={t("common.remove")}
+              kind="danger"
+              action={async () => {
+                await del("/api/v1/me/totp");
+                me.reload();
+              }}
+            >
+              {t("security.removeApp")}
+            </ConfirmButton>
+          )}
+          <Button onClick={() => setReplacing(true)}>{me.data?.has_totp === false ? t("security.setUpApp") : t("security.replaceApp")}</Button>
         </div>
         {replacing && (
           <Dialog title={t("security.replaceApp")} onClose={() => setReplacing(false)}>
-            <TotpSetup onConfirmed={() => setReplacing(false)} />
+            <TotpSetup
+              onConfirmed={() => {
+                setReplacing(false);
+                me.reload();
+              }}
+            />
           </Dialog>
         )}
       </section>
+      <Passkeys onChanged={me.reload} />
       <section className="card">
         <h2>{t("security.recovery")}</h2>
         <p>{t("security.recoveryLeft", { count: me.data?.recovery_codes_left ?? 0 })}</p>
@@ -150,6 +171,79 @@ function Security() {
         )}
       </section>
     </>
+  );
+}
+
+function Passkeys({ onChanged }: { onChanged: () => void }) {
+  const { t } = useI18n();
+  const list = useLoad(
+    () => get<{ available: boolean; passkeys: { id: string; name: string; created_at: string; last_used_at: string | null }[] }>("/api/v1/me/passkeys"),
+    [],
+  );
+  const [adding, setAdding] = useState(false);
+  if (!list.data) return <Loading of={list} />;
+  const usable = list.data.available && passkeysSupported();
+  const changed = () => {
+    list.reload();
+    onChanged();
+  };
+  return (
+    <section className="card">
+      <h2>{t("passkey.title")}</h2>
+      <p className="hint">{usable ? t("passkey.hint") : t("passkey.unavailable")}</p>
+      {list.data.passkeys.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>{t("passkey.name")}</th>
+              <th>{t("passkey.added")}</th>
+              <th>{t("passkey.lastUsed")}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.passkeys.map((passkey) => (
+              <tr key={passkey.id}>
+                <td>{passkey.name}</td>
+                <td>
+                  <Time at={passkey.created_at} />
+                </td>
+                <td>{passkey.last_used_at ? <Time at={passkey.last_used_at} /> : t("passkey.neverUsed")}</td>
+                <td>
+                  <ConfirmButton
+                    title={t("passkey.remove")}
+                    message={t("passkey.removeAsk", { name: passkey.name })}
+                    confirmLabel={t("common.remove")}
+                    kind="danger"
+                    action={async () => {
+                      await del(`/api/v1/me/passkeys/${passkey.id}`);
+                      changed();
+                    }}
+                  >
+                    {t("common.remove")}
+                  </ConfirmButton>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {usable && (
+        <div className="actions">
+          <Button onClick={() => setAdding(true)}>{t("passkey.add")}</Button>
+        </div>
+      )}
+      {adding && (
+        <Dialog title={t("passkey.add")} onClose={() => setAdding(false)}>
+          <PasskeySetup
+            onAdded={() => {
+              setAdding(false);
+              changed();
+            }}
+          />
+        </Dialog>
+      )}
+    </section>
   );
 }
 

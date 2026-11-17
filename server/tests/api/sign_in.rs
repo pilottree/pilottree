@@ -224,6 +224,50 @@ async fn too_many_failures_lock_the_account_for_a_while() {
 }
 
 #[tokio::test]
+async fn too_many_failures_from_one_address_lock_the_address_not_the_others() {
+    let app = TestApp::new().await;
+    let (_, olivia) = app.set_up().await;
+    let mut attacker = app.visitor();
+    attacker.ip = Some("203.0.113.7".to_owned());
+    // Twenty usernames, one try each: no username is anywhere near its own lock.
+    let events = app.events().await;
+    for n in 0..20 {
+        let body = json!({ "username": format!("guess{n}"), "password": "not the password" });
+        attacker
+            .post("/api/v1/auth/login", body)
+            .await
+            .refused(401, "invalid_credentials");
+    }
+    assert_eq!(app.events().await, events + 20);
+    // From here the address is refused, even with a right password —
+    // and what it tries is no longer written down.
+    let right = json!({ "username": "olivia", "password": PASSWORD });
+    for _ in 0..3 {
+        let reply = attacker.post("/api/v1/auth/login", right.clone()).await;
+        let wait = reply.body["error"]["details"]["retry_after_seconds"].as_i64();
+        assert!(wait.is_some_and(|seconds| (1..=15 * 60).contains(&seconds)));
+        reply.refused(429, "too_many_attempts");
+    }
+    assert_eq!(app.events().await, events + 20);
+
+    // Someone else, somewhere else, is not affected.
+    let mut owner = app.visitor();
+    owner.ip = Some("198.51.100.20".to_owned());
+    owner.post("/api/v1/auth/login", right.clone()).await.ok();
+    owner
+        .post(
+            "/api/v1/auth/login/totp",
+            json!({ "code": olivia.code(&app) }),
+        )
+        .await
+        .ok();
+
+    // The lock ends by itself.
+    app.advance(Duration::minutes(16));
+    attacker.post("/api/v1/auth/login", right).await.ok();
+}
+
+#[tokio::test]
 async fn sessions_end_when_idle_when_old_and_when_told() {
     let app = TestApp::new().await;
     let (mut first, olivia) = app.set_up().await;

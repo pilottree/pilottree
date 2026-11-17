@@ -18,6 +18,9 @@ pub struct Inner {
     pub config: Config,
     pub master_key: MasterKey,
     pub passwords: Passwords,
+    /// For passkeys. `None` where a browser would refuse them anyway: the
+    /// console must be reached over HTTPS (or on `localhost`), at a host name.
+    pub webauthn: Option<webauthn_rs::Webauthn>,
     pub snapshots: SnapshotCache,
     pub clock: Clock,
     pub started_at: OffsetDateTime,
@@ -43,11 +46,13 @@ impl AppState {
         clock: Clock,
     ) -> Self {
         let started_at = clock();
+        let webauthn = relying_party(&config.public_origin);
         Self(Arc::new(Inner {
             pool,
             config,
             master_key,
             passwords,
+            webauthn,
             snapshots: SnapshotCache::default(),
             clock,
             started_at,
@@ -73,4 +78,41 @@ impl AppState {
 #[must_use]
 pub fn system_clock() -> Clock {
     Arc::new(OffsetDateTime::now_utc)
+}
+
+/// The WebAuthn relying party for the console's origin, if it can be one.
+fn relying_party(origin: &str) -> Option<webauthn_rs::Webauthn> {
+    let url = webauthn_rs::prelude::Url::parse(origin).ok()?;
+    let host = url.host_str()?;
+    // A browser offers passkeys in a secure context only, and never for an address.
+    let secure = url.scheme() == "https" || host == "localhost";
+    let named = host.parse::<std::net::IpAddr>().is_err() && !host.starts_with('[');
+    if !(secure && named) {
+        return None;
+    }
+    webauthn_rs::WebauthnBuilder::new(host, &url)
+        .ok()?
+        .rp_name(pilottree_core::PRODUCT_NAME)
+        .build()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relying_party;
+
+    #[test]
+    fn passkeys_need_a_secure_origin_with_a_name() {
+        assert!(relying_party("https://tree.example.com").is_some());
+        assert!(relying_party("https://tree.example.com:8443").is_some());
+        assert!(relying_party("http://localhost:8080").is_some());
+        for origin in [
+            "http://tree.example.com",
+            "https://192.0.2.10",
+            "http://192.0.2.10:8080",
+            "https://[2001:db8::1]",
+        ] {
+            assert!(relying_party(origin).is_none(), "{origin}");
+        }
+    }
 }

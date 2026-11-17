@@ -59,6 +59,10 @@ export interface AuthState {
   stage: Stage;
   account?: { id: string; username: string; display_name: string; locale: string; timezone: string; platform_admin: boolean };
   reauth_valid_seconds?: number | null;
+  /** The second factors the account can sign in with. */
+  methods?: ("passkey" | "totp" | "recovery_code")[];
+  /** Whether the server can do passkeys at the address it is reached at. */
+  passkeys_available?: boolean;
 }
 
 export interface TreeNode {

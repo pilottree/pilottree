@@ -11,6 +11,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::accounts::{self, ENROLL_TTL, SECOND_FACTOR_TTL};
+use crate::api::passkeys::{self, AnswerBody};
 use crate::authz::{Permit, Stage};
 use crate::error::{ApiError, ApiResult};
 use crate::http::{Body, MaybeMe, Me, Meta, REAUTH_WINDOW, with_session_cookie};
@@ -33,6 +34,14 @@ fn invalid_code() -> ApiError {
     )
 }
 
+fn invalid_passkey() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_passkey",
+        "the passkey was not accepted",
+    )
+}
+
 /// Where the caller is in signing in. Public, so the console can ask before
 /// it knows anything.
 pub async fn state(
@@ -47,6 +56,8 @@ pub async fn state(
         .bind(me.account)
         .fetch_one(&state.pool)
         .await?;
+    let mut conn = state.pool.acquire().await?;
+    let methods = passkeys::methods(&mut conn, &state, me.account).await?;
     let reauth_until = me
         .reauth_at
         .map(|at| at + REAUTH_WINDOW)
@@ -63,6 +74,8 @@ pub async fn state(
         },
         "reauth_valid_seconds": reauth_until.map(|until| (until - meta.now).whole_seconds()),
         "via_token": me.token.is_some(),
+        "methods": methods,
+        "passkeys_available": state.webauthn.is_some(),
     })))
 }
 
@@ -80,7 +93,7 @@ pub async fn login(
     let username = body.username.trim().to_ascii_lowercase();
     let mut tx = state.pool.begin().await?;
     let settings = settings::load(&mut tx).await?;
-    accounts::check_lockout(&mut tx, &username, &settings, meta.now).await?;
+    accounts::check_lockout(&mut tx, &username, &settings, &meta).await?;
 
     let row = sqlx::query(
         "SELECT id, password_hash, status FROM account WHERE lower(username) = $1 AND status <> 'disabled'",
@@ -130,11 +143,16 @@ pub async fn login(
         (Stage::SecondFactor, SECOND_FACTOR_TTL)
     };
     let token = accounts::open_session(&mut tx, account, stage, ttl, &meta).await?;
+    let methods = passkeys::methods(&mut tx, &state, account).await?;
     tx.commit().await?;
     Ok(with_session_cookie(
         &state,
         Some((&token, ttl)),
-        json!({ "stage": stage.as_str() }),
+        json!({
+            "stage": stage.as_str(),
+            "methods": methods,
+            "passkeys_available": state.webauthn.is_some(),
+        }),
     ))
 }
 
@@ -143,14 +161,31 @@ pub struct CodeBody {
     code: String,
 }
 
+/// What is presented as the second factor.
+enum Factor {
+    Totp(String),
+    Recovery(String),
+    Passkey(Box<webauthn_rs::prelude::PublicKeyCredential>),
+}
+
+impl Factor {
+    fn name(&self) -> &'static str {
+        match self {
+            Factor::Totp(_) => "totp",
+            Factor::Recovery(_) => "recovery_code",
+            Factor::Passkey(_) => "passkey",
+        }
+    }
+}
+
 /// The second step, with a code from the authenticator app.
 pub async fn login_totp(
     state: State<AppState>,
     me: Me,
     meta: Meta,
-    body: Body<CodeBody>,
+    Body(body): Body<CodeBody>,
 ) -> ApiResult<Response> {
-    second_factor(state, me, meta, body, false).await
+    second_factor(state, me, meta, Factor::Totp(body.code)).await
 }
 
 /// The second step, with a recovery code.
@@ -158,32 +193,52 @@ pub async fn login_recovery(
     state: State<AppState>,
     me: Me,
     meta: Meta,
-    body: Body<CodeBody>,
+    Body(body): Body<CodeBody>,
 ) -> ApiResult<Response> {
-    second_factor(state, me, meta, body, true).await
+    second_factor(state, me, meta, Factor::Recovery(body.code)).await
+}
+
+/// The second step, with a passkey's answer to the challenge.
+pub async fn login_passkey(
+    state: State<AppState>,
+    me: Me,
+    meta: Meta,
+    Body(body): Body<AnswerBody>,
+) -> ApiResult<Response> {
+    second_factor(state, me, meta, Factor::Passkey(Box::new(body.credential))).await
 }
 
 async fn second_factor(
     State(state): State<AppState>,
     Me(me): Me,
     Meta(meta): Meta,
-    Body(body): Body<CodeBody>,
-    recovery: bool,
+    factor: Factor,
 ) -> ApiResult<Response> {
     let session = me.session.ok_or_else(ApiError::unauthorized)?;
     let permit = me.permit_self();
     let mut tx = state.pool.begin().await?;
     let settings = settings::load(&mut tx).await?;
-    accounts::check_lockout(&mut tx, &me.username, &settings, meta.now).await?;
+    accounts::check_lockout(&mut tx, &me.username, &settings, &meta).await?;
 
-    let accepted = if recovery {
-        accounts::use_recovery_code(&mut tx, me.account, &body.code, meta.now).await?
-    } else {
-        accounts::verify_totp(&mut tx, &state, me.account, &body.code, meta.now).await?
+    let method = factor.name();
+    let accepted = match &factor {
+        Factor::Totp(code) => {
+            accounts::verify_totp(&mut tx, &state, me.account, code, meta.now).await?
+        }
+        Factor::Recovery(code) => {
+            accounts::use_recovery_code(&mut tx, me.account, code, meta.now).await?
+        }
+        Factor::Passkey(credential) => {
+            let account = me.account;
+            passkeys::verify(
+                &mut tx, &state, session, account, "sign_in", credential, meta.now,
+            )
+            .await?
+        }
     };
     if !accepted {
         accounts::record_attempt(&mut tx, &me.username, false, &meta).await?;
-        let payload = json!({ "username": me.username, "step": if recovery { "recovery_code" } else { "totp" } });
+        let payload = json!({ "username": me.username, "step": method });
         events::append(
             &mut tx,
             &permit,
@@ -194,7 +249,10 @@ async fn second_factor(
         )
         .await?;
         tx.commit().await?;
-        return Err(invalid_code());
+        return Err(match factor {
+            Factor::Passkey(_) => invalid_passkey(),
+            _ => invalid_code(),
+        });
     }
 
     accounts::record_attempt(&mut tx, &me.username, true, &meta).await?;
@@ -204,7 +262,7 @@ async fn second_factor(
         .bind(meta.now)
         .execute(&mut *tx)
         .await?;
-    if recovery {
+    if matches!(factor, Factor::Recovery(_)) {
         let left: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM recovery_code WHERE account_id = $1 AND used_at IS NULL",
         )
@@ -222,7 +280,6 @@ async fn second_factor(
         .await?;
         events::notify(&mut tx, &[me.account], seq).await?;
     }
-    let method = if recovery { "recovery_code" } else { "totp" };
     events::append(
         &mut tx,
         &permit,
@@ -246,13 +303,38 @@ pub struct ReauthBody {
     code: String,
 }
 
+/// What confirms identity again.
+enum Proof {
+    PasswordAndCode(ReauthBody),
+    Passkey(Box<webauthn_rs::prelude::PublicKeyCredential>),
+}
+
 /// Confirms identity again — password and a fresh code — for the next few
 /// minutes of sensitive actions.
 pub async fn reauth(
+    state: State<AppState>,
+    me: Me,
+    meta: Meta,
+    Body(body): Body<ReauthBody>,
+) -> ApiResult<axum::Json<Value>> {
+    confirm(state, me, meta, Proof::PasswordAndCode(body)).await
+}
+
+/// Confirms identity again with a passkey, which checks its holder itself.
+pub async fn reauth_passkey(
+    state: State<AppState>,
+    me: Me,
+    meta: Meta,
+    Body(body): Body<AnswerBody>,
+) -> ApiResult<axum::Json<Value>> {
+    confirm(state, me, meta, Proof::Passkey(Box::new(body.credential))).await
+}
+
+async fn confirm(
     State(state): State<AppState>,
     Me(me): Me,
     Meta(meta): Meta,
-    Body(body): Body<ReauthBody>,
+    proof: Proof,
 ) -> ApiResult<axum::Json<Value>> {
     let session = me.session.ok_or_else(|| {
         ApiError::forbidden("not_with_a_token", "sign in to the console for this")
@@ -260,16 +342,26 @@ pub async fn reauth(
     let permit = me.permit_self();
     let mut tx = state.pool.begin().await?;
     let settings = settings::load(&mut tx).await?;
-    accounts::check_lockout(&mut tx, &me.username, &settings, meta.now).await?;
+    accounts::check_lockout(&mut tx, &me.username, &settings, &meta).await?;
 
-    let hash: Option<String> =
-        sqlx::query_scalar("SELECT password_hash FROM account WHERE id = $1")
-            .bind(me.account)
-            .fetch_one(&mut *tx)
-            .await?;
-    let password_ok = hash.is_some_and(|hash| state.passwords.verify(&body.password, &hash));
-    let confirmed = password_ok
-        && accounts::verify_totp(&mut tx, &state, me.account, &body.code, meta.now).await?;
+    let confirmed = match &proof {
+        Proof::PasswordAndCode(body) => {
+            let hash: Option<String> =
+                sqlx::query_scalar("SELECT password_hash FROM account WHERE id = $1")
+                    .bind(me.account)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            hash.is_some_and(|hash| state.passwords.verify(&body.password, &hash))
+                && accounts::verify_totp(&mut tx, &state, me.account, &body.code, meta.now).await?
+        }
+        Proof::Passkey(credential) => {
+            let account = me.account;
+            passkeys::verify(
+                &mut tx, &state, session, account, "confirm", credential, meta.now,
+            )
+            .await?
+        }
+    };
     if !confirmed {
         accounts::record_attempt(&mut tx, &me.username, false, &meta).await?;
         let payload = json!({ "username": me.username, "step": "reauth" });
@@ -283,19 +375,26 @@ pub async fn reauth(
         )
         .await?;
         tx.commit().await?;
-        return Err(invalid_credentials());
+        return Err(match proof {
+            Proof::Passkey(_) => invalid_passkey(),
+            Proof::PasswordAndCode(_) => invalid_credentials(),
+        });
     }
     sqlx::query("UPDATE login_session SET reauth_at = $2 WHERE id = $1")
         .bind(session)
         .bind(meta.now)
         .execute(&mut *tx)
         .await?;
+    let method = match proof {
+        Proof::Passkey(_) => "passkey",
+        Proof::PasswordAndCode(_) => "totp",
+    };
     events::append(
         &mut tx,
         &permit,
         event::AUTH_REAUTH,
         None,
-        json!({}),
+        json!({ "method": method }),
         meta.now,
     )
     .await?;

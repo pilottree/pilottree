@@ -299,7 +299,7 @@ function Invites({ session }: { session: Session }) {
   );
 }
 
-const NUMERIC_SETTINGS = ["session_idle_minutes", "session_absolute_hours", "lockout_threshold", "lockout_minutes", "password_min_length", "invite_hours"];
+const NUMERIC_SETTINGS = ["session_idle_minutes", "session_absolute_hours", "lockout_threshold", "source_lockout_threshold", "lockout_minutes", "password_min_length", "invite_hours"];
 
 function Settings() {
   const { t } = useI18n();

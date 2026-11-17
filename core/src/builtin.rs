@@ -115,6 +115,9 @@ pub mod event {
     pub const AUTH_REAUTH: &str = "auth.reauth";
     pub const AUTH_SESSION_REVOKED: &str = "auth.session_revoked";
     pub const AUTH_TOTP_ENROLLED: &str = "auth.totp_enrolled";
+    pub const AUTH_TOTP_REMOVED: &str = "auth.totp_removed";
+    pub const AUTH_PASSKEY_ADDED: &str = "auth.passkey_added";
+    pub const AUTH_PASSKEY_REMOVED: &str = "auth.passkey_removed";
     pub const AUTH_RECOVERY_CODES_REGENERATED: &str = "auth.recovery_codes_regenerated";
     pub const AUTH_RECOVERY_CODE_USED: &str = "auth.recovery_code_used";
     pub const TOKEN_CREATED: &str = "token.created";
@@ -158,6 +161,9 @@ pub mod event {
         AUTH_REAUTH,
         AUTH_SESSION_REVOKED,
         AUTH_TOTP_ENROLLED,
+        AUTH_TOTP_REMOVED,
+        AUTH_PASSKEY_ADDED,
+        AUTH_PASSKEY_REMOVED,
         AUTH_RECOVERY_CODES_REGENERATED,
         AUTH_RECOVERY_CODE_USED,
         TOKEN_CREATED,

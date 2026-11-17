@@ -18,6 +18,10 @@ pub struct Settings {
     pub session_absolute_hours: i64,
     /// Failed sign-ins in a row before an account is locked for a while.
     pub lockout_threshold: i64,
+    /// Failed sign-ins from one address, whatever the username, before the
+    /// address is refused for a while.
+    pub source_lockout_threshold: i64,
+    /// How long either lock lasts, and the window the failures are counted in.
     pub lockout_minutes: i64,
     pub password_min_length: i64,
     /// How long an invitation stays valid.
@@ -33,6 +37,7 @@ impl Default for Settings {
             session_idle_minutes: 12 * 60,
             session_absolute_hours: 30 * 24,
             lockout_threshold: 5,
+            source_lockout_threshold: 20,
             lockout_minutes: 15,
             password_min_length: 12,
             invite_hours: 72,
@@ -66,6 +71,12 @@ impl Settings {
             90 * 24,
         )?;
         range("lockout_threshold", self.lockout_threshold, 3, 100)?;
+        range(
+            "source_lockout_threshold",
+            self.source_lockout_threshold,
+            5,
+            1000,
+        )?;
         range("lockout_minutes", self.lockout_minutes, 1, 24 * 60)?;
         range("password_min_length", self.password_min_length, 12, 128)?;
         range("invite_hours", self.invite_hours, 1, 30 * 24)?;

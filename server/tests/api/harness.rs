@@ -106,6 +106,8 @@ impl TestApp {
         let config = Config::from_lookup(|name| match name {
             "PILOTTREE_DATABASE_URL" => Some("unused".to_owned()),
             "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
+            // So that a test can be several addresses.
+            "PILOTTREE_TRUST_FORWARDED_FOR" => Some("true".to_owned()),
             _ => None,
         })
         .unwrap();
@@ -142,6 +144,7 @@ impl TestApp {
             cookie: None,
             bearer: None,
             origin: Some(ORIGIN.to_owned()),
+            ip: None,
         }
     }
 
@@ -276,6 +279,8 @@ pub struct Client<'a> {
     pub cookie: Option<String>,
     pub bearer: Option<String>,
     pub origin: Option<String>,
+    /// The address the request seems to come from.
+    pub ip: Option<String>,
 }
 
 impl<'a> Client<'a> {
@@ -289,6 +294,9 @@ impl<'a> Client<'a> {
         }
         if let Some(origin) = &self.origin {
             request = request.header("origin", origin);
+        }
+        if let Some(ip) = &self.ip {
+            request = request.header("x-forwarded-for", ip);
         }
         let request = match body {
             Some(body) => request

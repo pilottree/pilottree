@@ -70,6 +70,18 @@ const COMMON_PASSWORDS: &[&str] = &[
     "correcthorsebatterystaple",
 ];
 
+/// Passwords found in breaches and on lists of the most used: see
+/// `server/assets/README.md` for where the list comes from.
+static BREACHED: &str = include_str!("../assets/common-passwords.txt");
+
+/// Whether a password, in lower case, is on the list. The file is sorted
+/// byte-wise, one entry a line.
+fn is_breached(lower: &str) -> bool {
+    static INDEX: std::sync::LazyLock<Vec<&'static str>> =
+        std::sync::LazyLock::new(|| BREACHED.lines().collect());
+    INDEX.binary_search(&lower).is_ok()
+}
+
 pub fn check_password(password: &str, username: &str, settings: &Settings) -> ApiResult<()> {
     let weak = |message: &str| Err(ApiError::bad_request("weak_password", message));
     let length = password.chars().count();
@@ -89,6 +101,9 @@ pub fn check_password(password: &str, username: &str, settings: &Settings) -> Ap
     }
     if COMMON_PASSWORDS.contains(&lower.as_str()) {
         return weak("this password is among the first anyone would try");
+    }
+    if is_breached(&lower) {
+        return weak("this password is on lists of passwords found in breaches");
     }
     if username.len() >= 4 && lower.contains(username) {
         return weak("a password does not contain the username");
@@ -168,31 +183,61 @@ pub async fn revoke_sessions(
 
 // ───────────────────────── lock-out ─────────────────────────
 
-/// Refuses when the username has failed too often since its last success.
+fn too_many(code: &'static str, until: OffsetDateTime, now: OffsetDateTime) -> ApiError {
+    let seconds = (until - now).whole_seconds().max(1);
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        code,
+        format!(
+            "too many failed attempts; try again in {} minutes",
+            (seconds + 59) / 60
+        ),
+    )
+    .with_details(serde_json::json!({ "retry_after_seconds": seconds }))
+}
+
+/// Refuses, before anything is checked, when too many attempts have failed:
+/// from the address the request comes from, whatever the username, or for
+/// the username since it last succeeded. The lock ends by itself when the
+/// oldest of the failures counted leaves the window.
+///
+/// A refused request is not recorded, so neither count — nor the event log —
+/// grows while a lock holds.
 pub async fn check_lockout(
     conn: &mut PgConnection,
     username: &str,
     settings: &Settings,
-    now: OffsetDateTime,
+    meta: &RequestMeta,
 ) -> ApiResult<()> {
-    let failures: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM login_attempt
+    let window = Duration::minutes(settings.lockout_minutes);
+    let since = meta.now - window;
+    // The failure that completed the threshold, if there are that many.
+    let by_source: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT at FROM login_attempt
+         WHERE ip IS NOT DISTINCT FROM $1 AND NOT success AND at > $2
+         ORDER BY id DESC OFFSET $3 LIMIT 1",
+    )
+    .bind(meta.ip.as_deref())
+    .bind(since)
+    .bind(settings.source_lockout_threshold - 1)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(at) = by_source {
+        return Err(too_many("too_many_attempts", at + window, meta.now));
+    }
+    let by_username: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT at FROM login_attempt
          WHERE lower(username) = lower($1) AND NOT success AND at > $2
-           AND id > COALESCE((SELECT max(id) FROM login_attempt WHERE lower(username) = lower($1) AND success), 0)",
+           AND id > COALESCE((SELECT max(id) FROM login_attempt WHERE lower(username) = lower($1) AND success), 0)
+         ORDER BY id DESC OFFSET $3 LIMIT 1",
     )
     .bind(username)
-    .bind(now - Duration::minutes(settings.lockout_minutes))
-    .fetch_one(conn)
+    .bind(since)
+    .bind(settings.lockout_threshold - 1)
+    .fetch_optional(conn)
     .await?;
-    if failures >= settings.lockout_threshold {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "locked_out",
-            format!(
-                "too many failed attempts; try again in {} minutes",
-                settings.lockout_minutes
-            ),
-        ));
+    if let Some(at) = by_username {
+        return Err(too_many("locked_out", at + window, meta.now));
     }
     Ok(())
 }
@@ -344,6 +389,14 @@ mod tests {
     }
 
     #[test]
+    fn the_breached_list_is_sorted_the_way_it_is_searched() {
+        let lines: Vec<&str> = BREACHED.lines().collect();
+        assert!(lines.len() > 50_000);
+        assert!(lines.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(lines.iter().all(|line| line.len() >= 12));
+    }
+
+    #[test]
     fn passwords() {
         let settings = Settings::default();
         assert!(check_password("a long and unusual phrase", "alice", &settings).is_ok());
@@ -352,6 +405,8 @@ mod tests {
             "aaaaaaaaaaaaaaaa",
             "Password1234",
             "my-alice-password",
+            "Westsidestory",
+            "comeflywithme",
             &"x1y2".repeat(100),
         ] {
             assert!(check_password(bad, "alice", &settings).is_err(), "{bad}");

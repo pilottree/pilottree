@@ -35,6 +35,7 @@ pub async fn get(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::J
         "SELECT a.username, a.display_name, a.email, a.locale, a.timezone, a.created_at, a.last_login_at,
                 (SELECT secret_enc IS NOT NULL FROM credential_totp WHERE account_id = a.id) AS has_totp,
                 (SELECT count(*) FROM recovery_code WHERE account_id = a.id AND used_at IS NULL) AS recovery_codes,
+                (SELECT count(*) FROM credential_passkey WHERE account_id = a.id) AS passkeys,
                 ARRAY(SELECT r.key FROM role_member m JOIN role r ON r.id = m.role_id WHERE m.account_id = a.id
                       ORDER BY r.key) AS roles
          FROM account a WHERE a.id = $1",
@@ -53,6 +54,8 @@ pub async fn get(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::J
         "last_login_at": opt_rfc3339(row.get("last_login_at")),
         "has_totp": row.get::<Option<bool>, _>("has_totp").unwrap_or(false),
         "recovery_codes_left": row.get::<i64, _>("recovery_codes"),
+        "passkeys": row.get::<i64, _>("passkeys"),
+        "passkeys_available": state.webauthn.is_some(),
         "roles": row.get::<Vec<String>, _>("roles"),
         "platform_admin": me.platform_admin,
     })))
@@ -135,7 +138,7 @@ pub async fn patch(
 
 /// Setting up a second factor is for a new account, or for someone who has
 /// just confirmed who they are.
-fn may_change_second_factor(me: &Principal, meta: &RequestMeta) -> ApiResult<()> {
+pub fn may_change_second_factor(me: &Principal, meta: &RequestMeta) -> ApiResult<()> {
     match me.stage {
         Stage::Enroll => Ok(()),
         Stage::Full
@@ -187,8 +190,7 @@ pub struct CodeBody {
 }
 
 /// Confirms the authenticator app with a first code. For a new account this
-/// completes the sign-up: the account becomes active, the session full, and
-/// the recovery codes are shown — once.
+/// completes the sign-up.
 pub async fn totp_confirm(
     State(state): State<AppState>,
     Me(me): Me,
@@ -236,9 +238,24 @@ pub async fn totp_confirm(
     )
     .await?;
 
+    complete_enrolment(tx, &state, &me, &meta, json!({})).await
+}
+
+/// Ends a change to the second factor. For a new account the first one
+/// completes the sign-up: the account becomes active, the session full, and
+/// the recovery codes are shown — once. `body` is what the answer carries
+/// besides.
+pub async fn complete_enrolment(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
+    me: &Principal,
+    meta: &RequestMeta,
+    mut body: Value,
+) -> ApiResult<Response> {
     if me.stage != Stage::Enroll {
         tx.commit().await?;
-        return Ok(axum::Json(json!({ "ok": true })).into_response());
+        body["ok"] = json!(true);
+        return Ok(axum::Json(body).into_response());
     }
     let session = me.session.ok_or_else(ApiError::unauthorized)?;
     sqlx::query("UPDATE account SET status = 'active', last_login_at = $2 WHERE id = $1")
@@ -249,10 +266,10 @@ pub async fn totp_confirm(
     let codes = accounts::new_recovery_codes(&mut tx, me.account, meta.now).await?;
     let settings = settings::load(&mut tx).await?;
     let (token, ttl) = accounts::complete_session(&mut tx, session, &settings, meta.now).await?;
-    accounts::record_attempt(&mut tx, &me.username, true, &meta).await?;
+    accounts::record_attempt(&mut tx, &me.username, true, meta).await?;
     events::append(
         &mut tx,
-        &permit,
+        &me.permit_self(),
         event::AUTH_LOGIN,
         None,
         json!({ "method": "enrolment" }),
@@ -260,11 +277,9 @@ pub async fn totp_confirm(
     )
     .await?;
     tx.commit().await?;
-    Ok(with_session_cookie(
-        &state,
-        Some((&token, ttl)),
-        json!({ "stage": Stage::Full.as_str(), "recovery_codes": codes }),
-    ))
+    body["stage"] = json!(Stage::Full.as_str());
+    body["recovery_codes"] = json!(codes);
+    Ok(with_session_cookie(state, Some((&token, ttl)), body))
 }
 
 pub async fn regenerate_recovery_codes(

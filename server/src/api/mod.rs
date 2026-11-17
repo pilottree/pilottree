@@ -6,6 +6,7 @@ pub mod auth;
 pub mod grants;
 pub mod me;
 pub mod ops;
+pub mod passkeys;
 pub mod setup;
 pub mod tree;
 
@@ -35,7 +36,10 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/auth/login",                      Public,   NO, "First step: username and password", auth::login)
         .route("POST",   "/api/v1/auth/login/totp",                 At(Stage::SecondFactor), NO, "Second step: a code from the authenticator app", auth::login_totp)
         .route("POST",   "/api/v1/auth/login/recovery",             At(Stage::SecondFactor), NO, "Second step: a recovery code", auth::login_recovery)
+        .route("POST",   "/api/v1/auth/passkey/challenge",          AnyStage, NO, "A challenge for the account's passkeys", passkeys::challenge)
+        .route("POST",   "/api/v1/auth/login/passkey",              At(Stage::SecondFactor), NO, "Second step: a passkey", auth::login_passkey)
         .route("POST",   "/api/v1/auth/reauth",                     SignedIn, NO, "Confirm identity for sensitive actions", auth::reauth)
+        .route("POST",   "/api/v1/auth/reauth/passkey",             SignedIn, NO, "Confirm identity with a passkey", auth::reauth_passkey)
         .route("POST",   "/api/v1/auth/logout",                     AnyStage, NO, "Sign out", auth::logout)
         .route("GET",    "/api/v1/invites/{token}",                 Public,   NO, "What an invitation link is for", admin::invite_info)
         .route("POST",   "/api/v1/invites/accept",                  Public,   NO, "Use an invitation", admin::accept_invite)
@@ -45,6 +49,11 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/me/password",                     SignedIn, NO, "Change one's password", me::change_password)
         .route("POST",   "/api/v1/me/totp/begin",                   AnyStage, NO, "Start setting up the authenticator app", me::totp_begin)
         .route("POST",   "/api/v1/me/totp/confirm",                 AnyStage, NO, "Confirm the authenticator app with a code", me::totp_confirm)
+        .route("DELETE", "/api/v1/me/totp",                         SignedIn, REAUTH, "Remove the authenticator app (a passkey must remain)", passkeys::remove_totp)
+        .route("GET",    "/api/v1/me/passkeys",                     SignedIn, NO, "One's passkeys", passkeys::list)
+        .route("POST",   "/api/v1/me/passkeys/begin",               AnyStage, NO, "Start adding a passkey", passkeys::register_begin)
+        .route("POST",   "/api/v1/me/passkeys/finish",              AnyStage, NO, "Finish adding a passkey", passkeys::register_finish)
+        .route("DELETE", "/api/v1/me/passkeys/{id}",                SignedIn, REAUTH, "Remove a passkey (another second factor must remain)", passkeys::remove)
         .route("POST",   "/api/v1/me/recovery-codes",               SignedIn, REAUTH, "Replace one's recovery codes", me::regenerate_recovery_codes)
         .route("GET",    "/api/v1/me/sessions",                     SignedIn, NO, "Where one is signed in", me::sessions)
         .route("DELETE", "/api/v1/me/sessions/{id}",                SignedIn, NO, "Sign one of one's devices out", me::revoke_session)

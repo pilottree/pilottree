@@ -159,6 +159,7 @@ async fn an_api_token_narrows_what_its_account_may_do_and_never_adds() {
         cookie: None,
         bearer: Some(token),
         origin: None,
+        ip: None,
     };
 
     ci.node(inside, "folder", "made by ci").await;
@@ -200,6 +201,7 @@ async fn an_api_token_narrows_what_its_account_may_do_and_never_adds() {
         cookie: None,
         bearer: Some("pt_not-a-real-token".to_owned()),
         origin: None,
+        ip: None,
     };
     forged
         .get("/api/v1/tree")

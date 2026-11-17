@@ -9,6 +9,7 @@ import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "
 import { RolesPage } from "./pages/roles";
 import { TreePage } from "./pages/tree";
 import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath } from "./ui";
+import { passkeysSupported, presentPasskey } from "./webauthn";
 
 export interface Session {
   account: NonNullable<AuthState["account"]>;
@@ -59,10 +60,11 @@ function Gate() {
     setup.reload();
   };
 
-  if (stage === "enroll") return <EnrollPage onDone={refresh} />;
-  if (stage === "second_factor") return <SecondFactorPage onDone={refresh} />;
+  if (stage === "enroll") return <EnrollPage auth={auth.data} onDone={refresh} />;
+  if (stage === "second_factor") return <SecondFactorPage auth={auth.data} onDone={refresh} />;
   if (stage === "full" && auth.data.account) {
-    return <Console session={{ account: auth.data.account, refresh }} />;
+    const passkey = Boolean(auth.data.methods?.includes("passkey"));
+    return <Console session={{ account: auth.data.account, refresh }} passkey={passkey} />;
   }
   if (path.startsWith("/invite/")) return <InvitePage token={path.slice("/invite/".length)} onDone={refresh} />;
   if (!setup.data.initialized || (path === "/setup" && setup.data.recovery_pending)) {
@@ -76,7 +78,7 @@ function Gate() {
   );
 }
 
-function Console({ session }: { session: Session }) {
+function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   const { t, locale, setLocale } = useI18n();
   const path = usePath();
   const section = path.split("/")[1] ?? "";
@@ -144,13 +146,13 @@ function Console({ session }: { session: Session }) {
           <TreePage session={session} path={path} />
         )}
       </main>
-      <ReauthHost />
+      <ReauthHost passkey={passkey} />
     </>
   );
 }
 
 /** Asks for the password and a fresh code when the server wants identity confirmed. */
-function ReauthHost() {
+function ReauthHost({ passkey }: { passkey: boolean }) {
   const { t } = useI18n();
   const [pending, setPending] = useState<((confirmed: boolean) => void) | null>(null);
   const [password, setPassword] = useState("");
@@ -168,21 +170,38 @@ function ReauthHost() {
     setCode("");
     clear();
   };
+  // The dialog is itself the answer to "confirm your identity".
+  const unlessAskedAgain = async (attempt: () => Promise<unknown>) => {
+    try {
+      await attempt();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.code === "reauth_required") return;
+      throw caught;
+    }
+  };
   return (
     <Dialog title={t("reauth.title")} onClose={() => finish(false)}>
+      {passkey && passkeysSupported() && (
+        <>
+          <p>{t("reauth.whyPasskey")}</p>
+          <div className="actions wrap">
+            <Button
+              kind="primary"
+              disabled={busy}
+              onClick={async () => {
+                if (await run(() => unlessAskedAgain(() => presentPasskey("/api/v1/auth/reauth/passkey")))) finish(true);
+              }}
+            >
+              {t("login.usePasskey")}
+            </Button>
+          </div>
+          <p className="muted">{t("login.orCode")}</p>
+        </>
+      )}
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          const confirmed = await run(async () => {
-            try {
-              await post("/api/v1/auth/reauth", { password, code });
-            } catch (caught) {
-              // The dialog is itself the answer to "confirm your identity".
-              if (caught instanceof ApiError && caught.code === "reauth_required") return;
-              throw caught;
-            }
-          });
-          if (confirmed) finish(true);
+          if (await run(() => unlessAskedAgain(() => post("/api/v1/auth/reauth", { password, code })))) finish(true);
         }}
       >
         <p>{t("reauth.why")}</p>

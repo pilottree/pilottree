@@ -2,9 +2,10 @@
 import qrcode from "qrcode-generator";
 import { type ReactNode, useMemo, useState } from "react";
 
-import { get, post } from "../api";
+import { type AuthState, get, post } from "../api";
 import { useI18n } from "../i18n";
 import { Button, ErrorText, Field, Loading, TextInput, useAction, useLoad } from "../ui";
+import { addPasskey, passkeysSupported, presentPasskey } from "../webauthn";
 
 function Entry(props: { title: string; children: ReactNode }) {
   return (
@@ -91,13 +92,30 @@ export function LoginPage({ onDone, note }: { onDone: () => void; note?: ReactNo
   );
 }
 
-export function SecondFactorPage({ onDone }: { onDone: () => void }) {
+export function SecondFactorPage({ auth, onDone }: { auth: AuthState; onDone: () => void }) {
   const { t } = useI18n();
+  const methods = auth.methods ?? ["totp", "recovery_code"];
+  const passkey = methods.includes("passkey") && passkeysSupported();
+  const app = methods.includes("totp");
   const [code, setCode] = useState("");
-  const [recovery, setRecovery] = useState(false);
+  const [recovery, setRecovery] = useState(!app);
   const { run, busy, error, clear } = useAction();
+  const usePasskey = async () => {
+    if (await run(() => presentPasskey("/api/v1/auth/login/passkey"))) onDone();
+  };
   return (
     <Entry title={t("login.secondTitle")}>
+      {passkey && (
+        <>
+          <p>{t("login.passkeyIntro")}</p>
+          <div className="actions wrap">
+            <Button kind="primary" onClick={usePasskey} disabled={busy}>
+              {t("login.usePasskey")}
+            </Button>
+          </div>
+          <p className="muted">{t("login.orCode")}</p>
+        </>
+      )}
       <form
         onSubmit={async (event) => {
           event.preventDefault();
@@ -106,7 +124,7 @@ export function SecondFactorPage({ onDone }: { onDone: () => void }) {
         }}
       >
         <Field label={recovery ? t("login.recoveryCode") : t("entry.code")} hint={recovery ? t("login.recoveryHint") : t("login.codeHint")}>
-          <TextInput value={code} onChange={setCode} autoComplete="one-time-code" inputMode={recovery ? "text" : "numeric"} required autoFocus />
+          <TextInput value={code} onChange={setCode} autoComplete="one-time-code" inputMode={recovery ? "text" : "numeric"} required autoFocus={!passkey} />
         </Field>
         <ErrorText error={error} />
         <div className="actions">
@@ -118,21 +136,49 @@ export function SecondFactorPage({ onDone }: { onDone: () => void }) {
           >
             {t("common.cancel")}
           </Button>
-          <Button
-            onClick={() => {
-              setRecovery(!recovery);
-              setCode("");
-              clear();
-            }}
-          >
-            {recovery ? t("login.useApp") : t("login.useRecovery")}
-          </Button>
-          <Button type="submit" kind="primary" disabled={busy}>
+          {app && (
+            <Button
+              onClick={() => {
+                setRecovery(!recovery);
+                setCode("");
+                clear();
+              }}
+            >
+              {recovery ? t("login.useApp") : t("login.useRecovery")}
+            </Button>
+          )}
+          <Button type="submit" kind={passkey ? "plain" : "primary"} disabled={busy}>
             {t("login.submit")}
           </Button>
         </div>
       </form>
     </Entry>
+  );
+}
+
+/** Naming a new passkey and letting the device make it. */
+export function PasskeySetup(props: { onAdded: (result: { recovery_codes?: string[] }) => void }) {
+  const { t } = useI18n();
+  const [name, setName] = useState("");
+  const { run, busy, error } = useAction();
+  return (
+    <form
+      onSubmit={async (event) => {
+        event.preventDefault();
+        await run(async () => props.onAdded(await addPasskey(name)));
+      }}
+    >
+      <p>{t("passkey.intro")}</p>
+      <Field label={t("passkey.name")} hint={t("passkey.nameHint")}>
+        <TextInput value={name} onChange={setName} required autoFocus />
+      </Field>
+      <ErrorText error={error} />
+      <div className="actions">
+        <Button type="submit" kind="primary" disabled={busy}>
+          {t("passkey.add")}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -197,17 +243,30 @@ export function RecoveryCodes({ codes, onSaved }: { codes: string[]; onSaved: ()
   );
 }
 
-export function EnrollPage({ onDone }: { onDone: () => void }) {
+export function EnrollPage({ auth, onDone }: { auth: AuthState; onDone: () => void }) {
   const { t } = useI18n();
   const [codes, setCodes] = useState<string[] | null>(null);
+  const passkeys = Boolean(auth.passkeys_available) && passkeysSupported();
+  const [method, setMethod] = useState<"app" | "passkey">("app");
+  const done = (result: { recovery_codes?: string[] }) => setCodes(result.recovery_codes ?? []);
   return (
     <Entry title={codes ? t("enroll.recoveryTitle") : t("enroll.title")}>
       {codes ? (
         <RecoveryCodes codes={codes} onSaved={onDone} />
       ) : (
         <>
-          <p>{t("enroll.intro")}</p>
-          <TotpSetup onConfirmed={(result) => setCodes(result.recovery_codes ?? [])} />
+          <p>{passkeys ? t("enroll.introEither") : t("enroll.intro")}</p>
+          {passkeys && (
+            <div className="actions wrap">
+              <Button kind={method === "app" ? "primary" : "plain"} onClick={() => setMethod("app")}>
+                {t("enroll.useApp")}
+              </Button>
+              <Button kind={method === "passkey" ? "primary" : "plain"} onClick={() => setMethod("passkey")}>
+                {t("enroll.usePasskey")}
+              </Button>
+            </div>
+          )}
+          {method === "passkey" ? <PasskeySetup onAdded={done} /> : <TotpSetup onConfirmed={done} />}
         </>
       )}
     </Entry>

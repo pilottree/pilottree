@@ -3,6 +3,12 @@
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # The `rsa` crate leaks timing when it uses a *private* key. It is here
+    # through the WebAuthn library, which only checks signatures with public
+    # keys; PilotTree holds no RSA private key. No fixed version exists yet.
+    { id = "RUSTSEC-2023-0071", reason = "RSA is only used to verify signatures (webauthn-rs); no RSA private key exists here" },
+]
 
 [licenses]
 # Only what a dependency actually uses; add a licence when one needs it, after
@@ -13,6 +19,9 @@ allow = [
     "BSD-3-Clause",
     "Unicode-3.0",
     "Zlib",
+    # File-level copyleft: changes to an MPL file stay MPL, the program using
+    # it does not. Accepted by the owner for the WebAuthn library (decision 0008).
+    "MPL-2.0",
 ]
 
 [bans]

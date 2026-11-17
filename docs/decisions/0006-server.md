@@ -52,6 +52,9 @@ accounts, settings) are the platform administrator's.
 
 ## Left for later, on purpose
 
+(Passkeys, the list of breached passwords and the limit by address were done
+after M0: decision 0008.)
+
 | What | Why not now | When |
 | --- | --- | --- |
 | Passkeys | The maintained library (webauthn-rs) is MPL-2.0 and links OpenSSL; whether that fits "compatible with MIT" is the owner's call. The table exists. | on the owner's answer |

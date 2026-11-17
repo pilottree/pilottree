@@ -5,6 +5,7 @@ mod harness;
 mod admin;
 mod extensions;
 mod grants;
+mod passkeys;
 mod routes;
 mod sign_in;
 mod tree;
