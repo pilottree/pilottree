@@ -6,9 +6,12 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 pub mod grants;
+pub mod home;
 pub mod me;
 pub mod ops;
 pub mod passkeys;
+pub mod secrets;
+pub mod sessions;
 pub mod setup;
 pub mod tree;
 
@@ -124,6 +127,26 @@ pub fn api() -> Api {
         .route("GET",    "/api/v1/admin/agents",                    Platform, NO, "Every agent, and the programs the server can offer", agents::admin_list)
         .route("POST",   "/api/v1/admin/agents/update",             Platform, REAUTH, "Start bringing agents to the newest version", agents::start_rollout)
         .route("POST",   "/api/v1/admin/agents/update/cancel",      Platform, NO, "Take back updates not offered yet", agents::cancel_rollout)
+        // Sessions
+        .route("GET",    "/api/v1/me/home",                         SignedIn, NO, "What is waiting for the caller: their sessions, work items and what went wrong", home::home)
+        .route("GET",    "/api/v1/sessions",                        SignedIn, NO, "The caller's sessions and those on nodes they may see", sessions::list)
+        .route("GET",    "/api/v1/sessions/options",                SignedIn, NO, "What a new session about a node could be: machines, runtimes, what it would be given", sessions::options)
+        .route("POST",   "/api/v1/sessions",                        SignedIn, NO, "Start a session (session.manage on the node and on the machine)", sessions::create)
+        .route("GET",    "/api/v1/sessions/{id}",                   SignedIn, NO, "One session", sessions::get)
+        .route("PATCH",  "/api/v1/sessions/{id}",                   SignedIn, NO, "Rename a session, or open or close it to watching (its owner)", sessions::patch)
+        .route("POST",   "/api/v1/sessions/{id}/start",             SignedIn, NO, "Run a stopped session again (its owner)", sessions::start)
+        .route("POST",   "/api/v1/sessions/{id}/stop",              SignedIn, NO, "Stop a session; its files and conversation stay (its owner, or grant.manage on its node)", sessions::stop)
+        .route("POST",   "/api/v1/sessions/{id}/archive",           SignedIn, NO, "Stop a session for good; its files stay on the machine (its owner, or grant.manage)", sessions::archive)
+        .route("DELETE", "/api/v1/sessions/{id}",                   SignedIn, NO, "Remove an archived session's files from its machine; its branch stays", sessions::purge)
+        .route("GET",    "/api/v1/sessions/{id}/terminal",          SignedIn, NO, "A terminal on a session (a WebSocket; mode=watch only looks)", sessions::terminal)
+        .route("GET",    "/api/v1/nodes/{id}/session-setup",        SignedIn, NO, "What sessions on a node are given to work with (view)", sessions::get_setup)
+        .route("PUT",    "/api/v1/nodes/{id}/session-setup",        SignedIn, NO, "Say what sessions on a node and below are given (node.manage)", sessions::put_setup)
+        .route("DELETE", "/api/v1/nodes/{id}/session-setup",        SignedIn, NO, "Remove a node's session setup (node.manage)", sessions::delete_setup)
+        // Secrets
+        .route("GET",    "/api/v1/nodes/{id}/secrets",              SignedIn, NO, "Where the secrets of a node and above are kept — never their values", secrets::list)
+        .route("POST",   "/api/v1/nodes/{id}/secrets",              SignedIn, REAUTH, "Say where a secret is kept (secret.manage)", secrets::create)
+        .route("DELETE", "/api/v1/secrets/{id}",                    SignedIn, REAUTH, "Forget where a secret is kept (secret.manage)", secrets::remove)
+        .route("POST",   "/api/v1/secrets/{id}/reveal",             SignedIn, REAUTH, "Have a machine read a secret and show its value (secret.view)", secrets::reveal)
         // Audit
         .route("GET",    "/api/v1/events",                          SignedIn, NO, "The history of a node and below (audit.read)", audit::events)
 }

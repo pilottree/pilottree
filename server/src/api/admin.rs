@@ -118,6 +118,13 @@ pub async fn disable(
         .execute(&mut *tx)
         .await?;
     let ended = accounts::revoke_sessions(&mut tx, target, None, meta.now).await?;
+    // What runs for the account on any machine stops with it.
+    let machines = crate::sessions::stop_all_of(&mut tx, &permit, target, meta.now).await?;
+    let linux_user: Option<String> =
+        sqlx::query_scalar("SELECT linux_username FROM account WHERE id = $1")
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
     let payload = json!({ "account": target, "username": username, "sessions_ended": ended });
     events::append(
         &mut tx,
@@ -132,6 +139,14 @@ pub async fn disable(
         authz::ensure_owner_remains(&mut tx, &before, meta.now).await?;
     }
     tx.commit().await?;
+    for machine in machines {
+        crate::sessions::push(&state, machine).await;
+        // And nothing more starts as its Linux user until it is enabled.
+        if let Some(user) = &linux_user {
+            let lock = pilottree_proto::message::Down::UserLock { user: user.clone() };
+            state.agents.send(machine, lock);
+        }
+    }
     Ok(axum::Json(json!({ "sessions_ended": ended })))
 }
 
@@ -184,6 +199,20 @@ pub async fn delete(
     let mut tx = state.pool.begin().await?;
     let (username, _) = username_of(&mut tx, target).await?;
     let before = check_removal(&mut tx, &me, target, meta.now).await?;
+    // Sessions hold a person's work on machines: someone must decide what
+    // becomes of it before the account that owns it is gone.
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM session WHERE owner_id = $1")
+        .bind(target)
+        .fetch_one(&mut *tx)
+        .await?;
+    if sessions > 0 {
+        return Err(ApiError::conflict(
+            "has_sessions",
+            format!(
+                "the account still has {sessions} sessions on machines: archive and remove them first, or disable the account instead"
+            ),
+        ));
+    }
     // The grants made to the account and to its AI go with it. What it did
     // stays in the event log, under an identifier that no longer resolves.
     let grants = sqlx::query(

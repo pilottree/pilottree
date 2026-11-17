@@ -239,6 +239,11 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         Duration::from_secs(u64::try_from(settings.agent_heartbeat_seconds).unwrap_or(15) * 3);
     let end = match wire.send(&welcome).await {
         Ok(()) => {
+            // What should exist on the machine, first thing: it may have
+            // been away while that changed.
+            if hello.limits.sessions.is_some() {
+                crate::sessions::push(state, known.id).await;
+            }
             let address = address.as_deref();
             listen(
                 state, &mut wire, &known, connection, receiver, silence, address,
@@ -248,6 +253,9 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         Err(end) => end,
     };
     let now_offline = state.agents.unregister(known.id, connection);
+    if now_offline {
+        state.agents.agent_gone(known.id);
+    }
     if let Err(error) = disconnected(state, &known, &end, now_offline, address).await {
         tracing::error!(error = %error.message, "an agent's disconnection could not be recorded");
     }
@@ -505,6 +513,39 @@ async fn listen(
                 target,
                 offset,
             } => Ok(Some(piece(state, &version, &target, offset))),
+            Up::SessionReport { sessions } => {
+                crate::sessions::reported(state, known.id, address, sessions, now)
+                    .await
+                    .map(|()| None)
+                    .map_err(End::from)
+            }
+            Up::SessionPurged { id, error } => {
+                crate::sessions::purged(state, known.id, address, id, &error, now)
+                    .await
+                    .map(|()| None)
+                    .map_err(End::from)
+            }
+            Up::TermOutput { term, data } => {
+                let passed = data_encoding::BASE64
+                    .decode(data.as_bytes())
+                    .is_ok_and(|bytes| state.agents.term_output(known.id, term, bytes));
+                // Not this agent's terminal, or one nobody has open any
+                // more: it need not go on.
+                Ok((!passed).then_some(Down::TermClose { term }))
+            }
+            Up::TermClosed { term, reason } => {
+                state.agents.term_closed(known.id, term, clip(&reason, 200));
+                Ok(None)
+            }
+            Up::SecretRevealed {
+                request,
+                value,
+                error,
+            } => {
+                let result = value.ok_or_else(|| clip(&error, 500));
+                state.agents.revealed(known.id, request, result);
+                Ok(None)
+            }
             Up::Bye { reason } => return End::Bye(reason),
             Up::Pong { .. } | Up::Hello(_) | Up::Unknown => Ok(None),
         };

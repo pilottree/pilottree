@@ -75,6 +75,7 @@ pub fn hello(identity: &Identity, version: &str, updates: UpdateMode) -> Hello {
             observe: true,
             modules: ["inventory".to_owned()].into(),
             updates,
+            sessions: None,
         },
         started_at: OffsetDateTime::now_utc(),
     }

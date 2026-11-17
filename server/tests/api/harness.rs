@@ -111,6 +111,8 @@ async fn installation(template: Option<&str>) -> (PgPool, Config) {
         "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
         // So that a test can be several addresses.
         "PILOTTREE_TRUST_FORWARDED_FOR" => Some("true".to_owned()),
+        // So that a terminal notices within a test that it may no longer be open.
+        "PILOTTREE_TERMINAL_RECHECK_SECONDS" => Some("1".to_owned()),
         _ => None,
     })
     .unwrap();

@@ -9,6 +9,7 @@ mod extensions;
 mod grants;
 mod passkeys;
 mod routes;
+mod sessions;
 mod sign_in;
 mod tree;
 

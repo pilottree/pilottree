@@ -38,6 +38,9 @@ pub struct Config {
     /// Migrate even when no backup can be made first.
     /// `PILOTTREE_MIGRATE_WITHOUT_BACKUP`.
     pub migrate_without_backup: bool,
+    /// How often an open terminal checks that the person may still have it
+    /// open. `PILOTTREE_TERMINAL_RECHECK_SECONDS`, default 20.
+    pub terminal_recheck_seconds: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +138,18 @@ impl Config {
             .unwrap_or_default();
         let migrate_without_backup =
             matches!(var("MIGRATE_WITHOUT_BACKUP").as_deref(), Some("true" | "1"));
+        let terminal_recheck_seconds = match var("TERMINAL_RECHECK_SECONDS") {
+            None => 20,
+            Some(text) => match text.trim().parse::<u64>() {
+                Ok(seconds) if (1..=300).contains(&seconds) => seconds,
+                _ => {
+                    problems.push(format!(
+                        "{PREFIX}TERMINAL_RECHECK_SECONDS: `{text}` is not a number of seconds from 1 to 300"
+                    ));
+                    20
+                }
+            },
+        };
         let data_dir = var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from);
 
         if problems.is_empty() {
@@ -147,6 +162,7 @@ impl Config {
                 backup_passphrase,
                 backup_recipients,
                 migrate_without_backup,
+                terminal_recheck_seconds,
                 listen,
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),

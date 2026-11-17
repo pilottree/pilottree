@@ -50,6 +50,8 @@ futures-util = { version = "0.3", default-features = false }
 pilottree-agent = { path = "../agent" }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
+# A browser's end of a terminal.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 # A passkey in software, to sign in with in the tests.
 webauthn-authenticator-rs = { version = "0.6", default-features = false, features = ["softpasskey"] }
 

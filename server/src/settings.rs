@@ -41,6 +41,16 @@ pub struct Settings {
     pub backup_interval_hours: i64,
     /// How many scheduled backups are kept.
     pub backup_keep: i64,
+    /// How many sessions an account may have running at once. (The other
+    /// `session_` settings above are about being signed in.)
+    pub work_sessions_per_account: i64,
+    /// A session waiting for its person this long is stopped; 0 for never.
+    pub work_session_idle_stop_hours: i64,
+    /// An archived session's files are removed from its machine after so
+    /// many days; 0 for never. Its branch is kept either way.
+    pub work_session_keep_days: i64,
+    /// A working directory larger than this is pointed out; 0 for never.
+    pub work_session_disk_warn_mb: i64,
 }
 
 impl Default for Settings {
@@ -60,6 +70,10 @@ impl Default for Settings {
             agent_update_confirm_seconds: 60,
             backup_interval_hours: 0,
             backup_keep: 7,
+            work_sessions_per_account: 5,
+            work_session_idle_stop_hours: 0,
+            work_session_keep_days: 30,
+            work_session_disk_warn_mb: 10 * 1024,
         }
     }
 }
@@ -119,6 +133,30 @@ impl Settings {
         )?;
         range("backup_interval_hours", self.backup_interval_hours, 0, 720)?;
         range("backup_keep", self.backup_keep, 1, 365)?;
+        range(
+            "work_sessions_per_account",
+            self.work_sessions_per_account,
+            1,
+            100,
+        )?;
+        range(
+            "work_session_idle_stop_hours",
+            self.work_session_idle_stop_hours,
+            0,
+            24 * 365,
+        )?;
+        range(
+            "work_session_keep_days",
+            self.work_session_keep_days,
+            0,
+            3650,
+        )?;
+        range(
+            "work_session_disk_warn_mb",
+            self.work_session_disk_warn_mb,
+            0,
+            10_000_000,
+        )?;
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {
             return Err(ApiError::bad_request(
                 "invalid_setting",

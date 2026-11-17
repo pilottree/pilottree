@@ -6,14 +6,20 @@ pub mod rollout;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pilottree_proto::inventory::Load;
 use pilottree_proto::message::Down;
 use pilottree_proto::update::{self, Manifest};
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
+
+/// How much of a terminal's output may wait for a slow browser before the
+/// terminal is closed. An agent that keeps to the protocol never comes
+/// near it: it waits for acknowledgements long before.
+const TERM_BACKLOG: usize = 8 * 1024 * 1024;
 
 /// An agent connected right now.
 pub struct Live {
@@ -35,10 +41,47 @@ pub struct LiveView {
     pub version: String,
 }
 
+/// What a terminal on a machine sends to whoever has it open.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TermEvent {
+    Output(Vec<u8>),
+    Closed(String),
+}
+
+/// A terminal open in someone's browser: which agent it is on, and where
+/// what it shows goes.
+struct Route {
+    agent: Uuid,
+    sender: mpsc::UnboundedSender<TermEvent>,
+    /// Bytes handed over and not yet written to the browser.
+    backlog: Arc<AtomicUsize>,
+}
+
+/// The receiving end of a terminal, held by the browser's connection.
+pub struct TermStream {
+    pub events: mpsc::UnboundedReceiver<TermEvent>,
+    backlog: Arc<AtomicUsize>,
+}
+
+impl TermStream {
+    /// Notes that this much has been written to the browser.
+    pub fn written(&self, bytes: usize) {
+        self.backlog.fetch_sub(
+            bytes.min(self.backlog.load(Ordering::Relaxed)),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+type Reveal = oneshot::Sender<Result<String, String>>;
+
 /// The agents connected to this server process.
 #[derive(Default)]
 pub struct Hub {
     live: Mutex<HashMap<Uuid, Live>>,
+    terms: Mutex<HashMap<Uuid, Route>>,
+    /// Secrets asked of an agent, waiting for its answer.
+    reveals: Mutex<HashMap<Uuid, (Uuid, Reveal)>>,
 }
 
 impl Hub {
@@ -105,6 +148,132 @@ impl Hub {
     /// Drops the agent's connection, if it has one.
     pub fn disconnect(&self, agent: Uuid) {
         self.lock().remove(&agent);
+    }
+
+    /// The way to the agent's connection, for a message that must wait its
+    /// turn rather than be dropped.
+    #[must_use]
+    pub fn sender(&self, agent: Uuid) -> Option<mpsc::Sender<Down>> {
+        self.lock().get(&agent).map(|live| live.sender.clone())
+    }
+
+    fn routes(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Route>> {
+        self.terms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Registers a terminal about to be opened on an agent.
+    pub fn open_term(&self, term: Uuid, agent: Uuid) -> TermStream {
+        let (sender, events) = mpsc::unbounded_channel();
+        let backlog = Arc::new(AtomicUsize::new(0));
+        let route = Route {
+            agent,
+            sender,
+            backlog: Arc::clone(&backlog),
+        };
+        self.routes().insert(term, route);
+        TermStream { events, backlog }
+    }
+
+    /// Passes on what a terminal shows. `false` when the terminal is not
+    /// this agent's, is gone, or is too far behind: the agent is told to
+    /// close it.
+    pub fn term_output(&self, agent: Uuid, term: Uuid, bytes: Vec<u8>) -> bool {
+        let mut routes = self.routes();
+        let Some(route) = routes.get(&term).filter(|route| route.agent == agent) else {
+            return false;
+        };
+        let waiting = route.backlog.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len();
+        if waiting > TERM_BACKLOG || route.sender.send(TermEvent::Output(bytes)).is_err() {
+            if let Some(route) = routes.remove(&term) {
+                let _ = route
+                    .sender
+                    .send(TermEvent::Closed("too far behind".to_owned()));
+            }
+            return false;
+        }
+        true
+    }
+
+    /// The agent says a terminal has ended.
+    pub fn term_closed(&self, agent: Uuid, term: Uuid, reason: String) {
+        let mut routes = self.routes();
+        if routes.get(&term).is_some_and(|route| route.agent == agent)
+            && let Some(route) = routes.remove(&term)
+        {
+            let _ = route.sender.send(TermEvent::Closed(reason));
+        }
+    }
+
+    /// The browser's side has gone.
+    pub fn forget_term(&self, term: Uuid) {
+        self.routes().remove(&term);
+    }
+
+    /// An agent's connection ended: so did every terminal through it, and
+    /// nothing it was asked will be answered.
+    pub fn agent_gone(&self, agent: Uuid) {
+        self.routes().retain(|_, route| {
+            if route.agent == agent {
+                let _ = route.sender.send(TermEvent::Closed(
+                    "the machine's agent disconnected".to_owned(),
+                ));
+                false
+            } else {
+                true
+            }
+        });
+        let mut reveals = self
+            .reveals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let asked: Vec<Uuid> = reveals
+            .iter()
+            .filter(|(_, (of, _))| *of == agent)
+            .map(|(request, _)| *request)
+            .collect();
+        for request in asked {
+            if let Some((_, answer)) = reveals.remove(&request) {
+                let _ = answer.send(Err("the machine's agent disconnected".to_owned()));
+            }
+        }
+    }
+
+    /// Expects an agent's answer about a secret.
+    pub fn expect_reveal(
+        &self,
+        request: Uuid,
+        agent: Uuid,
+    ) -> oneshot::Receiver<Result<String, String>> {
+        let (sender, receiver) = oneshot::channel();
+        self.reveals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request, (agent, sender));
+        receiver
+    }
+
+    /// An agent's answer about a secret. Only the agent that was asked is
+    /// listened to.
+    pub fn revealed(&self, agent: Uuid, request: Uuid, result: Result<String, String>) {
+        let mut reveals = self
+            .reveals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reveals.get(&request).is_some_and(|(of, _)| *of == agent)
+            && let Some((_, answer)) = reveals.remove(&request)
+        {
+            let _ = answer.send(result);
+        }
+    }
+
+    /// Nobody waits for this answer any more.
+    pub fn forget_reveal(&self, request: Uuid) {
+        self.reveals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&request);
     }
 }
 
@@ -227,6 +396,73 @@ mod tests {
         assert!(hub.unregister(agent, second));
         assert!(!hub.is_online(agent));
         assert!(!hub.send(agent, Down::RefreshInventory));
+    }
+
+    #[test]
+    fn a_terminal_takes_output_from_its_own_agent_only() {
+        let hub = Hub::default();
+        let (agent, other, term) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut stream = hub.open_term(term, agent);
+        assert!(hub.term_output(agent, term, b"hello".to_vec()));
+        assert_eq!(
+            stream.events.try_recv().ok(),
+            Some(TermEvent::Output(b"hello".to_vec()))
+        );
+        // Another agent cannot write to it, nor close it.
+        assert!(!hub.term_output(other, term, b"injected".to_vec()));
+        hub.term_closed(other, term, "not yours".to_owned());
+        assert!(stream.events.try_recv().is_err());
+        // A terminal nobody opened takes nothing.
+        assert!(!hub.term_output(agent, Uuid::new_v4(), b"x".to_vec()));
+
+        // Its agent going away closes it.
+        hub.agent_gone(other);
+        assert!(stream.events.try_recv().is_err());
+        hub.agent_gone(agent);
+        assert!(matches!(stream.events.try_recv(), Ok(TermEvent::Closed(_))));
+        assert!(!hub.term_output(agent, term, b"late".to_vec()));
+    }
+
+    #[test]
+    fn a_terminal_nobody_reads_is_closed_rather_than_filling_memory() {
+        let hub = Hub::default();
+        let (agent, term) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut stream = hub.open_term(term, agent);
+        let chunk = vec![0u8; 1024 * 1024];
+        let mut taken = 0;
+        while hub.term_output(agent, term, chunk.clone()) {
+            taken += 1;
+            assert!(taken <= 8, "it never stopped taking");
+        }
+        assert_eq!(taken, 8);
+        // What was written to the browser makes room again, on a new terminal.
+        let mut last = None;
+        while let Ok(event) = stream.events.try_recv() {
+            last = Some(event);
+        }
+        assert!(matches!(last, Some(TermEvent::Closed(_))));
+        let stream = hub.open_term(term, agent);
+        assert!(hub.term_output(agent, term, chunk.clone()));
+        stream.written(chunk.len());
+        for _ in 0..8 {
+            assert!(hub.term_output(agent, term, chunk.clone()));
+            stream.written(chunk.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_is_only_heard_from_the_agent_that_was_asked() {
+        let hub = Hub::default();
+        let (agent, other, request) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut answer = hub.expect_reveal(request, agent);
+        hub.revealed(other, request, Ok("from someone else".to_owned()));
+        assert!(answer.try_recv().is_err());
+        hub.revealed(agent, request, Ok("the value".to_owned()));
+        assert_eq!(answer.await.unwrap(), Ok("the value".to_owned()));
+        // The agent leaving answers what it was still asked.
+        let answer = hub.expect_reveal(request, agent);
+        hub.agent_gone(agent);
+        assert!(answer.await.unwrap().is_err());
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod events;
 pub mod http;
 pub mod keys;
 pub mod registry;
+pub mod sessions;
 pub mod settings;
 pub mod state;
 
@@ -83,6 +84,9 @@ pub async fn background(state: AppState) {
         }
         if let Err(error) = api::backups::scheduled(&state).await {
             tracing::error!(error = %error.message, "the scheduled backup could not be made");
+        }
+        if let Err(error) = sessions::sweep(&state).await {
+            tracing::error!(error = %error.message, "the sessions could not be looked over");
         }
     }
 }
