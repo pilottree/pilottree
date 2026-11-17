@@ -162,17 +162,29 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// The user a request names, if it is one of ours.
-fn session_user(name: &str) -> Result<UserInfo, String> {
+/// The user a request names, if it is one of ours: named as a session
+/// user is, on this machine, not a system account, and in the group only
+/// the helper puts users in.
+fn session_user_in(passwd: &str, groups: &str, name: &str) -> Result<UserInfo, String> {
     if !valid_user(name) {
         return Err(format!("`{name}` is not a session user's name"));
     }
-    let user = find_user(&read("/etc/passwd"), name)
+    let user = find_user(passwd, name)
         .ok_or_else(|| format!("there is no user {name} on this machine"))?;
-    if user.uid < 1000 || !in_group(&read("/etc/group"), SESSIONS_GROUP, &user) {
+    if user.uid < 1000 || !in_group(groups, SESSIONS_GROUP, &user) {
         return Err(format!("{name} is not a user PilotTree made"));
     }
     Ok(user)
+}
+
+fn session_user(name: &str) -> Result<UserInfo, String> {
+    session_user_in(&read("/etc/passwd"), &read("/etc/group"), name)
+}
+
+/// Whether a connection's other end may ask anything: the agent's user,
+/// or root. Nobody else — and nobody the kernel could not name.
+fn may_ask(caller: Option<u32>, agent_uid: u32) -> bool {
+    caller == Some(agent_uid) || caller == Some(0)
 }
 
 async fn root(argv: &[&str]) -> Result<(), String> {
@@ -423,7 +435,7 @@ pub async fn serve(options: Options) -> Result<(), String> {
             _ = terminate.recv() => return Ok(()),
         };
         let caller = stream.peer_cred().map(|cred| cred.uid()).ok();
-        if caller != Some(agent_uid) && caller != Some(0) {
+        if !may_ask(caller, agent_uid) {
             tracing::warn!(
                 ?caller,
                 "a connection from someone who is not the agent was dropped"
@@ -709,6 +721,43 @@ mod tests {
         }
         // A name that fits but is not on the machine.
         assert!(session_user("pt-nobody-of-that-name").is_err());
+    }
+
+    #[test]
+    fn a_user_of_the_right_name_that_the_helper_did_not_make_is_refused() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+            pt-alice:x:1001:1001::/home/pt-alice:/bin/bash\n\
+            pt-bob:x:1002:1002::/home/pt-bob:/bin/bash\n\
+            pt-daemon:x:120:120::/var/lib/x:/usr/sbin/nologin\n";
+        let groups = "pt-sessions:x:990:pt-alice,pt-daemon\npt-bob:x:1002:\n";
+        assert_eq!(
+            session_user_in(passwd, groups, "pt-alice").unwrap().uid,
+            1001
+        );
+        // Made by someone else: the name fits, the group does not.
+        assert!(
+            session_user_in(passwd, groups, "pt-bob")
+                .unwrap_err()
+                .contains("not a user PilotTree made")
+        );
+        // In the group, but a system account: never.
+        assert!(session_user_in(passwd, groups, "pt-daemon").is_err());
+        assert!(session_user_in(passwd, groups, "root").is_err());
+        assert!(
+            session_user_in(passwd, groups, "pt-carol")
+                .unwrap_err()
+                .contains("no user")
+        );
+    }
+
+    #[test]
+    fn only_the_agents_user_and_root_are_answered() {
+        assert!(may_ask(Some(998), 998));
+        assert!(may_ask(Some(0), 998));
+        // A session's user, anyone else, or someone the kernel did not name.
+        assert!(!may_ask(Some(1001), 998));
+        assert!(!may_ask(Some(999), 998));
+        assert!(!may_ask(None, 998));
     }
 
     #[test]

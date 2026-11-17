@@ -154,38 +154,41 @@ impl Config {
                 }
                 value
             };
+            // Each is looked at whatever the others are, so that everything
+            // wrong is said at once.
             let endpoint = need("BACKUP_S3_ENDPOINT");
             let access_key_id = need("BACKUP_S3_ACCESS_KEY_ID");
             let secret_file = need("BACKUP_S3_SECRET_ACCESS_KEY_FILE");
-            let endpoint = endpoint?;
-            if origin_of(&endpoint).is_none() {
+            if let Some(endpoint) = endpoint.as_deref().filter(|url| origin_of(url).is_none()) {
                 problems.push(format!(
                     "{PREFIX}BACKUP_S3_ENDPOINT: `{endpoint}` is not an address like https://s3.example.com"
                 ));
             }
-            let secret_file = secret_file?;
-            let secret_access_key = match std::fs::read_to_string(&secret_file) {
-                Ok(text) if !text.trim().is_empty() => text.trim().to_owned(),
+            let secret_access_key = secret_file.and_then(|path| match std::fs::read_to_string(&path) {
+                Ok(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
                 Ok(_) => {
                     problems.push(format!(
-                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: {secret_file} is empty"
+                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: {path} is empty"
                     ));
-                    String::new()
+                    None
                 }
                 Err(error) => {
                     problems.push(format!(
-                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: cannot read {secret_file}: {error}"
+                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: cannot read {path}: {error}"
                     ));
-                    String::new()
+                    None
                 }
-            };
+            });
             Some(crate::s3::S3Config {
-                endpoint: endpoint.trim().trim_end_matches('/').to_owned(),
+                endpoint: endpoint?.trim().trim_end_matches('/').to_owned(),
                 bucket: bucket.trim().to_owned(),
-                region: var("BACKUP_S3_REGION").map_or_else(|| "us-east-1".to_owned(), |r| r.trim().to_owned()),
-                prefix: var("BACKUP_S3_PREFIX").map(|p| p.trim().trim_matches('/').to_owned()).unwrap_or_default(),
+                region: var("BACKUP_S3_REGION")
+                    .map_or_else(|| "us-east-1".to_owned(), |region| region.trim().to_owned()),
+                prefix: var("BACKUP_S3_PREFIX")
+                    .map(|prefix| prefix.trim().trim_matches('/').to_owned())
+                    .unwrap_or_default(),
                 access_key_id: access_key_id?.trim().to_owned(),
-                secret_access_key,
+                secret_access_key: secret_access_key?,
                 path_style: !matches!(var("BACKUP_S3_PATH_STYLE").as_deref(), Some("false" | "0")),
             })
         });
@@ -254,6 +257,59 @@ mod tests {
                 .find(|(key, _)| format!("{PREFIX}{key}") == name)
                 .map(|(_, v)| (*v).to_owned())
         })
+    }
+
+    #[test]
+    fn a_bucket_for_backups_is_all_there_or_not_at_all() {
+        let base = [
+            ("DATABASE_URL", "postgres://x"),
+            ("PUBLIC_URL", "https://tree.example.com"),
+        ];
+        // Not named: nothing else about it is read, not even a file that is not there.
+        let mut vars = base.to_vec();
+        vars.push(("BACKUP_S3_SECRET_ACCESS_KEY_FILE", "/nonexistent/secret"));
+        assert!(config(&vars).unwrap().backup_s3.is_none());
+
+        // Named: everything it needs is asked for at once.
+        vars.push(("BACKUP_S3_BUCKET", "backups"));
+        let ConfigError(problems) = config(&vars).unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("BACKUP_S3_ENDPOINT")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("BACKUP_S3_ACCESS_KEY_ID"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("cannot read /nonexistent/secret"))
+        );
+
+        let secret = std::env::temp_dir().join(format!("pt-s3-secret-{}", std::process::id()));
+        std::fs::write(&secret, "  the-secret\n").unwrap();
+        let path = secret.display().to_string();
+        let mut vars = base.to_vec();
+        vars.extend([
+            ("BACKUP_S3_BUCKET", "backups"),
+            ("BACKUP_S3_ENDPOINT", "https://s3.example.com/"),
+            ("BACKUP_S3_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ("BACKUP_S3_SECRET_ACCESS_KEY_FILE", path.as_str()),
+            ("BACKUP_S3_PREFIX", "/pilottree/"),
+        ]);
+        let bucket = config(&vars).unwrap().backup_s3.unwrap();
+        assert_eq!(bucket.endpoint, "https://s3.example.com");
+        assert_eq!(bucket.secret_access_key, "the-secret");
+        assert_eq!(bucket.prefix, "pilottree");
+        assert_eq!(bucket.region, "us-east-1");
+        assert!(bucket.path_style);
+        vars.push(("BACKUP_S3_ENDPOINT", "not an address"));
+        let vars: Vec<_> = vars
+            .into_iter()
+            .filter(|(key, value)| *key != "BACKUP_S3_ENDPOINT" || *value == "not an address")
+            .collect();
+        assert!(config(&vars).is_err());
+        std::fs::remove_file(secret).unwrap();
     }
 
     #[test]

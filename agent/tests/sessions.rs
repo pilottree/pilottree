@@ -355,6 +355,18 @@ async fn a_session_runs_takes_what_is_typed_and_keeps_its_secrets_off_the_screen
         "{}",
         machine.screen(term)
     );
+    // The session's environment is its own user's to read and nobody else's.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let launch = machine
+            .dir
+            .join("run")
+            .join(id.simple().to_string())
+            .join("launch.json");
+        let mode = std::fs::metadata(&launch).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        assert!(std::fs::read_to_string(&launch).unwrap().contains(SECRET));
+    }
     // Nor is it anywhere the agent keeps things on disk.
     let kept = std::fs::read_to_string(machine.paths.state.join("sessions.json")).unwrap();
     assert!(!kept.contains(SECRET));

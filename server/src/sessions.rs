@@ -516,7 +516,6 @@ pub async fn sweep(state: &AppState) -> ApiResult<()> {
 /// session, or every one that is waiting.
 pub async fn send_purges(state: &AppState, only: Option<Uuid>) -> ApiResult<()> {
     let now = state.now();
-    let snapshot = state.snapshot().await?;
     let mut conn = state.pool.acquire().await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SPEC_COLUMNS}, agent_id FROM session
@@ -527,6 +526,12 @@ pub async fn send_purges(state: &AppState, only: Option<Uuid>) -> ApiResult<()> 
     .bind(now - PURGE_RETRY)
     .fetch_all(&mut *conn)
     .await?;
+    // Nothing to remove, most of the time — and before the first start
+    // there is not even a tree to decide anything against.
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let snapshot = state.snapshot().await?;
     for row in &rows {
         let agent: Uuid = row.get("agent_id");
         if !state.agents.is_online(agent) {

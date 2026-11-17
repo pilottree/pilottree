@@ -179,9 +179,21 @@ pub async fn self_test(program: &Path, paths: &Paths) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let child = command
-        .spawn()
-        .map_err(|error| format!("the new program does not start: {error}"))?;
+    // "Text file busy": some other program of this agent — a session being
+    // started, say — was created in the instant the download was still open
+    // for writing, and holds it open until it has started. That passes in
+    // milliseconds; it is waited out rather than called a broken program.
+    let mut busy = 0;
+    let child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if error.raw_os_error() == Some(26) && busy < 20 => {
+                busy += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => return Err(format!("the new program does not start: {error}")),
+        }
+    };
     match tokio::time::timeout(SELF_TEST, child.wait_with_output()).await {
         Ok(Ok(output)) if output.status.success() => Ok(()),
         Ok(Ok(output)) => {

@@ -194,7 +194,8 @@ impl Output {
         self.status == 0
     }
 
-    /// What went wrong, in one line.
+    /// What went wrong, in one line: the line that says it is the error if
+    /// there is one, or else the last thing the program said.
     #[must_use]
     pub fn reason(&self) -> String {
         let text = if self.stderr.trim().is_empty() {
@@ -202,11 +203,14 @@ impl Output {
         } else {
             self.stderr.trim()
         };
-        let line = text.lines().last().unwrap_or("").trim();
-        if line.is_empty() {
-            format!("exit status {}", self.status)
-        } else {
-            line.chars().take(300).collect()
+        let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let named = lines().find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("fatal:") || lower.starts_with("error:")
+        });
+        match named.or_else(|| lines().next_back()) {
+            Some(line) => line.chars().take(300).collect(),
+            None => format!("exit status {}", self.status),
         }
     }
 }
@@ -267,7 +271,8 @@ pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
                 .map(str::to_owned),
             );
             argv.push(format!("--unit={}", unit.name));
-            argv.push(format!("--uid={}", user.uid));
+            // By name, so that the unit says whose it is.
+            argv.push(format!("--uid={}", user.name));
             argv.push(format!("--gid={}", user.gid));
             if !unit.memory_max.is_empty() {
                 argv.push(format!("--property=MemoryMax={}", unit.memory_max));
@@ -482,11 +487,30 @@ mod tests {
             .unwrap();
         assert_eq!(out.stdout, "from stdin");
 
+        // It starts with the few variables it is given, not with this
+        // process's own — which cargo fills with its own while testing.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let script = "echo ${CARGO_MANIFEST_DIR:-none} ${GIVEN:-none}";
+        let out = run(As::Me, &Cmd::new(["sh", "-c", script]).env("GIVEN", "yes"))
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "none yes\n");
+
         let out = run(As::Me, &Cmd::new(["sh", "-c", "echo no >&2; exit 3"]))
             .await
             .unwrap();
         assert_eq!(out.status, 3);
         assert_eq!(out.reason(), "no");
+
+        // Of several lines, the one that names the error — not a hint
+        // that happens to come last.
+        let script = "echo 'fatal: detected dubious ownership' >&2; echo 'Please make sure' >&2; echo 'and the repository exists.' >&2; exit 128";
+        let out = run(As::Me, &Cmd::new(["sh", "-c", script])).await.unwrap();
+        assert_eq!(out.reason(), "fatal: detected dubious ownership");
+        let silent = run(As::Me, &Cmd::new(["sh", "-c", "exit 7"]))
+            .await
+            .unwrap();
+        assert_eq!(silent.reason(), "exit status 7");
 
         let out = run(As::Me, &Cmd::new(["sleep", "30"]).timeout(1))
             .await

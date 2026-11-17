@@ -492,7 +492,7 @@ impl Inner {
                     live.failed = None;
                 });
                 self.report().await;
-                match self.start(&entry, user).await {
+                match self.start(&entry).await {
                     Ok(()) => alive = true,
                     Err(reason) => self.failed(id, entry.spec.attempt, reason),
                 }
@@ -649,9 +649,17 @@ impl Inner {
         Ok(base)
     }
 
-    async fn start(&self, entry: &Entry, user: &UserInfo) -> Result<(), String> {
+    async fn start(&self, entry: &Entry) -> Result<(), String> {
         let spec = &entry.spec;
         let id = spec.id;
+        // Asked for at every start, not only the first: after a restart of
+        // the machine the user is still there, but its place in memory for
+        // what its sessions need is not.
+        let ensured = self.runner.ensure_user(&spec.user).await?;
+        let user = &ensured;
+        if *user != *entry.user.as_ref().unwrap_or(user) || entry.user.is_none() {
+            self.edit(id, |entry| entry.user = Some(ensured.clone()));
+        }
         let offered = self.config.runtimes.contains(&spec.runtime);
         let adapter = runtime::adapter(&spec.runtime)
             .filter(|_| offered)
