@@ -205,10 +205,19 @@ async fn a_backup_restores_on_a_clean_host_and_everything_is_as_it_was() {
 
     // Deleting a backup: only one that is one, only by name.
     again.reauth(&olivia).await;
-    again
-        .delete("/api/v1/admin/backups/..%2F..%2Fdata%2Fkeys%2Fmaster.key")
-        .await
-        .refused(404, "not_found");
+    // The server's own key is one directory over from its backups; a file
+    // beside the backups is not a backup either.
+    let key = restored.state.config.data_dir.join("keys/master.key");
+    let note = restored.state.config.backup_dir.join("notes.txt");
+    std::fs::create_dir_all(&restored.state.config.backup_dir).unwrap();
+    std::fs::write(&note, "not a backup").unwrap();
+    for name in ["..%2Fdata%2Fkeys%2Fmaster.key", "notes.txt"] {
+        again
+            .delete(&format!("/api/v1/admin/backups/{name}"))
+            .await
+            .refused(404, "not_found");
+    }
+    assert!(key.exists() && note.exists());
     owner.reauth(&olivia).await;
     owner
         .delete(&format!(
