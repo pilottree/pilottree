@@ -4,7 +4,7 @@
 FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd systemd-sysv dbus \
-      tmux git curl ca-certificates age procps netcat-openbsd \
+      tmux git curl ca-certificates age procps netcat-openbsd polkitd \
  && rm -rf /var/lib/apt/lists/* \
  && systemctl mask getty.target console-getty.service systemd-logind.service systemd-udevd.service
 # SOPS, for the secrets a session is given (the same release, by checksum,

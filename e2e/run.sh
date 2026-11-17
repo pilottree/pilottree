@@ -1,9 +1,11 @@
 #!/bin/sh
 # Installs PilotTree from scratch — the way docs/INSTALL.md says — and walks
-# through it in a real browser: the console; two machines with agents and an
-# update of one; a machine that hosts sessions, five people working on it at
-# once, and its restart; then a backup to a bucket and a restore from it on
-# a clean host. Leaves nothing behind.
+# through it in a real browser: the console; a machine that hosts sessions,
+# five people working on it at once, and its restart; operations on it by a
+# person and by an AI that waits for one, the emergency stop, a deployment
+# and a rollback; two machines with agents and an update of one; then a
+# backup to a bucket and a restore from it on a clean host. Leaves nothing
+# behind.
 #
 #   make e2e            (or: sh e2e/run.sh)
 set -eu
@@ -122,6 +124,16 @@ printf 'STRIPE_KEY: $SECRET_VALUE\n' > /tmp/plain.yaml
 sops encrypt --age "\$(age-keygen -y /etc/pilottree/age.key)" /tmp/plain.yaml > /etc/pilottree/secrets/app.enc.yaml
 rm /tmp/plain.yaml
 printf 'postgres://postgres:only-for-the-walk-through@$DEVDB/postgres' > /etc/pilottree/dev-postgres.url
+# A service of the machine's own, for PilotTree to restart and read the log of.
+cat > /etc/systemd/system/shop.service <<UNIT
+[Unit]
+Description=A service for the walk-through
+[Service]
+ExecStart=/bin/sh -c 'echo "the shop is open"; exec sleep infinity'
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload && systemctl enable -q --now shop.service
 SETUP
 browser sessions-add
 # Installed with the very commands the console showed, on a machine with systemd.
@@ -134,6 +146,25 @@ conf=/etc/pilottree/agent.toml
 grep -q '^sessions = true' "$conf" && grep -q '^observe = false' "$conf"
 sed -i 's|^runtimes = .*|runtimes = ["claude-code", "shell", "fake"]|; s|^memory_max = ""|memory_max = "512M"|; s|^tasks_max = 0|tasks_max = 400|' "$conf"
 sed -i 's|^postgres_url_file = ""|postgres_url_file = "/etc/pilottree/dev-postgres.url"|; s|^dir = ""|dir = "/etc/pilottree/secrets"|; s|^age_key_file = ""|age_key_file = "/etc/pilottree/age.key"|' "$conf"
+# Operations: switched on by the installer, to read logs and no more. This
+# machine also lets a few programs be run and its own deployment commands,
+# and lets an AI do there whatever the server allows it.
+grep -q '^exec = true' "$conf" && grep -q '^capabilities = \["read"\]' "$conf" && grep -q '^ai = "approval"' "$conf"
+sed -i 's|^capabilities = .*|capabilities = ["read", "exec", "service.control", "deploy.script"]|; s|^ai = "approval"|ai = "full"|; s|^programs = \[\]|programs = ["sh", "echo", "sleep"]|' "$conf"
+mkdir -p /srv/app && chown pt-agent /srv/app
+# One service may be started, stopped and restarted, and its log read: the
+# agent's user is given exactly that, the way systemd has it given.
+sed -i 's|^managers = \[\]|managers = ["systemd"]|' "$conf"
+cat > /etc/polkit-1/rules.d/50-pilottree-shop.rules <<'RULE'
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "pt-agent" &&
+        action.lookup("unit") == "shop.service" && ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+RULE
+systemctl restart polkit
+usermod -aG systemd-journal pt-agent
 # Readable by the agent's user and nobody else but root.
 chown -R root:pt-agent /etc/pilottree/secrets /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
 chmod 750 /etc/pilottree/secrets && chmod 640 /etc/pilottree/secrets/* /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
@@ -143,6 +174,10 @@ docker exec "$DEV" sh -ec '
     systemctl is-active --quiet pilottree-agent pilottree-agent-helper
     systemctl is-enabled --quiet pilottree-agent pilottree-agent-helper
     test "$(systemctl show -p User --value pilottree-agent)" = pt-agent
+    # It takes operations, so it sees the system as its user does — and
+    # still can never gain privileges.
+    test "$(systemctl show -p NoNewPrivileges --value pilottree-agent)" = yes
+    test "$(systemctl show -p ProtectSystem --value pilottree-agent)" = no
     test -z "$(systemctl show -p User --value pilottree-agent-helper)"
     # The helper is its own copy of the program, which only root can change.
     test "$(stat -c %U:%a /opt/pilottree-agent-helper/pt-agent-helper)" = root:755
@@ -207,6 +242,35 @@ setpriv --reuid pt-ned --regid pt-ned --init-groups git -C "$(ls -d /home/pt-ned
 test -f /home/pt-oto/pilottree/sessions/*/README.md
 CHECK
 echo "  ok  after the restart four sessions run again; the removed one's files are gone and its branch is kept"
+
+step "operations: a person, an AI that waits for one, the machine's own limits, the emergency stop"
+browser operations
+# All of it is on record: who asked, an AI as itself, who approved, how it ended.
+recorded=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'operation.requested') || ' ' || count(*) FILTER (WHERE type = 'operation.approved')
+    || ' ' || count(*) FILTER (WHERE type = 'operation.refused') || ' ' || count(*) FILTER (WHERE actor_type = 'ai')
+    || ' ' || count(*) FILTER (WHERE type = 'ai_halt.set') || ' ' || count(*) FILTER (WHERE type = 'ai_halt.lifted') FROM event) TO STDOUT")
+echo "  ok  the event log holds what was asked, approved and refused, with the AI as an actor of its own, and the stop: $recorded"
+case "$recorded" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+# The machine kept its own account of what it was asked to do.
+docker exec "$DEV" sh -ec 'journalctl --no-pager -u pilottree-agent | grep -q "an operation was refused" && journalctl --no-pager -u pilottree-agent | grep -q "an operation begins"'
+echo "  ok  the machine's own log says what it did and what it refused"
+
+step "the machine's own emergency stop"
+docker exec "$DEV" pt-agent halt --reason "unplugged by hand" | grep -q "no AI acts on this machine"
+browser operations-local-stop
+docker exec "$DEV" pt-agent resume | grep -q "is lifted"
+
+step "a service restarted and its log read; a deployment that goes live, and one that is rolled back"
+since=$(docker exec "$DEV" systemctl show -p ExecMainStartTimestampMonotonic --value shop.service)
+browser deploy
+now=$(docker exec "$DEV" systemctl show -p ExecMainStartTimestampMonotonic --value shop.service)
+[ "$since" != "$now" ] && [ "$(docker exec "$DEV" systemctl is-active shop.service)" = active ] || { echo "shop.service was not restarted on dev-1"; exit 1; }
+echo "  ok  on dev-1 systemd restarted shop.service when the console asked, and nothing else was within the agent's reach"
+if docker exec "$DEV" setpriv --reuid pt-agent --regid pt-agent --init-groups systemctl --no-ask-password restart dbus.service 2>/dev/null; then
+    echo "the agent's user may restart a service it was not given"; exit 1
+fi
+[ "$(docker exec "$DEV" cat /srv/app/live)" = "1.0" ] || { echo "what is live on dev-1 is not 1.0"; exit 1; }
+echo "  ok  on dev-1 the version that is live is 1.0, after a failed deployment was put back"
 
 step "two machines that only report"
 browser agents-add

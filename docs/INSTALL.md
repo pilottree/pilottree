@@ -103,11 +103,12 @@ In the console: create a node of the kind *Server* for the machine, open its
 
 `install` creates the user `pt-agent`, puts the program in
 `/opt/pilottree-agent`, writes `/etc/pilottree/agent.toml` and a systemd
-service, enrols and starts. Three choices, all off unless you ask:
+service, enrols and starts. Four choices, all off unless you ask:
 
 | | |
 | --- | --- |
 | `--sessions` | People's sessions run on this machine: see [Sessions](#sessions). |
+| `--exec` | Operations are done on this machine when PilotTree asks with a signed ticket: see [Operations](#operations). As installed, that is reading files below `/var/log` and nothing more. |
 | `--updates auto` | Let the server replace the agent with a newer version it has signed. Otherwise you update it on the machine (run the same commands with the newer program). |
 | `--containers` | Let the agent list containers. This adds its user to the `docker` group, **which is as good as root on that machine** — the agent only ever asks for a list, but the permission is that wide. |
 
@@ -146,7 +147,8 @@ not a silent default):
     trusted_keys = []           # public keys trusted to sign one; empty: this server's
 
 (and, on a machine that hosts sessions, the `[sessions]` and `[secrets.sops]`
-sections described [below](#sessions)).
+sections described [below](#sessions); on one that takes operations, the
+`[exec]` section described under [Operations](#operations)).
 
 With `trusted_keys` set, a program signed by the server alone is refused:
 that is how a machine stays out of reach of a server that has been taken
@@ -276,6 +278,136 @@ Administration → Settings: how many sessions an account may run at once
 after how many days an archived session's files are removed from its
 machine (30; its branch is kept).
 
+## Operations
+
+An operation is something done on a machine through PilotTree: running a
+program, reading or writing a file, starting, stopping or restarting a
+service, reading its log. A person asks for one on a node's **Operations**
+tab; the AI of a session asks through PilotTree's tools. Both go the same
+way: the server decides whether it is allowed, waits for a person where
+it must, and sends the machine a signed ticket; the machine checks the
+ticket **against its own configuration** and acts; what came of it is
+kept.
+
+### A machine that takes operations
+
+Install its agent with `--exec` (or set `observe = false` and
+`[modules] exec = true`). What may be done there is the `[exec]` part of
+`/etc/pilottree/agent.toml`, and only someone on the machine can change it:
+
+    [exec]
+    capabilities = ["read"]     # of: read, write, exec, service.control, deploy.script
+    ai = "approval"             # the most an AI may do here: off, read, approval, full
+    programs = []               # the only programs that may be run; empty: any
+    read_paths = ["/var/log"]   # files are read only below these …
+    write_paths = []            # … and written only below those
+    max_seconds = 600           # the longest a program may run
+    managers = []               # what may be told to start/stop/restart: "systemd", "container"
+    systemctl = ["systemctl"]   # how systemd is asked
+    journalctl = ["journalctl"]
+
+- **Whatever the server allows, the machine has the last word.** A ticket
+  for a capability, a program or a path the machine does not list is
+  refused there, and the refusal is recorded. So is one an AI asked for
+  beyond `ai`: with `approval`, an AI's change must carry a person's
+  approval on its ticket; with `read`, an AI only reads; with `off`,
+  nothing an AI asks for is done here.
+- **Everything is done as the agent's own user** (`pt-agent`), with
+  nothing of the agent's environment. What that user can reach is the rest
+  of the limit, and yours to give: ownership of a directory, membership of
+  a group (`systemd-journal` to read the journal), a polkit rule for one
+  unit:
+
+      // /etc/polkit-1/rules.d/50-pilottree-nginx.rules
+      polkit.addRule(function (action, subject) {
+          if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "pt-agent" &&
+              action.lookup("unit") == "nginx.service" && action.lookup("verb") == "restart") {
+              return polkit.Result.YES;
+          }
+      });
+
+  **The agent can never gain privileges** — its service says so to the
+  kernel — so a `sudo` rule is of no use, and no setuid program helps a
+  command that an AI composed.
+- Installed with `--exec`, the agent's service no longer hides the system
+  behind a read-only view (it could deploy nothing otherwise). If you
+  switch operations on by editing the configuration instead, run the
+  installer again with `--exec` so that the service is written to match.
+- **A command is a list of arguments.** No shell reads it: there are no
+  pipes, quotes or variables unless the program run is itself a shell —
+  which is then what the approver sees, marked.
+- A node below a machine is acted on through that machine's agent. Which
+  service a node is there — a unit, a container — is said on the node's
+  Operations tab by whoever manages the node.
+
+### Who may, and who is asked first
+
+The capabilities are `read`, `write`, `exec`, `service.control` and
+`deploy.script`, granted on a node like any other. For a person the grants
+decide: allowed, allowed once someone else approves, or not.
+
+For an AI it is the strictest of what its owner may do and **the node's AI
+policy** (a node's Permissions tab): *off*, *read only*, *ask first* —
+whatever changes anything waits for a person — or *full*. The policy as
+installed is *ask first*, on the whole project.
+
+**Approvals** (in the menu, with the number waiting; it fits a phone)
+shows each request with who asks, on which node, exactly what — every
+argument, the file's content — what it is for, what to look at twice
+(production, a shell, an AI), why it waits, and what the same session did
+just before. Approve once, approve the rest in this session, or deny with
+a word. Approving takes `approval.decide` on the node. Nobody approves
+their own request; the owner of an AI approves their AI's requests only
+where they need not ask themselves. A request nobody decides lapses after
+half an hour (Administration → Settings).
+
+**Rules about commands** (a node's Operations tab; `grant.manage`) are
+exceptions on a node and below: `docker logs **` *no need to ask* excuses
+an AI from asking for exactly that; *ask first* and *never* hold for
+everyone. `*` is one argument, a final `**` all that follow. A rule about
+`docker` says nothing about `sh -c "docker …"` — it is a guard rail; the
+wall is `programs` in the machine's own configuration.
+
+### The emergency stop
+
+- **Stop all AI**, in the header of every page, stops every AI on the
+  whole project; **Stop AI here** on a node's Operations tab stops that
+  node and below. Anyone who can see the node may. At once: nothing an AI
+  asks for there is done, what waits is withdrawn, what runs is stopped,
+  and the AI in every session it covers can use none of its tools. People
+  go on working. Whoever manages the node lifts it.
+- **On a machine itself**: `sudo pt-agent halt --reason "…"` and
+  `sudo pt-agent resume`. It is a file: it works with the agent stopped
+  and with the server out of reach, and no server can undo it.
+
+### A session's AI on its own machine
+
+The AI in a session is held to the same policy where the session is: on a
+machine whose policy is *ask first* it asks the person at its terminal
+before it runs a command, on one that is *read only* it runs none, under
+a stop it can do nothing at all. The same for changing files, by the
+policy of the node the session is about. (PilotTree never makes the
+runtime ask less than the person's own settings do.)
+
+### Deployments
+
+On a node's **Deploy** tab, whoever manages the node says how it is
+deployed: the command that deploys, one that checks the result, one that
+puts the earlier version back, and one to run before anything is changed
+(a backup). Each is told the version in `PILOTTREE_VERSION` and the one
+that was live before in `PILOTTREE_PREVIOUS_VERSION`.
+
+- Deploying takes `deploy.script`. An AI can be given that and nothing
+  more: it starts the node's own commands and cannot change them.
+- One deployment at a time on a node. A failure after the change puts
+  back what was live; **Back to …** does the same on purpose.
+- Where the node says so, a version comes to it only after it went live in
+  the environment before — on the node joined to it as *the same in
+  another environment*.
+- The commands are handed the secrets defined on the node and above —
+  **production's too** — read by the node's machine and masked in what the
+  commands print. Whoever starts the deployment never sees them.
+
 ## Backup and restore
 
 Everything PilotTree keeps is in two places: the database, and the data
@@ -354,6 +486,13 @@ so **it makes a backup first** (`pilottree-pre-migration-…`), and refuses to
 start if it cannot. (`PILOTTREE_MIGRATE_WITHOUT_BACKUP=true` overrides that.)
 To go back: restore that backup into the older version.
 
+**Coming from before operations (M3):** the AI in a session is now held
+to the AI policy of its machine and of what it is about. The policy as
+installed is *ask first*, so it will ask the person at the terminal before
+each command and each change to a file. Set those nodes to *full* for what
+it was. A machine does no operations until its agent is installed with
+`--exec` — run the installer again with it, or edit its configuration.
+
 ## What to keep safe
 
 - **The backup passphrase** (`deploy/secrets/backup_passphrase`), somewhere
@@ -366,8 +505,9 @@ To go back: restore that backup into the older version.
 
 The data directory holds `keys/master.key` (encrypts the authenticator
 secrets in the database), `keys/agent-channel.key` (what agents know the
-server by) and `keys/signing.key` (signs agent programs). They are in every
-backup; that is why a backup is always encrypted.
+server by) and `keys/signing.key` (signs agent programs and operation
+tickets), and under `operations/` what operations printed. They are in
+every backup; that is why a backup is always encrypted.
 
 ## Configuration
 
@@ -415,6 +555,17 @@ everything that is wrong.
   never handed production's secrets, on any machine.
 - Someone with a session has a shell on that machine as their own Linux
   user, and can read every secret given to their sessions.
+- **On a machine that takes operations, whoever controls the server can
+  do there whatever the machine's `[exec]` configuration allows** — it
+  holds the key tickets are signed with, and can name an approver on one.
+  It cannot do what that file does not list. Keep the list short on
+  machines that matter, and name `programs`.
+- A rule about commands, and the AI policy, are the server's. The
+  machine's `ai` setting and its emergency stop are the machine's.
+- What the AI of a session does with its runtime's own tools is held to
+  the policy by the runtime asking first. Someone — or something — with a
+  shell in that session can go around it: a session's Linux user and what
+  it may reach on the machine are the boundary there.
 - Whoever holds the bucket's keys can delete the backups in it. They
   cannot read them.
 - The event log is append-only and hash-chained: tampering shows

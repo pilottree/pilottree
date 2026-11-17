@@ -5,7 +5,7 @@ run on, third-party services and the team's day-to-day work, all hanging on
 one tree, with every action — a person's or an AI's — going through one
 permission system.
 
-**Status: pre-alpha.** Three milestones are built. M0: sign-in with a second
+**Status: pre-alpha.** Four milestones are built. M0: sign-in with a second
 step (authenticator app or passkey), the tree, grants with expiry, AI
 policies, the simulation ("what may this person or their AI do here, and
 why"), the audit trail, and a web console in English and Traditional Chinese.
@@ -14,8 +14,12 @@ nothing else unless the machine itself allows it — their careful update, and
 backup and restore. M2: sessions — a person's AI runtime on a machine, as a
 Linux user of their own, with a terminal in the console, that comes back
 when the machine restarts — the secrets a session is given, and one's own
-page of what is waiting. An AI cannot yet act on other machines through
-PilotTree, and nothing waits for an approval: that is M3.
+page of what is waiting. M3: operations — a person or a session's AI has
+a program run, a file read or a service restarted on a machine, with a
+signed ticket the machine checks against its own limits; an AI waits for a
+person where a node says so; an emergency stop; and deployments with a
+node's own commands, a check and a rollback. Nothing yet records what an
+AI changed turn by turn, and there is no shared memory: M4 and M5.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).

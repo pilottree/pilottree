@@ -404,8 +404,10 @@ try {
     await confirmIfAsked(owner, secret, issued);
     const dialog = owner.locator("dialog[open]", { has: issued });
     await dialog.getByLabel(/People's sessions run on this machine/).check();
+    await dialog.getByLabel(/Operations are done on this machine/).check();
     const commands = await dialog.locator(".copyable code").nth(1).innerText();
-    expect(commands.includes("--sessions") && commands.includes("sha256sum -c"), "the commands install the agent to host sessions");
+    expect(commands.includes("--sessions") && commands.includes("--exec") && commands.includes("sha256sum -c"),
+      "the commands install the agent to host sessions and to take operations");
     writeFileSync("out/install-dev-1.sh", `${commands}\n`);
     await owner.screenshot({ path: "out/15-add-session-machine.png" });
     await dialog.getByRole("button", { name: "Close" }).click();
@@ -595,6 +597,239 @@ try {
     await ned.locator("dialog[open]").getByRole("button", { name: "Remove files" }).click();
     await ned.getByRole("link", { name: "Back to my page" }).waitFor({ timeout: 60000 });
     expect(true, "an archived session's files are removed, and the session with them");
+    await save();
+  } else if (phase === "operations") {
+    // What is done on a machine through PilotTree: by a person, and by the
+    // AI of a session — which waits for a person where the node says so.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("a person runs a command on dev-1");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a", { hasText: "dev-1" }).locator(".dot.agent-online").waitFor({ timeout: 120000 });
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Operations", exact: true }).click();
+    await owner.getByText("Its own configuration allows:").waitFor({ timeout: 60000 });
+    const ask = owner.locator("section.card", { hasText: "Do something on it" });
+    const runCommand = async (lines, purpose) => {
+      await ask.getByTestId("command").fill(lines.join("\n"));
+      await field(ask, "What it is for").fill(purpose);
+      await ask.getByRole("button", { name: "Run", exact: true }).click();
+    };
+    await runCommand(["sh", "-c", 'echo "hello from $(hostname)"'], "see that it works");
+    const first = owner.getByTestId("operation").first();
+    await first.locator(".badge", { hasText: "done" }).waitFor({ timeout: 60000 });
+    await first.getByRole("link").click();
+    await owner.locator("pre.output", { hasText: "hello from dev-1" }).waitFor({ timeout: 30000 });
+    expect(true, "a command asked for in the console ran on the machine, and what it printed is kept");
+    await owner.screenshot({ path: "out/22-operation.png", fullPage: true });
+
+    console.log("what the machine's own configuration does not allow, the machine refuses");
+    await owner.goBack();
+    await runCommand(["cat", "/etc/hostname"], "a program the machine does not list");
+    const refused = owner.getByTestId("operation").first();
+    await refused.locator(".badge", { hasText: "refused" }).waitFor({ timeout: 60000 });
+    await refused.getByRole("link").click();
+    await owner.getByText("is not among the programs this machine's configuration lists").waitFor({ timeout: 30000 });
+    expect(true, "the project's owner is allowed by the server; the machine says no, and that is on record");
+    await owner.screenshot({ path: "out/23-refused-by-machine.png", fullPage: true });
+
+    console.log("members may run commands on dev-1; an AI asks first there");
+    await owner.goBack();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    await owner.getByLabel("Who").selectOption({ label: "Member" });
+    await owner.getByLabel("Capability").selectOption({ label: "Run commands — changes" });
+    await owner.getByLabel("Reason").fill("the team operates dev-1");
+    await owner.getByRole("button", { name: "Add a grant" }).click();
+    await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: "the team operates dev-1" }));
+    await owner.getByRole("button", { name: "Ask first", exact: true }).click();
+    await owner.getByText("waits for a person to approve it").waitFor();
+
+    const { page: oto, save: keepOto } = await memberPage(browser, "oto");
+    await oto.goto(`${base}/session/${ids.oto}`);
+    await oto.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
+    // (Typing waits until the terminal shows what the session already holds.)
+    await terminalShows(oto, "USER=pt-oto");
+    const call = (argv, reason) => `mcp server_exec {"node":"dev-1","argv":${JSON.stringify(argv)},"reason":"${reason}"}`;
+    await typeIn(oto, "mcp list");
+    await terminalShows(oto, "server_exec");
+    // (The machine is told of a changed policy within a few seconds.)
+    await oto.waitForTimeout(8000);
+    // A tool of the runtime's own, on a machine where an AI asks first:
+    // the person at the terminal is asked.
+    await typeIn(oto, "tool Bash");
+    await terminalShows(oto, "ASK: PilotTree: by the AI policy of this machine");
+    await oto.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 30000 });
+    await typeIn(oto, "y");
+    await terminalShows(oto, "used Bash (you allowed it)");
+    expect(true, "the AI in oto's session asks oto before it runs a command on a machine where an AI asks first");
+
+    console.log("the AI's command stops and waits for a person");
+    await typeIn(oto, call(["sh", "-c", "echo said by the AI in the session"], "show the queue"));
+    await owner.getByRole("link", { name: "Approvals (1)" }).click({ timeout: 60000 });
+    const request = owner.getByTestId("request").first();
+    await request.getByText("show the queue").waitFor();
+    const asked = await request.innerText();
+    expect(asked.includes("oto's AI") && asked.includes("echo said by the AI in the session") && asked.includes("runs a shell") && asked.includes("an AI asks a person first"),
+      "the request says who asks, exactly what, what for, what to look at twice, and why it waits");
+    expect(!(await terminalText(oto)).includes("exit code"), "nothing has run while it waits");
+    await owner.screenshot({ path: "out/24-approval.png", fullPage: true });
+    // The same queue on a phone: approving is what a phone is for.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 780 }, locale: "en-US", storageState: "out/owner-state.json" });
+    const small = await phone.newPage();
+    await small.goto(`${base}/approvals`);
+    await small.getByTestId("request").first().getByRole("button", { name: "Approve once" }).waitFor({ timeout: 30000 });
+    const overflow = await small.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow <= 2, "the queue fits a phone's screen");
+    await small.screenshot({ path: "out/25-approval-phone.png", fullPage: true });
+    await small.getByTestId("request").first().getByRole("button", { name: "Approve once" }).click();
+    await terminalShows(oto, "tool result: exit code 0");
+    await terminalShows(oto, "said by the AI in the session");
+    expect(true, "approved from the phone, it ran, and the AI got its answer");
+    await phone.close();
+
+    console.log("where the policy is full, it goes straight ahead");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    await owner.getByRole("button", { name: "Full", exact: true }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Yes, allow it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("An AI may do what its owner may do, directly."));
+    await typeIn(oto, call(["echo", "straight-ahead"], "no need to ask here"));
+    await terminalShows(oto, "straight-ahead");
+    await owner.goto(`${base}/approvals`);
+    await owner.getByText("Nothing is waiting for your decision.").waitFor();
+    expect(true, "on a node whose policy is full the AI's command ran at once, and nobody was asked");
+
+    console.log("the emergency stop");
+    await typeIn(oto, call(["sleep", "100"], "something long"));
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Operations", exact: true }).click();
+    await owner.getByTestId("operation").first().locator(".badge", { hasText: "running" }).waitFor({ timeout: 60000 });
+    const pulled = Date.now();
+    await owner.getByRole("button", { name: "Stop all AI" }).click();
+    const stop = owner.locator("dialog[open]");
+    await field(stop, "Why \\(optional\\)").fill("the walk-through pulls the cord");
+    await stop.getByRole("button", { name: "Stop now" }).click();
+    await owner.getByTestId("stopbar").waitFor();
+    await owner.getByTestId("operation").first().locator(".badge", { hasText: "stopped" }).waitFor({ timeout: 20000 });
+    const took = Date.now() - pulled;
+    expect(took < 15000, `what the AI had running was stopped ${Math.round(took / 100) / 10} s after the stop was set`);
+    await terminalShows(oto, "It was stopped: an emergency stop was set.");
+    await typeIn(oto, call(["echo", "after the stop"], "try again"));
+    await terminalShows(oto, "an emergency stop is in force");
+    await typeIn(oto, "tool Read");
+    await terminalShows(oto, "DENIED: PilotTree: an emergency stop is in force (the walk-through pulls the cord)");
+    expect(true, "while the stop is in force the AI gets nothing done: not through PilotTree, not with its own tools");
+    await owner.screenshot({ path: "out/26-stopped.png", fullPage: true });
+    // A person goes on working.
+    await runCommand(["echo", "people still work"], "during the stop");
+    await owner.getByTestId("operation").first().locator(".badge", { hasText: "done" }).waitFor({ timeout: 60000 });
+    expect(true, "a person's command is done as ever");
+    // Lifted by whoever manages the project.
+    await owner.locator(".tree").getByText("Demo project").click();
+    await owner.getByRole("link", { name: "Operations", exact: true }).click();
+    await owner.getByRole("button", { name: "Lift the stop" }).click();
+    await confirmIfAsked(owner, secret, owner.getByRole("button", { name: "Stop AI here" }));
+    await owner.getByTestId("stopbar").waitFor({ state: "detached", timeout: 20000 });
+    await typeIn(oto, "tool Glob");
+    await terminalShows(oto, "used Glob");
+    await typeIn(oto, call(["echo", "back-at-work"], "after the stop"));
+    await terminalShows(oto, "back-at-work");
+    expect(true, "the stop is lifted and the AI works again");
+    expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await keepOto();
+    await save();
+  } else if (phase === "operations-local-stop") {
+    // Someone on the machine ran `pt-agent halt`. The server was not asked.
+    const { page: owner, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    await owner.goto(`${base}/tree`);
+    await owner.getByTestId("stopbar").getByText("Every AI on dev-1 was stopped from the machine itself.").waitFor({ timeout: 60000 });
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Machine" }).click();
+    await owner.getByTestId("local-halt").getByText("unplugged by hand").waitFor({ timeout: 30000 });
+    expect(true, "a stop set on the machine itself shows in the console, with its reason");
+    await owner.screenshot({ path: "out/27-machine-stopped.png", fullPage: true });
+    const { page: oto, save: keepOto } = await memberPage(browser, "oto");
+    await oto.goto(`${base}/session/${ids.oto}`);
+    await oto.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 60000 });
+    await terminalShows(oto, "back-at-work");
+    await typeIn(oto, "tool Bash");
+    await terminalShows(oto, "DENIED: PilotTree: an emergency stop is set on this machine");
+    await typeIn(oto, 'mcp server_exec {"node":"dev-1","argv":["echo","x"],"reason":"while stopped"}');
+    await terminalShows(oto, "an emergency stop is set on the machine dev-1 itself");
+    expect(true, "the AI on that machine is stopped, whatever the server would have allowed");
+    await keepOto();
+    await save();
+  } else if (phase === "deploy") {
+    // A service on dev-1, its own deployment commands, a version that goes
+    // live and one that does not.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    await owner.goto(`${base}/tree`);
+    await owner.getByTestId("stopbar").waitFor({ state: "detached", timeout: 60000 });
+    expect(true, "the machine's stop was lifted on the machine, and the console no longer shows one");
+    await owner.locator(".tree").getByText("dev-1").click();
+    const add = owner.locator("section.card", { hasText: "Add a node below" });
+    await add.locator("select").selectOption({ label: "Service" });
+    await add.getByPlaceholder("Name").fill("shop");
+    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await owner.getByRole("heading", { name: "shop" }).waitFor();
+
+    console.log("which service the node is, its restart and its log");
+    await owner.getByRole("link", { name: "Operations", exact: true }).click();
+    const doing = owner.locator("section.card", { hasText: "Do something on it" });
+    await doing.getByText("Which service this node is on its machine").click();
+    await field(doing, "Looked after by").selectOption("systemd");
+    await field(doing, "Its name there").fill("shop.service");
+    await doing.getByRole("button", { name: "Save" }).click();
+    await field(doing, "What").selectOption({ label: "Start, stop or restart the service" });
+    await field(doing, "What it is for").fill("see that it comes back");
+    await doing.getByRole("button", { name: "Run", exact: true }).click();
+    const restart = owner.getByTestId("operation").first();
+    await restart.getByText("restart shop.service").waitFor({ timeout: 30000 });
+    await restart.locator(".badge", { hasText: "done · 0" }).waitFor({ timeout: 60000 });
+    expect(true, "the service the node stands for was restarted through systemd");
+    await field(doing, "What").selectOption({ label: "Read the service's log" });
+    await doing.getByRole("button", { name: "Run", exact: true }).click();
+    const logs = owner.getByTestId("operation").first();
+    await logs.getByText("lines of shop.service").waitFor({ timeout: 30000 });
+    await logs.locator(".badge", { hasText: "done" }).waitFor({ timeout: 60000 });
+    await logs.getByRole("link").click();
+    await owner.locator("pre.output", { hasText: "the shop is open" }).waitFor({ timeout: 30000 });
+    expect(true, "its log was read from the machine's journal");
+    await owner.goBack();
+
+    await owner.getByRole("link", { name: "Deploy", exact: true }).click();
+    await owner.getByText("Nobody has said how this node is deployed.").waitFor();
+    await owner.getByRole("button", { name: "Say how it is deployed" }).click();
+    const editor = owner.locator("dialog[open]");
+    const write = 'echo "$PILOTTREE_VERSION" > /srv/app/live';
+    await editor.getByTestId("deploy-command").fill(["sh", "-c", write].join("\n"));
+    await editor.getByTestId("health-command").fill(["sh", "-c", 'test "$(cat /srv/app/live)" != bad'].join("\n"));
+    await editor.getByTestId("rollback-command").fill(["sh", "-c", write].join("\n"));
+    await editor.getByRole("button", { name: "Save" }).click();
+    await confirmIfAsked(owner, secret, owner.getByTestId("live-version"));
+    expect((await owner.getByTestId("live-version").innerText()).includes("nothing deployed"), "the node says how it is deployed, and that nothing is live yet");
+
+    console.log("a version goes live");
+    const deployForm = owner.locator("section.card", { hasText: "Live now:" });
+    await field(deployForm, "Version").fill("1.0");
+    await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+    await owner.getByTestId("deployment").first().locator(".badge", { hasText: "live" }).first().waitFor({ timeout: 90000 });
+    await owner.getByTestId("live-version").getByText("1.0").waitFor();
+    expect(true, "version 1.0 was deployed with the node's own commands, checked, and is live");
+
+    console.log("a version that does not pass its check is put back");
+    await field(deployForm, "Version").fill("bad");
+    await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+    await owner.getByTestId("deployment").first().locator(".badge", { hasText: "failed, put back" }).waitFor({ timeout: 180000 });
+    await owner.getByTestId("live-version").getByText("1.0").waitFor();
+    expect((await owner.getByTestId("deployment").first().innerText()).includes("1.0 was put back"), "the failed version was rolled back, and 1.0 is still what is live");
+    await owner.screenshot({ path: "out/28-deploy.png", fullPage: true });
     await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
