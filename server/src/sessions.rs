@@ -8,9 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use pilottree_core::authz::{AccountId, Actor, NodeId, Request, Snapshot};
+use pilottree_core::authz::{AccountId, Actor, Effect, NodeId, Request, SessionFacts, Snapshot};
 use pilottree_core::builtin::{cap, event};
 use pilottree_proto::message::Down;
+use pilottree_proto::operation::{Gate, SessionPolicy};
 use pilottree_proto::session::{
     Desired, Repository, SecretRef, SessionSpec, SessionStatus, Setup, valid_cache_name,
     valid_env_name, valid_ref, valid_url,
@@ -249,11 +250,64 @@ async fn spec_of(
             .into_iter()
             .map(|found| found.secret.clone())
             .collect(),
-        policy: None,
+        policy: Some(policy_of(conn, snapshot, row, now).await?),
     })
 }
 
-const SPEC_COLUMNS: &str = "id, owner_id, node_id, name, runtime, conversation, linux_user, branch, base, desired, attempt";
+/// What a session's AI may do on its own machine, as the core decides it
+/// from the grants, the AI policy and any stop — for the machine to hold
+/// the runtime to.
+async fn policy_of(
+    conn: &mut PgConnection,
+    snapshot: &Snapshot,
+    row: &sqlx::postgres::PgRow,
+    now: OffsetDateTime,
+) -> ApiResult<SessionPolicy> {
+    let facts = SessionFacts {
+        owner: AccountId(row.get("owner_id")),
+        node: NodeId(row.get("node_id")),
+        machine: NodeId(row.get("machine_node_id")),
+        watchable: true,
+    };
+    let gate = |effect| match effect {
+        Effect::Allow => Gate::Allow,
+        Effect::Approval => Gate::Ask,
+        Effect::Deny => Gate::Deny,
+    };
+    // An owner who can no longer act: neither can their AI.
+    let Ok(ai) = snapshot.session_ai(&facts, now) else {
+        return Ok(SessionPolicy::default());
+    };
+    let reason = if ai.halted {
+        sqlx::query_scalar::<_, Option<String>>(
+            "WITH RECURSIVE up AS (
+                 SELECT id, parent_id FROM node WHERE id IN ($1, $2)
+                 UNION
+                 SELECT n.id, n.parent_id FROM node n JOIN up ON n.id = up.parent_id
+             )
+             SELECT h.reason FROM ai_halt h JOIN up ON up.id = h.node_id
+             WHERE h.lifted_at IS NULL ORDER BY h.set_at DESC LIMIT 1",
+        )
+        .bind(facts.node.0)
+        .bind(facts.machine.0)
+        .fetch_optional(conn)
+        .await?
+        .flatten()
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(SessionPolicy {
+        shell: gate(ai.shell),
+        files: gate(ai.files),
+        acts: ai.acts,
+        halted: ai.halted,
+        reason,
+    })
+}
+
+const SPEC_COLUMNS: &str = "id, owner_id, node_id, name, runtime, conversation, linux_user, branch, base, desired, attempt,
+    (SELECT a.node_id FROM agent a WHERE a.id = session.agent_id) AS machine_node_id";
 
 /// Every session that should exist on a machine. An archived one is not
 /// among them: the machine stops it and leaves its files where they are.
@@ -291,6 +345,42 @@ pub async fn push(state: &AppState, agent: Uuid) {
             tracing::error!(%agent, error = %error.message, "the sessions of a machine could not be read");
         }
     }
+}
+
+/// Tells every machine that hosts sessions and is connected what should
+/// exist on it now — and with that, what each session's AI may do.
+pub async fn push_all(state: &AppState) {
+    let agents: Vec<Uuid> = match sqlx::query_scalar(
+        "SELECT DISTINCT agent_id FROM session WHERE desired IN ('running', 'stopped')",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(agents) => agents,
+        Err(error) => {
+            tracing::error!(%error, "the machines that host sessions could not be listed");
+            return;
+        }
+    };
+    for agent in agents {
+        push(state, agent).await;
+    }
+}
+
+/// What a session's AI may do changes with the grants, the AI policy and
+/// the stops — and with time, as grants run out. Machines are told when
+/// any of the first has changed, and once a minute regardless.
+pub async fn policies(state: &AppState) -> ApiResult<()> {
+    use std::sync::atomic::Ordering;
+    let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM authz_epoch")
+        .fetch_one(&state.pool)
+        .await?;
+    // The minute is folded in, so that either changing counts as a change.
+    let stamp = epoch * 100_000 + state.now().unix_timestamp() / 60 % 100_000;
+    if state.policies_told.swap(stamp, Ordering::Relaxed) != stamp {
+        push_all(state).await;
+    }
+    Ok(())
 }
 
 /// What the server shows for what a machine said, given what was asked.

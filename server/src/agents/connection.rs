@@ -210,6 +210,7 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         ticket_key: pilottree_proto::encode_key(&pilottree_proto::update::public_key(
             &state.keys.signing,
         )),
+        server_time: Some(now),
     });
     // A new program checking that it can connect: that is all it wanted,
     // and the agent's real connection is left alone.
@@ -258,6 +259,7 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
     let now_offline = state.agents.unregister(known.id, connection);
     if now_offline {
         state.agents.agent_gone(known.id);
+        crate::tools::agent_gone(state, known.id);
     }
     if let Err(error) = disconnected(state, &known, &end, now_offline, address).await {
         tracing::error!(error = %error.message, "an agent's disconnection could not be recorded");
@@ -550,12 +552,42 @@ async fn listen(
                 Ok(None)
             }
             Up::Bye { reason } => return End::Bye(reason),
-            // Operations and tools arrive with the server's side of them.
-            Up::OpStarted { .. }
-            | Up::OpResult { .. }
-            | Up::LocalHalt { .. }
-            | Up::ToolCall { .. }
-            | Up::ToolCancel { .. } => Ok(None),
+            Up::OpStarted { id } => crate::operations::started(state, known.id, id)
+                .await
+                .map(|()| None)
+                .map_err(End::from),
+            // Kept, then acknowledged: the machine sends it again until it is.
+            Up::OpResult { id, result } => {
+                crate::operations::finished(state, known.id, id, *result)
+                    .await
+                    .map(|()| Some(Down::OpAck { id }))
+                    .map_err(End::from)
+            }
+            Up::LocalHalt { halted, reason } => crate::operations::machine_halt(
+                state,
+                known.id,
+                known.node,
+                halted,
+                &clip(&reason, 500),
+            )
+            .await
+            .map(|()| None)
+            .map_err(End::from),
+            // Answered when it can be: an approval may be a long wait, and
+            // this connection has other things to carry meanwhile.
+            Up::ToolCall {
+                call,
+                session,
+                method,
+                params,
+            } => {
+                crate::tools::take(state, known.id, call, session, clip(&method, 64), params);
+                Ok(None)
+            }
+            Up::ToolCancel { call } => crate::tools::cancel(state, known.id, call)
+                .await
+                .map(|()| None)
+                .map_err(End::from),
             Up::Pong { .. } | Up::Hello(_) | Up::Unknown => Ok(None),
         };
         match handled {

@@ -36,6 +36,15 @@ pub struct Inner {
     pub snapshots: SnapshotCache,
     pub clock: Clock,
     pub started_at: OffsetDateTime,
+    /// Says which operation has changed, to whoever waits on one.
+    pub op_changed: tokio::sync::broadcast::Sender<uuid::Uuid>,
+    /// The deployments this process is carrying through, and the tool
+    /// calls it has yet to answer.
+    pub deploys: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
+    pub calls: crate::tools::Calls,
+    /// The epoch of the snapshot machines were last told their sessions'
+    /// policies from.
+    pub policies_told: std::sync::atomic::AtomicI64,
 }
 
 #[derive(Clone)]
@@ -82,6 +91,10 @@ impl AppState {
             snapshots: SnapshotCache::default(),
             clock,
             started_at,
+            op_changed: tokio::sync::broadcast::channel(1024).0,
+            deploys: std::sync::Mutex::default(),
+            calls: crate::tools::Calls::default(),
+            policies_told: std::sync::atomic::AtomicI64::new(0),
         }))
     }
 

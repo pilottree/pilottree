@@ -8,15 +8,18 @@ pub mod backup;
 pub mod cli;
 pub mod config;
 pub mod crypto;
+pub mod deploy;
 pub mod error;
 pub mod events;
 pub mod http;
 pub mod keys;
+pub mod operations;
 pub mod registry;
 pub mod s3;
 pub mod sessions;
 pub mod settings;
 pub mod state;
+pub mod tools;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -88,6 +91,15 @@ pub async fn background(state: AppState) {
         }
         if let Err(error) = sessions::sweep(&state).await {
             tracing::error!(error = %error.message, "the sessions could not be looked over");
+        }
+        if let Err(error) = operations::sweep(&state).await {
+            tracing::error!(error = %error.message, "the operations could not be looked over");
+        }
+        if let Err(error) = deploy::sweep(&state).await {
+            tracing::error!(error = %error.message, "the deployments could not be looked over");
+        }
+        if let Err(error) = sessions::policies(&state).await {
+            tracing::error!(error = %error.message, "machines could not be told what their sessions' AI may do");
         }
     }
 }

@@ -72,6 +72,20 @@ impl Machine {
         olivia: &Person,
         name: &str,
     ) -> Self {
+        Self::with(app, url, owner, olivia, name, None).await
+    }
+
+    /// A machine that also takes operations, within `exec`: the `[exec]`
+    /// part of its configuration, where `{dir}` is the machine's own
+    /// directory.
+    pub async fn with(
+        app: &TestApp,
+        url: &str,
+        owner: &mut Client<'_>,
+        olivia: &Person,
+        name: &str,
+        exec: Option<&str>,
+    ) -> Self {
         let root = app.root().await;
         let node = owner.node(root, "server", name).await;
         let prepared = prepare(owner, olivia, node).await;
@@ -99,6 +113,7 @@ impl Machine {
 observe = false
 [modules]
 sessions = true
+exec = {operations}
 [sessions]
 isolation = "none"
 home = "{dir}/home"
@@ -110,8 +125,14 @@ postgres_url_file = "{dir}/postgres.url"
 [secrets.sops]
 dir = "{dir}/secrets"
 age_key_file = "{dir}/age.key"
+[exec]
+{exec}
 "#,
-            dir = dir.display()
+            dir = dir.display(),
+            operations = exec.is_some(),
+            exec = exec
+                .unwrap_or_default()
+                .replace("{dir}", &dir.display().to_string()),
         );
         let config = Config::parse(&text).unwrap();
         Identity::new(url, prepared["code"].as_str().unwrap())
@@ -183,6 +204,12 @@ age_key_file = "{dir}/age.key"
         }
     }
 
+    /// The machine's own directory: its configuration, and a place for
+    /// what a test has its programs leave behind.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn workdir(&self, id: Uuid) -> PathBuf {
         self.dir
             .join("home/pilottree/sessions")
@@ -198,9 +225,9 @@ impl Drop for Machine {
 }
 
 /// A browser's end of a terminal.
-struct Screen {
+pub struct Screen {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    seen: String,
+    pub seen: String,
     closed: Option<String>,
 }
 
@@ -237,7 +264,7 @@ async fn open(
     }
 }
 
-async fn terminal(url: &str, client: &Client<'_>, session: Uuid, mode: &str) -> Screen {
+pub async fn terminal(url: &str, client: &Client<'_>, session: Uuid, mode: &str) -> Screen {
     open(url, client.cookie.as_deref(), Some(ORIGIN), session, mode)
         .await
         .unwrap_or_else(|status| panic!("the terminal was refused with {status}"))
@@ -251,7 +278,7 @@ async fn refused(url: &str, client: &Client<'_>, session: Uuid, mode: &str) -> u
 }
 
 impl Screen {
-    async fn type_in(&mut self, text: &str) {
+    pub async fn type_in(&mut self, text: &str) {
         self.socket
             .send(Message::Binary(text.as_bytes().to_vec().into()))
             .await
@@ -289,7 +316,7 @@ impl Screen {
         }
     }
 
-    async fn shows(&mut self, needle: &str) {
+    pub async fn shows(&mut self, needle: &str) {
         self.until(&format!("the terminal shows {needle:?}"), |screen| {
             screen.seen.contains(needle)
         })
@@ -303,7 +330,7 @@ impl Screen {
     }
 }
 
-async fn start_session(
+pub async fn start_session(
     client: &mut Client<'_>,
     node: Uuid,
     machine: &Machine,
@@ -315,7 +342,7 @@ async fn start_session(
     client.post("/api/v1/sessions", body).await.ok()
 }
 
-async fn in_state(client: &mut Client<'_>, session: Uuid, state: &str) -> Value {
+pub async fn in_state(client: &mut Client<'_>, session: Uuid, state: &str) -> Value {
     eventually(client, &format!("/api/v1/sessions/{session}"), |reply| {
         reply["state"] == state
     })
@@ -333,7 +360,7 @@ async fn workshop(app: &TestApp) -> (String, Client<'_>, Person, Uuid, Machine) 
 }
 
 /// A colleague allowed to have sessions about `node` on the machine.
-async fn developer<'a>(
+pub async fn developer<'a>(
     app: &'a TestApp,
     owner: &mut Client<'_>,
     olivia: &Person,

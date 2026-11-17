@@ -375,6 +375,17 @@ async fn a_connected_agent_is_seen_live_and_missed_when_it_goes() {
         answer["agent"]["status"] == "offline"
     })
     .await;
+    // (The server notes the disconnection a moment after it shows.)
+    for _ in 0..100 {
+        let kinds = app.event_types_since(0).await;
+        if kinds
+            .last()
+            .is_some_and(|kind| kind == "agent.disconnected")
+        {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+    }
     let unread = owner.get("/api/v1/me/notifications").await.ok()["unread"]
         .as_i64()
         .unwrap();

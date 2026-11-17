@@ -51,6 +51,10 @@ pub struct Settings {
     pub work_session_keep_days: i64,
     /// A working directory larger than this is pointed out; 0 for never.
     pub work_session_disk_warn_mb: i64,
+    /// An operation waiting for an approval this long lapses.
+    pub approval_wait_minutes: i64,
+    /// "Approve the rest in this session" holds this long at most.
+    pub approval_standing_hours: i64,
 }
 
 impl Default for Settings {
@@ -74,6 +78,8 @@ impl Default for Settings {
             work_session_idle_stop_hours: 0,
             work_session_keep_days: 30,
             work_session_disk_warn_mb: 10 * 1024,
+            approval_wait_minutes: 30,
+            approval_standing_hours: 8,
         }
     }
 }
@@ -156,6 +162,18 @@ impl Settings {
             self.work_session_disk_warn_mb,
             0,
             10_000_000,
+        )?;
+        range(
+            "approval_wait_minutes",
+            self.approval_wait_minutes,
+            1,
+            7 * 24 * 60,
+        )?;
+        range(
+            "approval_standing_hours",
+            self.approval_standing_hours,
+            1,
+            7 * 24,
         )?;
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {
             return Err(ApiError::bad_request(

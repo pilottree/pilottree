@@ -60,6 +60,9 @@ pub struct Agent {
     /// told how it stands.
     halt: Halt,
     halt_said: Option<bool>,
+    /// How far the server's clock was ahead of this machine's at the last
+    /// welcome.
+    server_ahead: time::Duration,
 }
 
 /// The next thing the sessions or the operations have to say, if this
@@ -112,6 +115,7 @@ impl Agent {
             sessions: None,
             ops: None,
             halt_said: None,
+            server_ahead: time::Duration::ZERO,
         }
     }
 
@@ -191,6 +195,9 @@ impl Agent {
             }
         }
         self.spool.acknowledge(welcome.acked_event_seq);
+        self.server_ahead = welcome.server_time.map_or(time::Duration::ZERO, |server| {
+            server - OffsetDateTime::now_utc()
+        });
     }
 
     /// Runs until asked to stop or to make way for a newer program.
@@ -316,7 +323,8 @@ impl Agent {
                 .push("connection_lost", json!({ "seconds": seconds }), now);
         }
 
-        self.ask(ops::Command::Identity(Box::new(self.identity.clone())))
+        let identity = Box::new(self.identity.clone());
+        self.ask(ops::Command::Identity(identity, self.server_ahead))
             .await;
         self.tell(Command::Connected).await;
         self.ask(ops::Command::Connected).await;

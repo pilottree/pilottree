@@ -68,10 +68,12 @@ pub async fn append(
     let id = Uuid::new_v4();
     let via = origin.via.as_str();
     // An agent is an actor of its own kind; the two are never both set.
-    let (actor_type, actor) = match (origin.agent, origin.actor) {
-        (Some(agent), _) => ("agent", Some(agent)),
-        (None, Some(account)) => ("account", Some(account)),
-        (None, None) => ("system", None),
+    // An AI is an actor of its own kind too: the account is its owner's.
+    let (actor_type, actor) = match (origin.agent, origin.actor, origin.ai_session) {
+        (Some(agent), _, _) => ("agent", Some(agent)),
+        (None, Some(owner), Some(_)) => ("ai", Some(owner)),
+        (None, Some(account), None) => ("account", Some(account)),
+        (None, None, _) => ("system", None),
     };
     let hash = chain_hash(
         seq,

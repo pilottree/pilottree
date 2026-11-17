@@ -8,6 +8,7 @@ pub mod backups;
 pub mod grants;
 pub mod home;
 pub mod me;
+pub mod operations;
 pub mod ops;
 pub mod passkeys;
 pub mod secrets;
@@ -147,6 +148,27 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/nodes/{id}/secrets",              SignedIn, REAUTH, "Say where a secret is kept (secret.manage)", secrets::create)
         .route("DELETE", "/api/v1/secrets/{id}",                    SignedIn, REAUTH, "Forget where a secret is kept (secret.manage)", secrets::remove)
         .route("POST",   "/api/v1/secrets/{id}/reveal",             SignedIn, REAUTH, "Have a machine read a secret and show its value (secret.view)", secrets::reveal)
+        // Operations, approvals, rules about commands, the emergency stop
+        .route("GET",    "/api/v1/nodes/{id}/operating",            SignedIn, NO, "What can be done on a node: the machine behind it, what it allows, what the caller may ask for (view)", operations::operating)
+        .route("POST",   "/api/v1/nodes/{id}/operations",           SignedIn, NO, "Ask for something to be done on the machine behind a node (read, write, exec or service.control)", operations::ask)
+        .route("GET",    "/api/v1/operations",                      SignedIn, NO, "Operations on a node and below, of a session, or one's own", operations::list)
+        .route("GET",    "/api/v1/operations/{id}",                 SignedIn, NO, "One operation, and what it printed (its asker, or audit.read)", operations::get)
+        .route("POST",   "/api/v1/operations/{id}/approve",         SignedIn, NO, "Approve an operation that waits (approval.decide; never one's own request)", operations::approve)
+        .route("POST",   "/api/v1/operations/{id}/deny",            SignedIn, NO, "Deny an operation that waits (approval.decide)", operations::deny)
+        .route("POST",   "/api/v1/operations/{id}/cancel",          SignedIn, NO, "Withdraw an operation (its asker, or approval.decide)", operations::cancel)
+        .route("GET",    "/api/v1/approvals",                       SignedIn, NO, "What waits for the caller's decision, and what of the caller's waits for someone's", operations::approvals)
+        .route("DELETE", "/api/v1/approvals/standing/{id}",         SignedIn, NO, "End an approval given for the rest of a session (its giver, or the session's owner)", operations::end_standing)
+        .route("GET",    "/api/v1/nodes/{id}/command-rules",        SignedIn, NO, "The rules about commands on a node and those it inherits (view)", operations::rules)
+        .route("POST",   "/api/v1/nodes/{id}/command-rules",        SignedIn, REAUTH, "Add a rule about commands (grant.manage)", operations::create_rule)
+        .route("DELETE", "/api/v1/command-rules/{id}",              SignedIn, REAUTH, "Remove a rule about commands (grant.manage)", operations::delete_rule)
+        .route("GET",    "/api/v1/halts",                           SignedIn, NO, "The emergency stops in force, and the machines stopped from the machine itself", operations::halts)
+        .route("POST",   "/api/v1/nodes/{id}/halt",                 SignedIn, NO, "Stop every AI on a node and below, now (anyone who sees the node)", operations::set_halt)
+        .route("DELETE", "/api/v1/nodes/{id}/halt",                 SignedIn, REAUTH, "Lift the emergency stop on a node (grant.manage)", operations::lift_halt)
+        // Deployments
+        .route("GET",    "/api/v1/nodes/{id}/deploy",               SignedIn, NO, "How a node is deployed, what is live, and how its deployments went (view)", operations::deploy)
+        .route("PUT",    "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Say how a node is deployed: its commands (node.manage)", operations::put_definition)
+        .route("DELETE", "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Remove a node's deployment commands (node.manage)", operations::delete_definition)
+        .route("POST",   "/api/v1/nodes/{id}/deployments",          SignedIn, NO, "Deploy a version to a node, or go back to the one before (deploy.script)", operations::start_deployment)
         // Audit
         .route("GET",    "/api/v1/events",                          SignedIn, NO, "The history of a node and below (audit.read)", audit::events)
 }

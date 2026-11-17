@@ -199,6 +199,15 @@ pub struct Welcome {
     /// the first one it is told and acts on no ticket signed by another.
     #[serde(default)]
     pub ticket_key: String,
+    /// The server's clock at this moment. A ticket is good for a short
+    /// while by the server's clock; a machine whose own clock is off
+    /// measures that while from here.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub server_time: Option<OffsetDateTime>,
 }
 
 /// Why the server will not talk, in a form a program can act on.

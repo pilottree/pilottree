@@ -11,8 +11,8 @@ use crate::http::Me;
 use crate::state::AppState;
 
 /// The caller's sessions — those that wait for them first — their work
-/// items, and what has gone wrong that concerns them. Approvals arrive
-/// with M3; the list is there so that the page need not change.
+/// items, what waits for their approval, and what has gone wrong that
+/// concerns them.
 pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::Json<Value>> {
     let rows = sqlx::query(
         "SELECT s.id, s.name, s.state, s.detail, s.runtime, s.node_id, n.name AS node_name,
@@ -78,12 +78,63 @@ pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::
     .bind(me.account)
     .fetch_one(&state.pool)
     .await?;
+    // What waits for this person's decision, and what of theirs waits
+    // for someone else's.
+    let snapshot = state.snapshot().await?;
+    let now = state.now();
+    let waiting_rows = sqlx::query(
+        "SELECT id, node_id, node_name, capability, action, summary, actor_type, account_id, account_name,
+                session_name, purpose, risk, created_at, expires_at
+         FROM operation WHERE state = 'waiting' ORDER BY seq LIMIT 500",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut approvals = Vec::new();
+    let mut mine_waiting = 0;
+    for row in &waiting_rows {
+        let capability: String = row.get("capability");
+        let action: sqlx::types::Json<Value> = row.get("action");
+        let action: Option<pilottree_proto::operation::Action> =
+            serde_json::from_value(action.0).ok();
+        let command = match &action {
+            Some(pilottree_proto::operation::Action::Exec { argv, .. }) if capability == "exec" => {
+                Some(argv.as_slice())
+            }
+            _ => None,
+        };
+        let facts = pilottree_core::authz::OperationFacts {
+            requester: crate::operations::requester(row),
+            node: pilottree_core::authz::NodeId(row.get("node_id")),
+            capability: &capability,
+            command,
+        };
+        if row.get::<Uuid, _>("account_id") == me.account {
+            mine_waiting += 1;
+        }
+        if me.token.is_none() && snapshot.check_approval(me.actor(), &facts, now).is_ok() {
+            approvals.push(json!({
+                "id": row.get::<Uuid, _>("id"),
+                "node_id": row.get::<Uuid, _>("node_id"),
+                "node_name": row.get::<String, _>("node_name"),
+                "summary": row.get::<String, _>("summary"),
+                "capability": capability,
+                "by": row.get::<String, _>("account_name"),
+                "ai": row.get::<String, _>("actor_type") == "ai",
+                "session_name": row.get::<Option<String>, _>("session_name"),
+                "purpose": row.get::<String, _>("purpose"),
+                "risk": row.get::<Vec<String>, _>("risk"),
+                "created_at": opt_rfc3339(Some(row.get("created_at"))),
+                "expires_at": opt_rfc3339(row.get("expires_at")),
+            }));
+        }
+    }
     let failed = sessions.iter().filter(|s| s["state"] == "failed").count();
     let waiting = sessions.iter().filter(|s| s["needs_me"] == true).count();
     Ok(axum::Json(json!({
         "sessions": sessions,
         "waiting_for_me": waiting,
-        "approvals": [],
+        "approvals": approvals,
+        "my_requests_waiting": mine_waiting,
         "work_items": work_items,
         "attention": {
             "failed_sessions": failed,

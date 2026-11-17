@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use pilottree_core::authz::{
-    AccountId, Actor, AiPolicy, CapabilityClass, CapabilityDef, Effect, Grant, GrantId, NodeEntry,
-    NodeId, Refusal, Request, RoleId, Snapshot, SnapshotData, Subject,
+    AccountId, Actor, AiPolicy, CapabilityClass, CapabilityDef, CommandRule, Effect, Grant,
+    GrantId, NodeEntry, NodeId, Pattern, Refusal, Request, RoleId, RuleId, Snapshot, SnapshotData,
+    Subject,
 };
 use sqlx::{PgConnection, PgPool, Row};
 use time::OffsetDateTime;
@@ -26,6 +27,8 @@ pub enum Via {
     System,
     /// Reported by an agent over its own channel.
     Agent,
+    /// A session's AI, through one of PilotTree's tools.
+    Mcp,
 }
 
 impl Via {
@@ -37,6 +40,7 @@ impl Via {
             Via::Cli => "cli",
             Via::System => "system",
             Via::Agent => "agent",
+            Via::Mcp => "mcp",
         }
     }
 }
@@ -48,6 +52,8 @@ pub struct Origin {
     pub actor: Option<Uuid>,
     /// The agent that reported it, when it was not a person.
     pub agent: Option<Uuid>,
+    /// The session whose AI did it; `actor` is then the session's owner.
+    pub ai_session: Option<Uuid>,
     pub via: Via,
     pub request_id: Option<Uuid>,
     pub ip: Option<String>,
@@ -74,7 +80,25 @@ impl Permit {
             origin: Origin {
                 actor: None,
                 agent: None,
+                ai_session: None,
                 via,
+                request_id: None,
+                ip: None,
+            },
+        }
+    }
+
+    /// For what the AI of a person's session does through PilotTree's
+    /// tools. It permits recording what was asked and what became of it;
+    /// whether it may be done is asked of the core each time.
+    #[must_use]
+    pub fn ai(owner: Uuid, session: Uuid) -> Self {
+        Self {
+            origin: Origin {
+                actor: Some(owner),
+                agent: None,
+                ai_session: Some(session),
+                via: Via::Mcp,
                 request_id: None,
                 ip: None,
             },
@@ -90,6 +114,7 @@ impl Permit {
             origin: Origin {
                 actor: None,
                 agent: Some(agent),
+                ai_session: None,
                 via: Via::Agent,
                 request_id: None,
                 ip,
@@ -105,6 +130,7 @@ impl Permit {
             origin: Origin {
                 actor,
                 agent: None,
+                ai_session: None,
                 via: Via::Web,
                 request_id: Some(request_id),
                 ip,
@@ -182,6 +208,13 @@ impl Principal {
     /// For changes to one's own account and sign-in.
     #[must_use]
     pub fn permit_self(&self) -> Permit {
+        self.permit()
+    }
+
+    /// For asking that something be done, and having the request and what
+    /// became of it recorded. Whether it is done is the core's to say.
+    #[must_use]
+    pub fn permit_asking(&self) -> Permit {
         self.permit()
     }
 
@@ -269,7 +302,29 @@ impl Principal {
         Ok(self.permit())
     }
 
-    fn token_covers(&self, snapshot: &Snapshot, node: Uuid, capability: &str) -> bool {
+    /// For something the core's own rules were asked about and that only
+    /// narrows — setting an emergency stop — so that a script may do it
+    /// with a token whose scope covers the node.
+    pub fn permit_narrowing(
+        &self,
+        snapshot: &Snapshot,
+        node: Uuid,
+        checked: Result<(), Refusal>,
+    ) -> ApiResult<Permit> {
+        checked?;
+        if !self.token_covers(snapshot, node, pilottree_core::authz::VIEW) {
+            return Err(ApiError::forbidden(
+                "forbidden",
+                "this token does not cover that node",
+            ));
+        }
+        Ok(self.permit())
+    }
+
+    /// Whether a token, if the request came with one, reaches this
+    /// capability on this node.
+    #[must_use]
+    pub fn token_covers(&self, snapshot: &Snapshot, node: Uuid, capability: &str) -> bool {
         let Some(scope) = &self.token else {
             return true;
         };
@@ -441,6 +496,18 @@ pub async fn load(conn: &mut PgConnection) -> ApiResult<Snapshot> {
             capability: row.get::<String, _>("capability").as_str().into(),
             effect: parse_effect(&effect).ok_or_else(|| corrupt("effect", &effect))?,
             expires_at: row.get("expires_at"),
+        });
+    }
+    for row in sqlx::query("SELECT id, node_id, pattern, effect FROM command_rule")
+        .fetch_all(&mut *conn)
+        .await?
+    {
+        let (pattern, effect): (String, String) = (row.get("pattern"), row.get("effect"));
+        data.rules.push(CommandRule {
+            id: RuleId(row.get("id")),
+            node: NodeId(row.get("node_id")),
+            pattern: Pattern::parse(&pattern).map_err(|_| corrupt("pattern", &pattern))?,
+            effect: parse_effect(&effect).ok_or_else(|| corrupt("effect", &effect))?,
         });
     }
     data.halts =

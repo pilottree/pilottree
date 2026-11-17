@@ -71,8 +71,9 @@ pub enum Command {
     Ack {
         id: Uuid,
     },
-    /// Who this agent is, as the server last said.
-    Identity(Box<Identity>),
+    /// Who this agent is, as the server last said, and how far the
+    /// server's clock is ahead of this machine's.
+    Identity(Box<Identity>, time::Duration),
     Connected,
     Disconnected,
 }
@@ -234,6 +235,9 @@ struct Inner {
     /// Which agent this is and the key its tickets are signed with: known
     /// once the server has welcomed it.
     known: Mutex<(Option<Uuid>, Option<[u8; 32]>)>,
+    /// How far the server's clock was ahead of this machine's when it
+    /// last connected. A ticket's time is the server's.
+    ahead: Mutex<time::Duration>,
     halt: Halt,
     journal_path: PathBuf,
     out: mpsc::Sender<Up>,
@@ -296,6 +300,7 @@ pub fn start(config: &Config, paths: &Paths, identity: &Identity) -> Option<Hand
         sops: config.secrets.sops.clone(),
         container_socket: config.inventory.container_socket.clone(),
         known: Mutex::new(known_of(identity)),
+        ahead: Mutex::new(time::Duration::ZERO),
         halt: Halt::new(&paths.state),
         journal_path,
         out,
@@ -369,7 +374,10 @@ impl Inner {
                 }
             }
             Command::Disconnected => self.connected.store(false, Ordering::Relaxed),
-            Command::Identity(identity) => *locked(&self.known) = known_of(&identity),
+            Command::Identity(identity, ahead) => {
+                *locked(&self.known) = known_of(&identity);
+                *locked(&self.ahead) = ahead;
+            }
             Command::Ack { id } => locked(&self.kept).retain(|(kept, _)| *kept != id),
             Command::Cancel { id, reason } => {
                 if let Some(running) = locked(&self.running).get_mut(&id)
@@ -397,8 +405,9 @@ impl Inner {
         let id = Some(ticket.id);
         // An agent that does not know who it is acts on nothing.
         let agent = agent.ok_or_else(|| (id, TicketError::WrongAgent.into()))?;
+        let now = OffsetDateTime::now_utc() + *locked(&self.ahead);
         ticket
-            .check(agent, OffsetDateTime::now_utc())
+            .check(agent, now)
             .map_err(|error| (id, error.into()))?;
         if locked(&self.journal).seen.contains_key(&ticket.id) {
             return Err((

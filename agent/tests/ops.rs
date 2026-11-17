@@ -275,6 +275,25 @@ async fn a_ticket_is_acted_on_only_if_it_is_genuine_for_this_agent_and_good_now(
     );
     assert!(machine.started.is_empty());
     assert_eq!(times(&file), 0);
+
+    // A ticket's time is the server's. A machine whose own clock is ten
+    // minutes behind measures from what the server said its time was.
+    let ahead = time::Duration::minutes(10);
+    let identity = Box::new(machine.identity.clone());
+    machine.tell(Command::Identity(identity, ahead)).await;
+    let mut by_server_time = machine.ticket("exec", counted(&file));
+    by_server_time.issued_at += ahead;
+    by_server_time.expires_at += ahead;
+    assert_eq!(machine.done(&by_server_time).await.outcome, Outcome::Done);
+    assert_eq!(times(&file), 1);
+    // And one issued by this machine's own idea of now is out of date.
+    let by_own_clock = machine.ticket("exec", counted(&file));
+    let result = machine.done(&by_own_clock).await;
+    assert_eq!(
+        (result.outcome, result.code.as_str()),
+        (Outcome::Refused, "expired")
+    );
+    assert_eq!(times(&file), 1);
 }
 
 #[tokio::test]

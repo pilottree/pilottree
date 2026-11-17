@@ -80,7 +80,8 @@ macro_rules! agent_columns {
     () => {
         "a.id, a.node_id, n.name AS node_name, a.name, a.status, a.version, a.protocol, a.target, a.host, a.limits,
          a.enrolled_at, a.last_connected_at, a.last_seen_at, a.last_disconnected_at,
-         a.update_state, a.update_version, a.update_detail, a.update_changed_at"
+         a.update_state, a.update_version, a.update_detail, a.update_changed_at,
+         a.local_halt, a.local_halt_reason, a.local_halt_at"
     };
 }
 
@@ -114,6 +115,11 @@ fn agent_json(state: &AppState, row: &PgRow) -> Value {
         "last_seen_at": opt_rfc3339(live.as_ref().map(|live| live.last_seen).or(row.get("last_seen_at"))),
         "load": live.as_ref().map(|live| &live.load),
         "latest_version": newer.map(|program| program.manifest.version.clone()),
+        // Every AI stopped from the machine itself, with its own command.
+        "local_halt": row.get::<bool, _>("local_halt").then(|| json!({
+            "reason": row.get::<String, _>("local_halt_reason"),
+            "at": opt_rfc3339(row.get("local_halt_at")),
+        })),
         "update": {
             "state": row.get::<String, _>("update_state"),
             "version": row.get::<Option<String>, _>("update_version"),

@@ -198,6 +198,7 @@ async fn by_token(state: &AppState, token: &str, meta: &RequestMeta) -> ApiResul
         origin: Origin {
             actor: Some(account),
             agent: None,
+            ai_session: None,
             via: Via::Api,
             request_id: Some(meta.request_id),
             ip: meta.ip.clone(),
@@ -262,6 +263,7 @@ async fn by_session(
         origin: Origin {
             actor: Some(account),
             agent: None,
+            ai_session: None,
             via: Via::Web,
             request_id: Some(meta.request_id),
             ip: meta.ip.clone(),
