@@ -90,10 +90,20 @@ fn io(what: &str, path: &Path) -> impl Fn(std::io::Error) -> String {
     move |error| format!("{message}: {error}")
 }
 
-/// The service definition. The agent runs as its own user, sees the system
-/// read-only, and can write only where it keeps its own files.
+/// The service definition. The agent runs as its own user and can never
+/// gain privileges. Where it only reports, or hosts sessions, it also sees
+/// the system read-only and can write only where it keeps its own files.
+/// Where it takes operations (`exec`) it sees the system as its user does:
+/// what an operation may read and write there is that user's permissions
+/// and the machine's `[exec]` configuration, not this file.
 #[must_use]
-pub fn unit(layout: &Layout, updates: Mode, containers: bool, sessions: bool) -> String {
+pub fn unit(
+    layout: &Layout,
+    updates: Mode,
+    containers: bool,
+    sessions: bool,
+    exec: bool,
+) -> String {
     let mut writable = layout.state.display().to_string();
     if updates == Mode::Auto {
         writable.push(' ');
@@ -114,6 +124,16 @@ pub fn unit(layout: &Layout, updates: Mode, containers: bool, sessions: bool) ->
     } else {
         (String::new(), "")
     };
+    let view = if exec {
+        String::new()
+    } else {
+        format!(
+            "ProtectSystem=strict\n\
+             ProtectHome=yes\n\
+             PrivateTmp=yes\n\
+             ReadWritePaths={writable}\n"
+        )
+    };
     format!(
         "[Unit]\n\
          Description=PilotTree agent\n\
@@ -129,16 +149,13 @@ pub fn unit(layout: &Layout, updates: Mode, containers: bool, sessions: bool) ->
          Restart=always\n\
          RestartSec=5\n\
          NoNewPrivileges=yes\n\
-         ProtectSystem=strict\n\
-         ProtectHome=yes\n\
-         PrivateTmp=yes\n\
+         {view}\
          PrivateDevices=yes\n\
          ProtectKernelTunables=yes\n\
          ProtectKernelModules=yes\n\
          ProtectControlGroups=yes\n\
          RestrictSUIDSGID=yes\n\
          LockPersonality=yes\n\
-         ReadWritePaths={writable}\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
@@ -324,6 +341,7 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
             options.updates,
             options.containers,
             options.sessions || hosts_sessions,
+            options.exec || takes_operations,
         ),
     )
     .map_err(io("cannot write", &layout.unit))?;
@@ -443,7 +461,7 @@ mod tests {
     #[test]
     fn the_service_can_write_only_where_it_must() {
         let layout = Layout::under(None);
-        let fixed = unit(&layout, Mode::Off, false, false);
+        let fixed = unit(&layout, Mode::Off, false, false, false);
         assert!(fixed.contains("User=pt-agent\n"));
         assert!(fixed.contains("ExecStart=/opt/pilottree-agent/pt-agent run\n"));
         assert!(fixed.contains("ProtectSystem=strict\n"));
@@ -452,7 +470,7 @@ mod tests {
         assert!(!fixed.contains("helper"));
 
         // A program the server may replace has to be replaceable.
-        let updatable = unit(&layout, Mode::Auto, true, false);
+        let updatable = unit(&layout, Mode::Auto, true, false, false);
         assert!(
             updatable.contains("ReadWritePaths=/var/lib/pilottree-agent /opt/pilottree-agent\n")
         );
@@ -460,9 +478,32 @@ mod tests {
     }
 
     #[test]
+    fn where_it_takes_operations_the_agent_sees_what_its_user_sees_and_still_gains_nothing() {
+        let layout = Layout::under(None);
+        let operating = unit(&layout, Mode::Off, false, false, true);
+        // What an operation may touch is the user's permissions and the
+        // machine's configuration: the service does not hide the system.
+        for hidden in [
+            "ProtectSystem",
+            "ProtectHome",
+            "PrivateTmp",
+            "ReadWritePaths",
+        ] {
+            assert!(!operating.contains(hidden), "{hidden}");
+        }
+        // But nothing it runs can become anyone else: no setuid program
+        // helps a command an AI composed.
+        assert!(operating.contains("User=pt-agent\n"));
+        assert!(operating.contains("NoNewPrivileges=yes\n"));
+        assert!(operating.contains("RestrictSUIDSGID=yes\n"));
+        // A machine that only reports keeps its read-only view.
+        assert!(unit(&layout, Mode::Off, false, false, false).contains("ProtectSystem=strict\n"));
+    }
+
+    #[test]
     fn with_sessions_the_agent_stays_unprivileged_and_the_helper_is_roots() {
         let layout = Layout::under(None);
-        let agent = unit(&layout, Mode::Auto, false, true);
+        let agent = unit(&layout, Mode::Auto, false, true, false);
         // Still its own user, still unable to gain privileges.
         assert!(agent.contains("User=pt-agent\n"));
         assert!(agent.contains("NoNewPrivileges=yes\n"));

@@ -95,7 +95,8 @@ pub struct Exec {
     /// What looks after services here and may be told to start, stop or
     /// restart one: `systemd`, `container`.
     pub managers: Vec<String>,
-    /// How systemd is asked, for a machine where that takes `sudo -n`.
+    /// How systemd is asked, for a machine where it is not plain
+    /// `systemctl`.
     pub systemctl: Vec<String>,
     pub journalctl: Vec<String>,
 }
@@ -587,7 +588,8 @@ max_seconds = 600
 # What may be told to start, stop or restart a service: "systemd",
 # "container" (through the socket named in [inventory]).
 managers = []
-# How systemd is asked, e.g. ["sudo", "-n", "systemctl"].
+# How systemd is asked. The agent can never gain privileges (so `sudo`
+# is of no use here): let its user manage a unit with a polkit rule.
 systemctl = ["systemctl"]
 journalctl = ["journalctl"]
 "#
