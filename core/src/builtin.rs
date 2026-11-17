@@ -13,6 +13,10 @@ pub mod cap {
     pub const AUDIT_READ: &str = "audit.read";
     pub const TRANSCRIPT_READ: &str = "transcript.read";
     pub const MEMORY_READ: &str = "memory.read";
+    pub use crate::authz::{SESSION_MANAGE, SESSION_WATCH};
+    pub const SECRET_USE: &str = "secret.use";
+    pub const SECRET_VIEW: &str = "secret.view";
+    pub const SECRET_MANAGE: &str = "secret.manage";
 }
 
 /// The kind of node the root is.
@@ -50,6 +54,11 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
     (cap::GRANT_MANAGE, Change, false),
     ("approval.decide", Change, false),
     ("deliver.approve", Change, false),
+    // Secrets: to have one given to one's sessions, to be shown its value,
+    // and to say where one is kept. An AI is shown none and moves none.
+    (cap::SECRET_USE, Change, true),
+    (cap::SECRET_VIEW, Read, false),
+    (cap::SECRET_MANAGE, Change, false),
 ];
 
 /// What the built-in member role is allowed on the root.
@@ -174,6 +183,26 @@ pub mod event {
     pub const BACKUP_DELETED: &str = "backup.deleted";
     pub const BACKUP_RESTORED: &str = "backup.restored";
 
+    pub const SESSION_CREATED: &str = "session.created";
+    pub const SESSION_STARTED: &str = "session.started";
+    pub const SESSION_STOPPED: &str = "session.stopped";
+    pub const SESSION_UPDATED: &str = "session.updated";
+    pub const SESSION_ARCHIVED: &str = "session.archived";
+    pub const SESSION_PURGED: &str = "session.purged";
+    pub const SESSION_ATTACHED: &str = "session.attached";
+    pub const SESSION_WATCHED: &str = "session.watched";
+    /// Reported by the machine: the runtime ended by itself, or could not
+    /// be started.
+    pub const SESSION_ENDED: &str = "session.ended";
+    pub const SESSION_FAILED: &str = "session.failed";
+    pub const SESSION_SETUP_SAVED: &str = "session.setup_saved";
+    pub const SESSION_SETUP_DELETED: &str = "session.setup_deleted";
+
+    pub const SECRET_CREATED: &str = "secret.created";
+    pub const SECRET_DELETED: &str = "secret.deleted";
+    /// Someone was shown a secret's value. The value is not in the event.
+    pub const SECRET_REVEALED: &str = "secret.revealed";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -235,6 +264,21 @@ pub mod event {
         BACKUP_FAILED,
         BACKUP_DELETED,
         BACKUP_RESTORED,
+        SESSION_CREATED,
+        SESSION_STARTED,
+        SESSION_STOPPED,
+        SESSION_UPDATED,
+        SESSION_ARCHIVED,
+        SESSION_PURGED,
+        SESSION_ATTACHED,
+        SESSION_WATCHED,
+        SESSION_ENDED,
+        SESSION_FAILED,
+        SESSION_SETUP_SAVED,
+        SESSION_SETUP_DELETED,
+        SECRET_CREATED,
+        SECRET_DELETED,
+        SECRET_REVEALED,
     ];
 }
 
@@ -334,6 +378,8 @@ mod tests {
             "approval.decide",
             "deliver.approve",
             "memory.approve",
+            "secret.manage",
+            "secret.view",
             "transcript.manage",
         ];
         assert_eq!(not_for_ai, expected.into_iter().collect());

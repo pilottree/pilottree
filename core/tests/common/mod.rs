@@ -11,14 +11,16 @@ use pilottree_core::authz::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-pub use pilottree_core::authz::{GRANT_MANAGE, NODE_MANAGE, VIEW};
+pub use pilottree_core::authz::{GRANT_MANAGE, NODE_MANAGE, SESSION_MANAGE, SESSION_WATCH, VIEW};
 pub const READ: &str = "read";
 pub const EXEC: &str = "exec";
 /// A capability an extension added and nobody holds yet.
 pub const FLASH: &str = "ext.serial.flash";
 
 /// The capabilities every test world registers: key, class, usable by an AI.
-pub const CAPABILITIES: [(&str, CapabilityClass, bool); 6] = [
+pub const CAPABILITIES: [(&str, CapabilityClass, bool); 8] = [
+    (SESSION_MANAGE, CapabilityClass::Change, true),
+    (SESSION_WATCH, CapabilityClass::Read, true),
     (VIEW, CapabilityClass::Read, true),
     (READ, CapabilityClass::Read, true),
     (EXEC, CapabilityClass::Change, true),

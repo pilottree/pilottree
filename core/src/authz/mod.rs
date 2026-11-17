@@ -8,10 +8,12 @@
 //! - [`model`] — the data a decision is computed from.
 //! - [`evaluate`] — the decision for a person and for a person's AI.
 //! - [`manage`] — who may change grants, roles, AI policies and the tree.
+//! - [`session`] — who may do what with a session.
 
 pub mod evaluate;
 pub mod manage;
 pub mod model;
+pub mod session;
 
 pub use evaluate::{
     Actor, AiVerdict, AuthzError, Decision, PolicyResolution, Request, Resolution, Source, Verdict,
@@ -22,3 +24,4 @@ pub use model::{
     Grant, GrantId, NODE_MANAGE, NodeEntry, NodeId, RoleId, Snapshot, SnapshotData, SnapshotError,
     Subject, VIEW,
 };
+pub use session::{SESSION_MANAGE, SESSION_WATCH, SessionAction, SessionFacts};

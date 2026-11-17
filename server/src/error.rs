@@ -122,6 +122,9 @@ impl From<Refusal> for ApiError {
                 .with_details(json!({ "at": at.unix_timestamp() })),
             Refusal::RootCannotMove => Self::conflict("root_cannot_move", message),
             Refusal::WouldCreateCycle => Self::conflict("would_create_cycle", message),
+            Refusal::NotAllowed { .. } => Self::forbidden("forbidden", message),
+            Refusal::NotSessionOwner => Self::forbidden("not_session_owner", message),
+            Refusal::NotWatchable => Self::forbidden("not_watchable", message),
             Refusal::Authz(error) => error.into(),
             Refusal::Snapshot(error) => Self::bad_request("invalid_change", error.to_string()),
         }

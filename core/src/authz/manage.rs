@@ -59,6 +59,15 @@ pub enum Refusal {
     RootCannotMove,
     #[error("a node cannot be moved under itself")]
     WouldCreateCycle,
+    #[error("{capability} is not allowed on node {node}")]
+    NotAllowed {
+        capability: &'static str,
+        node: NodeId,
+    },
+    #[error("only the person whose session it is may do this")]
+    NotSessionOwner,
+    #[error("its owner has closed this session to watching")]
+    NotWatchable,
     #[error(transparent)]
     Authz(#[from] AuthzError),
     #[error(transparent)]
