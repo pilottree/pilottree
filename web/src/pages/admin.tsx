@@ -316,6 +316,10 @@ const NUMERIC_SETTINGS = [
   "agent_update_confirm_seconds",
   "backup_interval_hours",
   "backup_keep",
+  "work_sessions_per_account",
+  "work_session_idle_stop_hours",
+  "work_session_keep_days",
+  "work_session_disk_warn_mb",
 ];
 
 function Settings() {

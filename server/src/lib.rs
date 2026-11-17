@@ -124,9 +124,17 @@ pub fn router(state: AppState) -> Router {
 async fn security_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    let csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
-               object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
-    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    // A terminal is a WebSocket to this same server. Not every browser
+    // takes `'self'` to cover it, so it is named.
+    let socket = state.config.public_origin.replacen("http", "ws", 1);
+    let csp = format!(
+        "default-src 'self'; connect-src 'self' {socket}; img-src 'self' data:; \
+         style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; \
+         frame-ancestors 'none'"
+    );
+    if let Ok(csp) = HeaderValue::from_str(&csp) {
+        headers.insert(CONTENT_SECURITY_POLICY, csp);
+    }
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));

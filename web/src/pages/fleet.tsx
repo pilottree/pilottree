@@ -138,7 +138,9 @@ export function Agents() {
 interface BackupList {
   encrypted_with: "passphrase" | "recipients" | null;
   directory: string;
-  backups: { name: string; kind: string; size: number; created_at: string }[];
+  /** A second place every backup is copied to, where one is configured. */
+  bucket: { location: string; error: string | null } | null;
+  backups: { name: string; kind: string; size: number; created_at: string; in_directory: boolean; in_bucket: boolean | null }[];
 }
 
 export function Backups() {
@@ -146,13 +148,14 @@ export function Backups() {
   const list = useLoad(() => get<BackupList>("/api/v1/admin/backups"), []);
   const make = useAction();
   if (!list.data) return <Loading of={list} />;
-  const { encrypted_with: lock, directory, backups } = list.data;
+  const { encrypted_with: lock, directory, backups, bucket } = list.data;
   return (
     <>
       <section className="card">
         <h2>{t("backup.title")}</h2>
         {lock === null ? <p className="error">{t("backup.notConfigured")}</p> : <p>{t(`backup.lock.${lock}`)}</p>}
         <p className="hint">{t("backup.where", { directory })}</p>
+        {bucket && (bucket.error ? <p className="error">{t("backup.bucketError", { location: bucket.location, reason: bucket.error })}</p> : <p className="hint">{t("backup.bucket", { location: bucket.location })}</p>)}
         <p className="hint">{t("backup.restoreHint")}</p>
         <ErrorText error={make.error} />
         <div className="actions">
@@ -182,6 +185,7 @@ export function Backups() {
                 <th>{t("backup.kind")}</th>
                 <th>{t("backup.size")}</th>
                 <th>{t("backup.file")}</th>
+                {bucket && <th>{t("backup.places")}</th>}
                 <th />
               </tr>
             </thead>
@@ -196,6 +200,12 @@ export function Backups() {
                   <td>
                     <code>{backup.name}</code>
                   </td>
+                  {bucket && (
+                    <td>
+                      {[backup.in_directory && t("backup.inDirectory"), backup.in_bucket && t("backup.inBucket")].filter(Boolean).join(" + ")}
+                      {backup.in_bucket === false && <span className="badge session-failed">{t("backup.notInBucket")}</span>}
+                    </td>
+                  )}
                   <td>
                     <ConfirmButton
                       title={t("backup.delete")}

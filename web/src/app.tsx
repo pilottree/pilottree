@@ -7,6 +7,7 @@ import { AccountPage } from "./pages/account";
 import { AdminPage } from "./pages/admin";
 import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
 import { RolesPage } from "./pages/roles";
+import { HomePage, SessionPage } from "./pages/sessions";
 import { TreePage } from "./pages/tree";
 import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath } from "./ui";
 import { passkeysSupported, presentPasskey } from "./webauthn";
@@ -101,7 +102,8 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   };
 
   const links = [
-    { to: "/", label: t("nav.tree"), on: section === "" || section === "node" },
+    { to: "/", label: t("nav.home"), on: section === "" || section === "session" },
+    { to: "/tree", label: t("nav.tree"), on: section === "tree" || section === "node" },
     { to: "/roles", label: t("nav.roles"), on: section === "roles" },
     ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
     {
@@ -142,6 +144,10 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <AdminPage session={session} path={path} />
         ) : section === "account" ? (
           <AccountPage session={session} path={path} />
+        ) : section === "" ? (
+          <HomePage />
+        ) : section === "session" ? (
+          <SessionPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : (
           <TreePage session={session} path={path} />
         )}

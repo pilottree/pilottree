@@ -5,6 +5,8 @@ import { useMemo, useState } from "react";
 import { type EventRow, type Grant, type Registry, type Subjects, type Tree, type TreeNode, del, get, patch, post, put } from "../api";
 import type { Session } from "../app";
 import { label, useI18n } from "../i18n";
+import { SecretsTab } from "./secrets";
+import { SessionsTab } from "./sessions";
 import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { type Agent, AgentTab } from "./agent";
 
@@ -101,6 +103,8 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
   const tabs = [
     { id: "overview", label: t("node.overview"), to: base },
     ...(machine ? [{ id: "machine", label: t("node.machine"), to: `${base}/machine` }] : []),
+    { id: "sessions", label: t("node.sessions"), to: `${base}/sessions` },
+    { id: "secrets", label: t("node.secrets"), to: `${base}/secrets` },
     ...(node.can?.grant_manage ? [{ id: "permissions", label: t("node.permissions"), to: `${base}/permissions` }] : []),
     { id: "simulate", label: t("node.simulate"), to: `${base}/simulate` },
     ...(node.can?.audit_read ? [{ id: "history", label: t("node.history"), to: `${base}/history` }] : []),
@@ -114,6 +118,10 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       <Tabs tabs={tabs} current={current} />
       {current === "overview" && <Overview context={context} node={node} />}
       {current === "machine" && <AgentTab node={node} onChanged={context.reload} />}
+      {current === "sessions" && <SessionsTab node={node} canManage={Boolean(node.can?.node_manage)} />}
+      {current === "secrets" && (
+        <SecretsTab node={node} agents={[...context.agents.values()]} nodeName={(id) => context.byId.get(id)?.name ?? t("tree.hidden")} />
+      )}
       {current === "permissions" && <Permissions context={context} node={node} />}
       {current === "simulate" && <Simulate context={context} node={node} />}
       {current === "history" && <History context={context} node={node} />}

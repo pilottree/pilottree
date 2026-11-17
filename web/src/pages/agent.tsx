@@ -15,7 +15,13 @@ export interface Agent {
   version: string | null;
   target: string | null;
   host: { hostname?: string; os_name?: string; os_version?: string; kernel?: string; arch?: string; cpus?: number; containerized?: boolean };
-  limits: { observe?: boolean; modules?: string[]; updates?: "off" | "auto" };
+  limits: {
+    observe?: boolean;
+    modules?: string[];
+    updates?: "off" | "auto";
+    /** What the machine allows of sessions, when it hosts them. */
+    sessions?: { isolation: string; runtimes: { key: string; name: string }[]; database: boolean; secret_backends: string[]; limited: boolean };
+  };
   enrolled_at: string | null;
   connected_since: string | null;
   last_seen_at: string | null;
@@ -174,6 +180,14 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
               {agent.limits.observe ? t("agent.observeOnly") : t("agent.mayAct")} ·{" "}
               {agent.limits.updates === "auto" ? t("agent.updatesAuto") : t("agent.updatesOff")}
               {agent.host.containerized && ` · ${t("agent.inContainer")}`}
+            </dd>
+            <dt>{t("agent.sessions")}</dt>
+            <dd>
+              {!agent.limits.sessions
+                ? t("agent.sessionsNone")
+                : agent.limits.sessions.isolation === "users"
+                  ? t("agent.sessionsUsers", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })
+                  : t("agent.sessionsShared", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })}
             </dd>
           </dl>
         )}
@@ -364,6 +378,7 @@ function Enroll({ node, replacing, onClose }: { node: { id: string; name?: strin
   const { t } = useI18n();
   const [name, setName] = useState(node.name ?? "");
   const [updates, setUpdates] = useState(false);
+  const [sessions, setSessions] = useState(false);
   const [containers, setContainers] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [target, setTarget] = useState("");
@@ -397,7 +412,7 @@ function Enroll({ node, replacing, onClose }: { node: { id: string; name?: strin
     );
   }
   const program = issued.programs.find((candidate) => candidate.target === target);
-  const options = `${updates ? " --updates auto" : ""}${containers ? " --containers" : ""}`;
+  const options = `${updates ? " --updates auto" : ""}${containers ? " --containers" : ""}${sessions ? " --sessions" : ""}`;
   const install = `sudo ./pt-agent install --server ${issued.server_url} --code ${issued.code}${options}`;
   const commands = program
     ? [
@@ -431,6 +446,9 @@ function Enroll({ node, replacing, onClose }: { node: { id: string; name?: strin
       </label>
       <label className="check">
         <input type="checkbox" checked={containers} onChange={(event) => setContainers(event.target.checked)} /> {t("agent.optionContainers")}
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={sessions} onChange={(event) => setSessions(event.target.checked)} /> {t("agent.optionSessions")}
       </label>
       <Copyable text={commands} />
       <p className="hint">{t("agent.installHint")}</p>
