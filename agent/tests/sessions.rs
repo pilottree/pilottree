@@ -606,6 +606,11 @@ async fn a_session_may_only_speak_for_itself() {
     machine.tell(Command::Sessions(vec![one, two])).await;
     machine.in_state(one_id, "idle").await;
     machine.in_state(two_id, "idle").await;
+    // The first session's runtime has said all it has to say for now: it
+    // is at its prompt. What comes next about it is not its own doing.
+    let own = machine.open(one_id, true).await;
+    machine.shows(own, "> ").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     let say = |session: Uuid, token: String, state: &str| {
         use std::io::Write;
