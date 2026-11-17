@@ -60,6 +60,17 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   return { ...state, reload };
 }
 
+/** Like `useLoad`, and again every so often: for what changes by itself. */
+export function usePoll<T>(load: () => Promise<T>, deps: unknown[], everyMs: number) {
+  const state = useLoad(load, deps);
+  const { reload } = state;
+  useEffect(() => {
+    const timer = setInterval(reload, everyMs);
+    return () => clearInterval(timer);
+  }, [reload, everyMs]);
+  return state;
+}
+
 /** Runs something the person asked for, and keeps what went wrong for showing. */
 export function useAction() {
   const [busy, setBusy] = useState(false);

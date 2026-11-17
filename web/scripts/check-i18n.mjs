@@ -13,7 +13,7 @@ const locales = Object.fromEntries(
 );
 
 // Keys built at run time, such as `event.${type}`: the prefix is what is checked.
-const dynamicPrefixes = ["admin.tab.", "account.tab.", "error.", "event.", "capability.", "nodeType.", "edgeType.", "effect.", "policy.", "policyHint.", "status.", "accountStatus.", "role.", "setting.", "settingHint.", "class."];
+const dynamicPrefixes = ["admin.tab.", "account.tab.", "error.", "event.", "capability.", "nodeType.", "edgeType.", "effect.", "policy.", "policyHint.", "status.", "accountStatus.", "role.", "setting.", "settingHint.", "class.", "agent.status.", "fleet.state.", "backup.lock.", "backup.kind."];
 
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {

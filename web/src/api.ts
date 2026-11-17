@@ -87,7 +87,7 @@ export interface Tree {
 }
 
 export interface Registry {
-  node_types: { key: string; source: string; icon: string | null; root: boolean; allowed_parents: string[] | null }[];
+  node_types: { key: string; source: string; icon: string | null; root: boolean; allowed_parents: string[] | null; hosts_agent: boolean }[];
   edge_types: { key: string; source: string; color: string | null }[];
   capabilities: { key: string; source: string; class: string; ai_usable: boolean }[];
   event_types: { key: string; source: string; category: string }[];

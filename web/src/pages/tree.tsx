@@ -5,7 +5,8 @@ import { useMemo, useState } from "react";
 import { type EventRow, type Grant, type Registry, type Subjects, type Tree, type TreeNode, del, get, patch, post, put } from "../api";
 import type { Session } from "../app";
 import { label, useI18n } from "../i18n";
-import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad } from "../ui";
+import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
+import { type Agent, AgentTab } from "./agent";
 
 interface Environment {
   key: string;
@@ -19,6 +20,8 @@ interface Context {
   registry: Registry;
   environments: Environment[];
   byId: Map<string, TreeNode>;
+  /** The agents on nodes the person may see, by node. */
+  agents: Map<string, Agent>;
   reload: () => void;
 }
 
@@ -28,6 +31,8 @@ export function TreePage({ session, path }: { session: Session; path: string }) 
   const registry = useLoad(() => get<Registry>("/api/v1/registry"), []);
   const environments = useLoad(() => get<{ environments: Environment[] }>("/api/v1/environments"), []);
   const byId = useMemo(() => new Map((tree.data?.nodes ?? []).map((node) => [node.id, node])), [tree.data]);
+  const agentList = usePoll(() => get<{ agents: Agent[] }>("/api/v1/agents"), [], 10000);
+  const agents = useMemo(() => new Map((agentList.data?.agents ?? []).map((agent) => [agent.node_id, agent])), [agentList.data]);
 
   if (!tree.data || !registry.data || !environments.data) {
     return <Loading of={tree.error ? tree : registry.error ? registry : environments} />;
@@ -43,7 +48,11 @@ export function TreePage({ session, path }: { session: Session; path: string }) 
     registry: registry.data,
     environments: environments.data.environments,
     byId,
-    reload: tree.reload,
+    agents,
+    reload: () => {
+      tree.reload();
+      agentList.reload();
+    },
   };
   const node = byId.get(selected);
   return (
@@ -64,12 +73,14 @@ function Branch({ context, parent, selected }: { context: Context; parent: strin
     <ul>
       {children.map((node) => {
         const production = context.environments.some((env) => env.key === node.environment && env.is_production);
+        const agent = context.agents.get(node.id);
         return (
           <li key={node.id}>
             {node.placeholder ? (
               <span className="muted">{t("tree.hidden")}</span>
             ) : (
               <Link to={`/node/${node.id}`} current={node.id === selected}>
+                {agent && agent.status !== "revoked" && <span className={`dot agent-${agent.status}`} title={t(`agent.status.${agent.status}`)} />}
                 <span className="node-type">{label(t, "nodeType", node.type ?? "")}</span> {node.name}
                 {production && <span className="badge production">{t("tree.production")}</span>}
                 {node.status && node.status !== "live" && <span className="badge">{label(t, "status", node.status)}</span>}
@@ -86,8 +97,10 @@ function Branch({ context, parent, selected }: { context: Context; parent: strin
 function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; tab: string }) {
   const { t } = useI18n();
   const base = `/node/${node.id}`;
+  const machine = context.registry.node_types.some((kind) => kind.key === node.type && kind.hosts_agent);
   const tabs = [
     { id: "overview", label: t("node.overview"), to: base },
+    ...(machine ? [{ id: "machine", label: t("node.machine"), to: `${base}/machine` }] : []),
     ...(node.can?.grant_manage ? [{ id: "permissions", label: t("node.permissions"), to: `${base}/permissions` }] : []),
     { id: "simulate", label: t("node.simulate"), to: `${base}/simulate` },
     ...(node.can?.audit_read ? [{ id: "history", label: t("node.history"), to: `${base}/history` }] : []),
@@ -100,6 +113,7 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       </h1>
       <Tabs tabs={tabs} current={current} />
       {current === "overview" && <Overview context={context} node={node} />}
+      {current === "machine" && <AgentTab node={node} onChanged={context.reload} />}
       {current === "permissions" && <Permissions context={context} node={node} />}
       {current === "simulate" && <Simulate context={context} node={node} />}
       {current === "history" && <History context={context} node={node} />}
