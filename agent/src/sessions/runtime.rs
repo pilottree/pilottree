@@ -6,7 +6,23 @@
 
 use std::path::{Path, PathBuf};
 
+use pilottree_proto::operation::Gate;
 use serde_json::json;
+
+/// What a tool of a runtime does, as far as PilotTree's policy goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolClass {
+    /// It runs commands on the machine.
+    Shell,
+    /// It changes files in the working directory.
+    Files,
+    /// Anything else: looking at files, searching, PilotTree's own tools
+    /// (which the server decides one by one).
+    Other,
+}
+
+/// The name PilotTree's tools are offered to a runtime under.
+pub const MCP_SERVER: &str = "pilottree";
 
 /// What an adapter is told about the session it is to start.
 pub struct Context<'a> {
@@ -43,6 +59,25 @@ pub trait Adapter: Sync {
     /// Whether it says when it is working and when it waits. One that does
     /// not is shown as running for as long as it is there.
     fn reports_state(&self) -> bool;
+    /// What kind of thing one of its tools does.
+    fn tool_class(&self, _tool: &str) -> ToolClass {
+        ToolClass::Other
+    }
+    /// The name of the tool it is about to use, from what it hands the
+    /// command it runs before using one.
+    fn tool_asked(&self, _input: &str) -> Option<String> {
+        None
+    }
+    /// What that command prints for a decision, as the runtime expects it.
+    /// Nothing: the runtime goes on as it would have.
+    fn tool_answer(&self, _gate: Gate, _reason: &str) -> String {
+        String::new()
+    }
+    /// The keys that make it stop what it is doing, as `tmux send-keys`
+    /// names them. None: it cannot be interrupted that way.
+    fn interrupt(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// The command a runtime runs to report a state, as `sh -c` takes it.
@@ -65,19 +100,69 @@ impl Adapter for ClaudeCode {
         true
     }
 
+    fn tool_class(&self, tool: &str) -> ToolClass {
+        match tool {
+            "Bash" | "PowerShell" => ToolClass::Shell,
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolClass::Files,
+            _ => ToolClass::Other,
+        }
+    }
+
+    fn tool_asked(&self, input: &str) -> Option<String> {
+        let input: serde_json::Value = serde_json::from_str(input).ok()?;
+        input["tool_name"].as_str().map(str::to_owned)
+    }
+
+    /// The hooks reference, "PreToolUse decision control": `ask` has the
+    /// person at the terminal asked, `deny` stops the tool and tells the
+    /// model why, and no output leaves the runtime's own permissions to
+    /// decide. PilotTree never answers `allow`: it does not widen what the
+    /// person's own settings ask about.
+    fn tool_answer(&self, gate: Gate, reason: &str) -> String {
+        let decision = match gate {
+            Gate::Allow => return String::new(),
+            Gate::Ask => "ask",
+            Gate::Deny => "deny",
+        };
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        })
+        .to_string()
+    }
+
+    fn interrupt(&self) -> &'static [&'static str] {
+        &["Escape"]
+    }
+
     /// As documented at code.claude.com/docs (CLI reference, hooks,
-    /// settings, sessions), read 2026-11-17: `--session-id` takes a UUID,
-    /// `--resume` an id, `--settings` a file whose hooks are added to the
-    /// person's own, and a conversation is kept under
-    /// `~/.claude/projects/<working directory with every character that is
-    /// not a letter or a digit replaced by ->/<id>.jsonl`.
+    /// settings, sessions, MCP), read 2026-11-17: `--session-id` takes a
+    /// UUID, `--resume` an id, `--settings` a file whose hooks are added
+    /// to the person's own, `--mcp-config` a file of MCP servers (`${VAR}`
+    /// in it is taken from the environment), and a conversation is kept
+    /// under `~/.claude/projects/<working directory with every character
+    /// that is not a letter or a digit replaced by ->/<id>.jsonl`.
+    ///
+    /// The command run before a tool is used is told to block the tool
+    /// when it fails or takes too long: a policy that cannot be asked is
+    /// not a permission.
     fn plan(&self, context: &Context<'_>) -> Plan {
         let run = |state: &str| json!({ "type": "command", "command": hook(context.exe, state) });
         let on = |state: &str| json!([{ "hooks": [run(state)] }]);
+        let before_tool = json!({
+            "type": "command",
+            "command": format!("'{}' hook tool {}", context.exe.display(), self.key()),
+            "timeout": 20,
+            "onFailure": "block",
+        });
         let settings = json!({
             "hooks": {
                 "SessionStart": on("idle"),
                 "UserPromptSubmit": on("running"),
+                "PreToolUse": [{ "matcher": "*", "hooks": [before_tool] }],
                 "PostToolUse": on("running"),
                 "Stop": on("idle"),
                 "Notification": [
@@ -86,11 +171,31 @@ impl Adapter for ClaudeCode {
                 ],
             }
         });
+        // PilotTree's tools: this program again, speaking MCP on its
+        // standard input and output. What tells it which session it is
+        // comes from the session's environment, not from the file.
+        let from_env = |name: &str| format!("${{{name}}}");
+        let tools = json!({
+            "mcpServers": {
+                MCP_SERVER: {
+                    "command": context.exe.to_string_lossy(),
+                    "args": ["mcp"],
+                    "env": {
+                        super::launch::ENV_SESSION: from_env(super::launch::ENV_SESSION),
+                        super::launch::ENV_HOOK_SOCKET: from_env(super::launch::ENV_HOOK_SOCKET),
+                        super::launch::ENV_HOOK_TOKEN: from_env(super::launch::ENV_HOOK_TOKEN),
+                    },
+                }
+            }
+        });
         let settings_file = context.run_dir.join("runtime-settings.json");
+        let tools_file = context.run_dir.join("runtime-tools.json");
         let common = |mut argv: Vec<String>| {
             argv.extend([
                 "--settings".to_owned(),
                 settings_file.to_string_lossy().into_owned(),
+                "--mcp-config".to_owned(),
+                tools_file.to_string_lossy().into_owned(),
                 "--name".to_owned(),
                 context.name.to_owned(),
             ]);
@@ -116,7 +221,10 @@ impl Adapter for ClaudeCode {
             ]),
             resume: common(vec!["claude".to_owned(), "--resume".to_owned(), id]),
             resume_if: Some(transcript),
-            files: vec![("runtime-settings.json".to_owned(), settings.to_string())],
+            files: vec![
+                ("runtime-settings.json".to_owned(), settings.to_string()),
+                ("runtime-tools.json".to_owned(), tools.to_string()),
+            ],
         }
     }
 }
@@ -168,6 +276,28 @@ impl Adapter for Fake {
 
     fn reports_state(&self) -> bool {
         true
+    }
+
+    /// Its tools are named as the commonest runtime names its own, so a
+    /// test reads like the real thing.
+    fn tool_class(&self, tool: &str) -> ToolClass {
+        match tool {
+            "Bash" => ToolClass::Shell,
+            "Edit" | "Write" => ToolClass::Files,
+            _ => ToolClass::Other,
+        }
+    }
+
+    fn tool_asked(&self, input: &str) -> Option<String> {
+        Some(input.trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
+    fn tool_answer(&self, gate: Gate, reason: &str) -> String {
+        match gate {
+            Gate::Allow => "allow".to_owned(),
+            Gate::Ask => format!("ask {reason}"),
+            Gate::Deny => format!("deny {reason}"),
+        }
     }
 
     fn plan(&self, context: &Context<'_>) -> Plan {
@@ -257,6 +387,80 @@ mod tests {
             settings["hooks"]["Notification"][0]["hooks"][0]["command"],
             "'/usr/local/bin/pt-agent' hook waiting_approval"
         );
+    }
+
+    #[test]
+    fn a_tool_is_asked_about_before_it_is_used_and_the_answer_is_the_runtimes_own() {
+        let run_dir = PathBuf::from("/run/pilottree-sessions/pt-alice/abc");
+        let adapter = adapter("claude-code").unwrap();
+        let plan = adapter.plan(&context(&run_dir));
+        let settings: serde_json::Value = serde_json::from_str(&plan.files[0].1).unwrap();
+        let before = &settings["hooks"]["PreToolUse"][0];
+        // Every tool, and a tool is not used when the question fails.
+        assert_eq!(before["matcher"], "*");
+        assert_eq!(
+            before["hooks"][0]["command"],
+            "'/usr/local/bin/pt-agent' hook tool claude-code"
+        );
+        assert_eq!(before["hooks"][0]["onFailure"], "block");
+
+        // What the runtime hands the command, as its documentation shows it.
+        let input = r#"{"session_id":"abc123","cwd":"/home/pt-alice/x","permission_mode":"default",
+            "hook_event_name":"PreToolUse","tool_name":"Bash",
+            "tool_input":{"command":"npm test","description":"Run test suite"},"tool_use_id":"toolu_01"}"#;
+        assert_eq!(adapter.tool_asked(input).as_deref(), Some("Bash"));
+        assert_eq!(adapter.tool_asked("not json"), None);
+        assert_eq!(adapter.tool_asked("{}"), None);
+
+        for (tool, class) in [
+            ("Bash", ToolClass::Shell),
+            ("PowerShell", ToolClass::Shell),
+            ("Edit", ToolClass::Files),
+            ("Write", ToolClass::Files),
+            ("NotebookEdit", ToolClass::Files),
+            ("Read", ToolClass::Other),
+            ("Grep", ToolClass::Other),
+            ("mcp__pilottree__server_exec", ToolClass::Other),
+            ("bash", ToolClass::Other),
+        ] {
+            assert_eq!(adapter.tool_class(tool), class, "{tool}");
+        }
+
+        // Allowed: nothing is said, and the runtime's own permissions decide.
+        assert_eq!(adapter.tool_answer(Gate::Allow, "x"), "");
+        for (gate, decision) in [(Gate::Ask, "ask"), (Gate::Deny, "deny")] {
+            let answer: serde_json::Value =
+                serde_json::from_str(&adapter.tool_answer(gate, "why")).unwrap();
+            let said = &answer["hookSpecificOutput"];
+            assert_eq!(said["hookEventName"], "PreToolUse");
+            assert_eq!(said["permissionDecision"], decision);
+            assert_eq!(said["permissionDecisionReason"], "why");
+        }
+    }
+
+    #[test]
+    fn pilottrees_tools_are_offered_without_anything_secret_in_a_file() {
+        let run_dir = PathBuf::from("/run/pilottree-sessions/pt-alice/abc");
+        let plan = adapter("claude-code").unwrap().plan(&context(&run_dir));
+        for argv in [&plan.start, &plan.resume] {
+            let at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+            assert_eq!(
+                argv[at + 1],
+                "/run/pilottree-sessions/pt-alice/abc/runtime-tools.json"
+            );
+        }
+        let (name, content) = &plan.files[1];
+        assert_eq!(name, "runtime-tools.json");
+        let tools: serde_json::Value = serde_json::from_str(content).unwrap();
+        let server = &tools["mcpServers"]["pilottree"];
+        assert_eq!(server["command"], "/usr/local/bin/pt-agent");
+        assert_eq!(server["args"], json!(["mcp"]));
+        // The session's token is named, not written.
+        assert_eq!(
+            server["env"]["PILOTTREE_HOOK_TOKEN"],
+            "${PILOTTREE_HOOK_TOKEN}"
+        );
+        assert_eq!(server["env"]["PILOTTREE_SESSION"], "${PILOTTREE_SESSION}");
     }
 
     #[test]

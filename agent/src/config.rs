@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pilottree_proto::message::{Limits, UpdateMode};
+use pilottree_proto::operation::ExecLimits;
 use pilottree_proto::session::{Runtime, SessionLimits};
 use serde::Deserialize;
 
@@ -27,6 +28,7 @@ pub struct Config {
     pub connection: Connection,
     pub sessions: Sessions,
     pub secrets: Secrets,
+    pub exec: Exec,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -35,7 +37,73 @@ pub struct Modules {
     pub inventory: bool,
     /// People's sessions run on this machine. Needs `observe = false`.
     pub sessions: bool,
+    /// Operations — running a program, reading or writing a file,
+    /// controlling a service — are done here when the server asks with a
+    /// ticket. Needs `observe = false`.
+    pub exec: bool,
 }
+
+/// The most an AI may do on a machine, whatever the server's own policy
+/// for the node says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiCap {
+    /// Nothing an AI asks for is done here.
+    Off,
+    /// Only what reads.
+    Read,
+    /// What changes anything must carry a person's approval.
+    #[default]
+    Approval,
+    /// Whatever the ticket allows.
+    Full,
+}
+
+impl AiCap {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiCap::Off => "off",
+            AiCap::Read => "read",
+            AiCap::Approval => "approval",
+            AiCap::Full => "full",
+        }
+    }
+}
+
+/// What this machine allows of operations. Nothing the server sends, and
+/// no ticket, gets past it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Exec {
+    /// The capabilities operations may be done under: `read`, `write`,
+    /// `exec`, `service.control`, `deploy.script`.
+    pub capabilities: Vec<String>,
+    pub ai: AiCap,
+    /// The only programs that may be run, each named as a command names
+    /// it. Empty: any — the capability `exec` is then the whole gate.
+    pub programs: Vec<String>,
+    /// Files are read only below these directories, and written only
+    /// below those. Empty: nowhere.
+    pub read_paths: Vec<PathBuf>,
+    pub write_paths: Vec<PathBuf>,
+    /// Where a program runs when the operation names no directory.
+    /// Empty: the agent's own directory.
+    pub cwd: String,
+    /// The longest a program may be given.
+    pub max_seconds: u32,
+    /// What looks after services here and may be told to start, stop or
+    /// restart one: `systemd`, `container`.
+    pub managers: Vec<String>,
+    /// How systemd is asked, for a machine where that takes `sudo -n`.
+    pub systemctl: Vec<String>,
+    pub journalctl: Vec<String>,
+}
+
+/// The capabilities an operation can be done under.
+pub const OPERATION_CAPABILITIES: [&str; 5] =
+    ["read", "write", "exec", "service.control", "deploy.script"];
+pub const MANAGERS: [&str; 2] = ["systemd", "container"];
 
 /// How the accounts that have sessions on a machine are kept apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -145,6 +213,7 @@ impl Default for Config {
             connection: Connection::default(),
             sessions: Sessions::default(),
             secrets: Secrets::default(),
+            exec: Exec::default(),
         }
     }
 }
@@ -154,6 +223,24 @@ impl Default for Modules {
         Self {
             inventory: true,
             sessions: false,
+            exec: false,
+        }
+    }
+}
+
+impl Default for Exec {
+    fn default() -> Self {
+        Self {
+            capabilities: vec!["read".to_owned()],
+            ai: AiCap::Approval,
+            programs: Vec::new(),
+            read_paths: Vec::new(),
+            write_paths: Vec::new(),
+            cwd: String::new(),
+            max_seconds: 600,
+            managers: Vec::new(),
+            systemctl: vec!["systemctl".to_owned()],
+            journalctl: vec!["journalctl".to_owned()],
         }
     }
 }
@@ -264,6 +351,55 @@ impl Config {
                 return Err(format!("sessions.{name}: `{value}` is not a limit"));
             }
         }
+        let exec = &config.exec;
+        for capability in &exec.capabilities {
+            if !OPERATION_CAPABILITIES.contains(&capability.as_str()) {
+                return Err(format!(
+                    "exec.capabilities: `{capability}` is not one of {}",
+                    OPERATION_CAPABILITIES.join(", ")
+                ));
+            }
+        }
+        for manager in &exec.managers {
+            if !MANAGERS.contains(&manager.as_str()) {
+                return Err(format!(
+                    "exec.managers: `{manager}` is not one of {}",
+                    MANAGERS.join(", ")
+                ));
+            }
+        }
+        for (name, paths) in [
+            ("read_paths", &exec.read_paths),
+            ("write_paths", &exec.write_paths),
+        ] {
+            if let Some(path) = paths.iter().find(|path| !path.is_absolute()) {
+                return Err(format!(
+                    "exec.{name}: `{}` is not an absolute path",
+                    path.display()
+                ));
+            }
+        }
+        if !exec.cwd.is_empty() && !Path::new(&exec.cwd).is_absolute() {
+            return Err(format!("exec.cwd: `{}` is not an absolute path", exec.cwd));
+        }
+        if !(1..=pilottree_proto::operation::MAX_TIMEOUT_SECONDS).contains(&exec.max_seconds) {
+            return Err(
+                "exec.max_seconds: a program is given at least a second and at most an hour"
+                    .to_owned(),
+            );
+        }
+        if exec.programs.iter().any(String::is_empty)
+            || exec.systemctl.is_empty()
+            || exec.journalctl.is_empty()
+        {
+            return Err("exec: a program's name cannot be empty".to_owned());
+        }
+        if config.modules.exec && config.observe {
+            return Err(
+                "modules.exec needs `observe = false`: a machine that only reports does nothing it is asked"
+                    .to_owned(),
+            );
+        }
         if config.modules.sessions && config.observe {
             return Err(
                 "modules.sessions needs `observe = false`: a machine that only reports runs nothing"
@@ -277,6 +413,12 @@ impl Config {
     #[must_use]
     pub fn hosts_sessions(&self) -> bool {
         self.modules.sessions && !self.observe
+    }
+
+    /// Whether operations are done here.
+    #[must_use]
+    pub fn takes_operations(&self) -> bool {
+        self.modules.exec && !self.observe
     }
 
     /// What the server is told this machine allows.
@@ -313,6 +455,15 @@ impl Config {
                 limited: users && any_limit && crate::exec::has_systemd(),
             }
         });
+        let exec = self.takes_operations().then(|| {
+            modules.insert("exec".to_owned());
+            ExecLimits {
+                capabilities: self.exec.capabilities.iter().cloned().collect(),
+                ai: self.exec.ai.as_str().to_owned(),
+                managers: self.exec.managers.clone(),
+                programs_listed: !self.exec.programs.is_empty(),
+            }
+        });
         Limits {
             observe: self.observe,
             modules,
@@ -321,6 +472,7 @@ impl Config {
                 _ => UpdateMode::Off,
             },
             sessions,
+            exec,
         }
     }
 }
@@ -349,18 +501,23 @@ impl Paths {
 
 /// What the installer writes when there is no configuration yet.
 #[must_use]
-pub fn template(updates: Mode, container_socket: Option<&str>, sessions: bool) -> String {
+pub fn template(
+    updates: Mode,
+    container_socket: Option<&str>,
+    sessions: bool,
+    exec: bool,
+) -> String {
     let mode = match updates {
         Mode::Off => "off",
         Mode::Auto => "auto",
     };
     let socket = container_socket.unwrap_or("");
-    let observe = !sessions;
+    let observe = !(sessions || exec);
     format!(
         r#"# PilotTree agent: what this machine allows, whatever the server asks.
 # Only someone on this machine can change it; the server is told what it says.
 
-# Report only; act on nothing. Sessions need this to be false.
+# Report only; act on nothing. Sessions and operations need this to be false.
 observe = {observe}
 
 [modules]
@@ -368,6 +525,10 @@ inventory = true
 # People's sessions run on this machine, each account as a Linux user of
 # its own (pt-<name>) made by the privileged helper.
 sessions = {sessions}
+# Operations are done here when the server asks with a signed ticket:
+# running a program, reading or writing a file, controlling a service.
+# What exactly is in [exec] below.
+exec = {exec}
 
 [inventory]
 # The container runtime's API socket (Docker's, or Podman's
@@ -405,6 +566,30 @@ postgres_url_file = ""
 # the age key that opens them. Empty: sessions here get no secrets.
 dir = ""
 age_key_file = ""
+
+[exec]
+# What may be done here at all, whoever asks and whatever the server
+# allows: "read" (files and logs), "write" (files), "exec" (programs),
+# "service.control" (start, stop, restart), "deploy.script" (a node's own
+# deployment commands). Everything is done as this agent's own user: what
+# that user can reach is the rest of the limit, and yours to give.
+capabilities = ["read"]
+# The most an AI may do here: "off", "read", "approval" (what changes
+# anything must carry a person's approval), "full".
+ai = "approval"
+# The only programs that may be run. Empty: any.
+programs = []
+# Files are read only below these, and written only below those.
+read_paths = ["/var/log"]
+write_paths = []
+# The longest a program may run, in seconds.
+max_seconds = 600
+# What may be told to start, stop or restart a service: "systemd",
+# "container" (through the socket named in [inventory]).
+managers = []
+# How systemd is asked, e.g. ["sudo", "-n", "systemctl"].
+systemctl = ["systemctl"]
+journalctl = ["journalctl"]
 "#
     )
 }
@@ -433,19 +618,30 @@ mod tests {
             Mode::Auto,
             Some("/run/podman/podman.sock"),
             false,
+            false,
         ))
         .unwrap();
         assert_eq!(config.updates.mode, Mode::Auto);
         assert_eq!(config.inventory.container_socket, "/run/podman/podman.sock");
         assert!(config.observe);
-        let config = Config::parse(&template(Mode::Off, None, false)).unwrap();
+        let config = Config::parse(&template(Mode::Off, None, false, false)).unwrap();
         assert_eq!(config.updates.mode, Mode::Off);
         assert_eq!(config.inventory.container_socket, "");
         assert!(!config.hosts_sessions());
-        let config = Config::parse(&template(Mode::Off, None, true)).unwrap();
+        assert!(!config.takes_operations());
+        let config = Config::parse(&template(Mode::Off, None, true, false)).unwrap();
         assert!(!config.observe);
         assert!(config.hosts_sessions());
+        assert!(!config.takes_operations());
         assert_eq!(config.sessions, Sessions::default());
+        // Operations, as installed: reading logs, an AI only with approval.
+        let config = Config::parse(&template(Mode::Off, None, false, true)).unwrap();
+        assert!(!config.observe);
+        assert!(config.takes_operations() && !config.hosts_sessions());
+        assert_eq!(config.exec.capabilities, ["read"]);
+        assert_eq!(config.exec.ai, AiCap::Approval);
+        assert_eq!(config.exec.read_paths, [PathBuf::from("/var/log")]);
+        assert!(config.exec.write_paths.is_empty() && config.exec.managers.is_empty());
     }
 
     #[test]
@@ -464,6 +660,14 @@ mod tests {
             "[sessions]\nmemory_max = \"4G; reboot\"",
             // Sessions on a machine that only reports: one of the two is a mistake.
             "[modules]\nsessions = true",
+            "[exec]\ncapabilities = [\"root\"]",
+            "[exec]\nai = \"always\"",
+            "[exec]\nmanagers = [\"kubernetes\"]",
+            "[exec]\nread_paths = [\"var/log\"]",
+            "[exec]\nmax_seconds = 0",
+            "[exec]\nmax_seconds = 86400",
+            "[exec]\nsystemctl = []",
+            "[exec]\nanything = true",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
@@ -486,6 +690,30 @@ mod tests {
         assert_eq!(sessions.secret_backends, ["sops"]);
         // Limits are only claimed where something enforces them.
         assert!(!sessions.limited);
+    }
+
+    #[test]
+    fn operations_are_reported_only_where_the_machine_takes_them() {
+        let limits = Config::parse("").unwrap().limits(true);
+        assert!(limits.exec.is_none());
+        assert!(!limits.modules.contains("exec"));
+        // Configured but switched off: not reported, not done.
+        let limits = Config::parse("[exec]\ncapabilities = [\"exec\"]")
+            .unwrap()
+            .limits(true);
+        assert!(limits.exec.is_none());
+
+        let text = "observe = false\n[modules]\nexec = true\n[exec]\ncapabilities = [\"read\", \"exec\"]\nai = \"read\"\nprograms = [\"docker\"]\nmanagers = [\"container\"]";
+        let limits = Config::parse(text).unwrap().limits(true);
+        assert!(limits.modules.contains("exec"));
+        let exec = limits.exec.unwrap();
+        assert_eq!(
+            exec.capabilities.into_iter().collect::<Vec<_>>(),
+            ["exec", "read"]
+        );
+        assert_eq!(exec.ai, "read");
+        assert_eq!(exec.managers, ["container"]);
+        assert!(exec.programs_listed);
     }
 
     #[test]

@@ -26,25 +26,31 @@ use std::time::Duration;
 
 use data_encoding::BASE64;
 use hmac::{Hmac, KeyInit, Mac};
-use pilottree_proto::message::Up;
+use pilottree_proto::message::{ToolError, Up};
+use pilottree_proto::operation::Gate;
 use pilottree_proto::session::{Desired, SecretRef, SessionSpec, SessionStatus, Size};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::config::{Config, Isolation, Paths, Sessions, Sops};
 use crate::exec::{self, Cmd, Unit, UserInfo};
+use crate::halt::Halt;
 use crate::helper::Runner;
 use crate::identity::{Identity, write_private};
 use crate::pty::TermIn;
 use crate::secrets;
 
-use launch::{ENV_HOOK_SOCKET, ENV_HOOK_TOKEN, ENV_SESSION, LAUNCH_FILE, Launch, Report};
+use launch::{
+    CallReply, ENV_HOOK_SOCKET, ENV_HOOK_TOKEN, ENV_SESSION, GateReply, LAUNCH_FILE, Launch,
+    Report, ToolCall,
+};
 use mask::Masker;
+use runtime::ToolClass;
 
 /// How often the machine is compared with the list.
 const SWEEP: Duration = Duration::from_secs(10);
@@ -57,6 +63,14 @@ const WINDOW: u64 = 512 * 1024;
 const HOLD: Duration = Duration::from_millis(150);
 /// The most terminals open at once on one machine.
 const MAX_TERMINALS: usize = 64;
+/// The longest thing a session says to the agent in one line: a call of a
+/// tool that writes a file carries the file.
+const MAX_SAID: u64 = 4 * 1024 * 1024;
+/// How long the answer to a tool call is waited for. The server answers
+/// "still waiting for approval" long before.
+const CALL_WAIT: Duration = Duration::from_secs(30 * 60);
+/// The most tool calls waiting for the server at once.
+const MAX_CALLS: usize = 256;
 
 /// What the connection to the server hands to the sessions.
 #[derive(Debug)]
@@ -89,6 +103,12 @@ pub enum Command {
     Reveal {
         request: Uuid,
         secret: SecretRef,
+    },
+    /// The server's answer to a session's call of one of PilotTree's tools.
+    ToolResult {
+        call: Uuid,
+        result: serde_json::Value,
+        error: Option<ToolError>,
     },
     /// The server can be reached: say how everything is.
     Connected,
@@ -174,6 +194,12 @@ struct Inner {
     repositories: Mutex<HashMap<(String, Uuid), Turn>>,
     last_report: Mutex<Option<Vec<SessionStatus>>>,
     connected: AtomicBool,
+    /// The machine's own emergency stop.
+    halt: Halt,
+    /// Whether it was set when last looked at, to notice the moment it is.
+    was_halted: AtomicBool,
+    /// Calls of PilotTree's tools the server has yet to answer.
+    calls: Mutex<HashMap<Uuid, oneshot::Sender<CallReply>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -269,6 +295,9 @@ pub fn start(config: &Config, paths: &Paths, identity: &Identity, exe: &Path) ->
         repositories: Mutex::default(),
         last_report: Mutex::default(),
         connected: AtomicBool::new(false),
+        halt: Halt::new(&paths.state),
+        was_halted: AtomicBool::new(false),
+        calls: Mutex::default(),
     });
     tokio::spawn(run(inner, received));
     Some(Handle { commands, outbound })
@@ -393,6 +422,15 @@ impl Inner {
                         .await;
                 });
             }
+            Command::ToolResult {
+                call,
+                result,
+                error,
+            } => {
+                if let Some(waiting) = locked(&self.calls).remove(&call) {
+                    let _ = waiting.send(CallReply { result, error });
+                }
+            }
             Command::Connected => {
                 self.connected.store(true, Ordering::Relaxed);
                 *locked(&self.last_report) = None;
@@ -400,18 +438,26 @@ impl Inner {
             }
             Command::Disconnected => {
                 self.connected.store(false, Ordering::Relaxed);
-                // Dropping the handles ends every terminal.
+                // Dropping the handles ends every terminal, and every call
+                // that waited for the server's answer.
                 locked(&self.terms).clear();
+                locked(&self.calls).clear();
             }
         }
     }
 
     /// Takes the server's list as what should exist from now on.
-    fn listed(&self, list: Vec<SessionSpec>) {
+    fn listed(self: &Arc<Self>, list: Vec<SessionSpec>) {
         let mut book = locked(&self.book);
         let mut next = BTreeMap::new();
+        let halted = |spec: &SessionSpec| spec.policy.as_ref().is_some_and(|policy| policy.halted);
         for spec in list {
             let mut entry = book.sessions.remove(&spec.id).unwrap_or_default();
+            // An emergency stop has just reached this session: what its AI
+            // is doing this moment is interrupted, not only its next step.
+            if halted(&spec) && !halted(&entry.spec) {
+                self.interrupt(spec.id, entry.user.clone(), &spec.runtime);
+            }
             entry.spec = spec;
             next.insert(entry.spec.id, entry);
         }
@@ -425,8 +471,47 @@ impl Inner {
         self.save(&book);
     }
 
+    /// Makes a session's runtime stop what it is doing, where its kind can
+    /// be told to.
+    fn interrupt(self: &Arc<Self>, id: Uuid, user: Option<UserInfo>, runtime: &str) {
+        let keys = runtime::adapter(runtime).map_or(&[][..], |adapter| adapter.interrupt());
+        let (Some(user), false) = (user, keys.is_empty()) else {
+            return;
+        };
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            let name = tmux_name(id);
+            let mut argv = vec!["send-keys", "-t", &name];
+            argv.extend(keys);
+            let _ = inner
+                .runner
+                .run(&user, Self::tmux(id, &argv).timeout(10))
+                .await;
+            tracing::warn!(session = %id, "a session's AI was interrupted by an emergency stop");
+        });
+    }
+
     /// Makes the machine agree with the list, one session at a time each.
     fn reconcile(self: &Arc<Self>) {
+        // The machine's own stop, set since the last look.
+        let halted = self.halt.is_set();
+        if halted && !self.was_halted.swap(halted, Ordering::Relaxed) {
+            let all: Vec<(Uuid, Option<UserInfo>, String)> = locked(&self.book)
+                .sessions
+                .values()
+                .map(|entry| {
+                    (
+                        entry.spec.id,
+                        entry.user.clone(),
+                        entry.spec.runtime.clone(),
+                    )
+                })
+                .collect();
+            for (id, user, runtime) in all {
+                self.interrupt(id, user, &runtime);
+            }
+        }
+        self.was_halted.store(halted, Ordering::Relaxed);
         let ids: Vec<Uuid> = locked(&self.book).sessions.keys().copied().collect();
         for id in ids {
             let inner = Arc::clone(self);
@@ -964,33 +1049,176 @@ impl Inner {
         // Any session's user may speak here; what it says counts only
         // with the session's own token.
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
+        let inner = Arc::clone(self);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let reports = reports.clone();
+                let inner = Arc::clone(&inner);
                 tokio::spawn(async move {
+                    let (from, mut to) = stream.into_split();
                     let mut line = Vec::new();
-                    let mut limited = BufReader::new(stream).take(4096);
+                    let mut limited = BufReader::new(from).take(MAX_SAID);
                     let read = limited.read_until(b'\n', &mut line);
-                    if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(5), read).await
-                        && let Ok(report) = serde_json::from_slice::<Report>(&line)
-                    {
-                        let _ = reports.send(report).await;
+                    let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(20), read).await
+                    else {
+                        return;
+                    };
+                    let Ok(said) = serde_json::from_slice::<Report>(&line) else {
+                        return;
+                    };
+                    // A session may only speak for itself.
+                    let Some(id) = inner.speaks(&said) else {
+                        return;
+                    };
+                    let reply = if let Some(tool) = &said.tool {
+                        let (gate, reason) = inner.gate(id, tool);
+                        serde_json::to_vec(&GateReply { gate, reason })
+                    } else if let Some(call) = said.call {
+                        // The session hanging up means its runtime no
+                        // longer waits for the answer.
+                        let mut rest = limited.into_inner();
+                        let gone = async move {
+                            let mut byte = [0u8; 1];
+                            while !matches!(rest.read(&mut byte).await, Ok(0) | Err(_)) {}
+                        };
+                        serde_json::to_vec(&inner.relay(id, call, gone).await)
+                    } else {
+                        let _ = reports.send(said).await;
+                        return;
+                    };
+                    if let Ok(mut reply) = reply {
+                        reply.push(b'\n');
+                        let _ = to.write_all(&reply).await;
+                        let _ = to.shutdown().await;
                     }
                 });
             }
         });
     }
 
+    /// The session something on the socket speaks for, if it proves it.
+    fn speaks(&self, said: &Report) -> Option<Uuid> {
+        let id = said.session.parse::<Uuid>().ok()?;
+        let known = locked(&self.book).sessions.contains_key(&id);
+        (known && said.token == hook_token(&self.key, id)).then_some(id)
+    }
+
+    /// Whether the session's AI may use a tool of its runtime's own, and
+    /// what it is told when it may not.
+    fn gate(&self, id: Uuid, tool: &str) -> (Gate, String) {
+        if self.halt.is_set() {
+            return (
+                Gate::Deny,
+                "PilotTree: an emergency stop is set on this machine. No AI acts here until someone on the machine lifts it."
+                    .to_owned(),
+            );
+        }
+        let book = locked(&self.book);
+        let Some(entry) = book.sessions.get(&id) else {
+            return (
+                Gate::Deny,
+                "PilotTree: this session is not known".to_owned(),
+            );
+        };
+        // A server that says nothing about it does not restrict it.
+        let Some(policy) = &entry.spec.policy else {
+            return (Gate::Allow, String::new());
+        };
+        if policy.halted {
+            let why = if policy.reason.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", policy.reason)
+            };
+            return (
+                Gate::Deny,
+                format!(
+                    "PilotTree: an emergency stop is in force{why}. No AI acts here until it is lifted."
+                ),
+            );
+        }
+        if !policy.acts {
+            return (
+                Gate::Deny,
+                "PilotTree: the AI policy here is off: an AI does nothing on this node or this machine."
+                    .to_owned(),
+            );
+        }
+        let class = runtime::adapter(&entry.spec.runtime)
+            .map_or(ToolClass::Other, |adapter| adapter.tool_class(tool));
+        let (gate, what, whose) = match class {
+            ToolClass::Other => return (Gate::Allow, String::new()),
+            ToolClass::Shell => (policy.shell, "run a command", "this machine"),
+            ToolClass::Files => (policy.files, "change a file", "what this session is about"),
+        };
+        let reason = match gate {
+            Gate::Allow => String::new(),
+            Gate::Ask => {
+                format!("PilotTree: by the AI policy of {whose}, an AI asks before it may {what}.")
+            }
+            Gate::Deny => format!("PilotTree: the AI policy of {whose} does not let an AI {what}."),
+        };
+        (gate, reason)
+    }
+
+    /// Passes a call of one of PilotTree's tools to the server and waits
+    /// for what it says.
+    async fn relay(
+        &self,
+        session: Uuid,
+        asked: ToolCall,
+        gone: impl Future<Output = ()>,
+    ) -> CallReply {
+        let fault = |message: &str| CallReply {
+            result: serde_json::Value::Null,
+            error: Some(ToolError {
+                code: -32000,
+                message: message.to_owned(),
+            }),
+        };
+        if !self.connected.load(Ordering::Relaxed) {
+            return fault("PilotTree's server cannot be reached from this machine right now");
+        }
+        let call = Uuid::new_v4();
+        let (answer, answered) = oneshot::channel();
+        {
+            let mut calls = locked(&self.calls);
+            if calls.len() >= MAX_CALLS {
+                return fault("too many calls are waiting on this machine");
+            }
+            calls.insert(call, answer);
+        }
+        let message = Up::ToolCall {
+            call,
+            session,
+            method: asked.method,
+            params: asked.params,
+        };
+        if self.out.send(message).await.is_err() {
+            locked(&self.calls).remove(&call);
+            return fault("PilotTree's server cannot be reached from this machine right now");
+        }
+        tokio::select! {
+            answered = answered => answered.unwrap_or_else(|_| fault("the connection to PilotTree's server was lost while waiting")),
+            () = gone => {
+                locked(&self.calls).remove(&call);
+                let _ = self.out.send(Up::ToolCancel { call }).await;
+                fault("nobody waits for this any more")
+            }
+            () = tokio::time::sleep(CALL_WAIT) => {
+                locked(&self.calls).remove(&call);
+                let _ = self.out.send(Up::ToolCancel { call }).await;
+                fault("PilotTree's server did not answer in time")
+            }
+        }
+    }
+
     async fn heard(&self, report: &Report) {
+        // Its token was checked where it was heard.
         let Ok(id) = report.session.parse::<Uuid>() else {
             return;
         };
-        let known = locked(&self.book).sessions.contains_key(&id);
-        // A session may only speak for itself.
-        if !known
-            || report.token != hook_token(&self.key, id)
-            || !launch::STATES.contains(&report.state.as_str())
-        {
+        if !launch::STATES.contains(&report.state.as_str()) {
             return;
         }
         self.update(id, |live| {

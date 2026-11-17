@@ -19,6 +19,10 @@ pub struct Options {
     /// People's sessions run on this machine: install the privileged
     /// helper too, and switch the module on in a new configuration.
     pub sessions: bool,
+    /// Operations are done on this machine when the server asks with a
+    /// ticket: switch the module on in a new configuration. What exactly
+    /// may be done is in that file, and starts at reading logs.
+    pub exec: bool,
     /// Everything is placed under this directory instead of `/`, and the
     /// service is not registered. For packaging and for tests.
     pub root: Option<PathBuf>,
@@ -271,7 +275,7 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
         let socket = options.containers.then_some("/var/run/docker.sock");
         std::fs::write(
             &layout.config,
-            config::template(options.updates, socket, options.sessions),
+            config::template(options.updates, socket, options.sessions, options.exec),
         )
         .map_err(io("cannot write", &layout.config))?;
         done.push(format!("wrote {}", layout.config.display()));
@@ -283,6 +287,20 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
     if options.sessions && !hosts_sessions {
         done.push(format!(
             "{} does not switch sessions on: set `observe = false` and `[modules] sessions = true` there",
+            layout.config.display()
+        ));
+    }
+
+    let takes_operations =
+        config::Config::load(&layout.config).is_ok_and(|config| config.takes_operations());
+    if options.exec && !takes_operations {
+        done.push(format!(
+            "{} does not switch operations on: set `observe = false` and `[modules] exec = true` there",
+            layout.config.display()
+        ));
+    } else if options.exec {
+        done.push(format!(
+            "operations are on; what may be done here is in the [exec] part of {}",
             layout.config.display()
         ));
     }

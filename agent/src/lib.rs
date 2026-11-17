@@ -9,11 +9,13 @@
 pub mod agent;
 pub mod config;
 pub mod exec;
+pub mod halt;
 pub mod helper;
 pub mod identity;
 pub mod install;
 pub mod inventory;
 pub mod link;
+pub mod ops;
 pub mod pty;
 pub mod secrets;
 pub mod sessions;

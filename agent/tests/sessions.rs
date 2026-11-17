@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use data_encoding::BASE64;
 use pilottree_agent::config::{Config, Paths};
+use pilottree_agent::halt::Halt;
 use pilottree_agent::identity::Identity;
 use pilottree_agent::sessions::{self, Command, Handle, hook_token, tmux_name};
 use pilottree_proto::enrollment::EnrollmentCode;
-use pilottree_proto::message::Up;
+use pilottree_proto::message::{ToolError, Up};
+use pilottree_proto::operation::{Gate, SessionPolicy};
 use pilottree_proto::session::{
     Desired, Repository, SecretRef, SessionSpec, SessionStatus, Setup, Size,
 };
@@ -51,6 +53,9 @@ struct Machine {
     closed: HashMap<Uuid, String>,
     purged: HashMap<Uuid, String>,
     revealed: HashMap<Uuid, (Option<String>, String)>,
+    /// Calls of PilotTree's tools: the call, the session, what was asked.
+    calls: Vec<(Uuid, Uuid, String, serde_json::Value)>,
+    cancelled: Vec<Uuid>,
 }
 
 impl Machine {
@@ -123,6 +128,8 @@ age_key_file = "{dir}/age.key"
             closed: HashMap::new(),
             purged: HashMap::new(),
             revealed: HashMap::new(),
+            calls: Vec::new(),
+            cancelled: Vec::new(),
         };
         machine.boot();
         machine
@@ -191,6 +198,13 @@ age_key_file = "{dir}/age.key"
             } => {
                 self.revealed.insert(request, (value, error));
             }
+            Up::ToolCall {
+                call,
+                session,
+                method,
+                params,
+            } => self.calls.push((call, session, method, params)),
+            Up::ToolCancel { call } => self.cancelled.push(call),
             other => panic!("unexpected from the sessions: {other:?}"),
         }
     }
@@ -766,4 +780,250 @@ async fn what_cannot_be_started_says_why_and_a_secret_is_only_read_when_asked() 
     let (value, error) = &machine.revealed[&request];
     assert!(value.is_none());
     assert!(error.contains("below the secrets directory"), "{error}");
+}
+
+/// What the server says a session's AI may do where the session is.
+fn policy(shell: Gate, files: Gate) -> Option<SessionPolicy> {
+    Some(SessionPolicy {
+        shell,
+        files,
+        acts: true,
+        ..SessionPolicy::default()
+    })
+}
+
+#[tokio::test]
+async fn a_sessions_ai_uses_its_own_tools_only_as_the_policy_says() {
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let mut spec = machine.spec("nora");
+    // Commands wait for the person; files are not to be changed.
+    spec.policy = policy(Gate::Ask, Gate::Deny);
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    machine.in_state(id, "idle").await;
+    let term = machine.open(id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+
+    // Looking is not asked about.
+    machine.type_in(term, "tool Read\n").await;
+    machine.shows(term, "used Read").await;
+    // A command: the person at the terminal is asked, and the session
+    // shows as waiting for that.
+    machine.type_in(term, "tool Bash\n").await;
+    machine
+        .shows(term, "ASK: PilotTree: by the AI policy of this machine")
+        .await;
+    machine.in_state(id, "waiting_approval").await;
+    machine.type_in(term, "y\n").await;
+    machine.shows(term, "used Bash (you allowed it)").await;
+    // Refused by the person: not used.
+    machine.type_in(term, "tool Bash\n").await;
+    machine.in_state(id, "waiting_approval").await;
+    machine.type_in(term, "n\n").await;
+    machine.shows(term, "did not use Bash").await;
+    // A change to a file: not at all.
+    machine.type_in(term, "tool Write\n").await;
+    machine
+        .shows(
+            term,
+            "DENIED: PilotTree: the AI policy of what this session is about",
+        )
+        .await;
+
+    // The policy changes while the session runs: it holds from the next tool on.
+    spec.policy = policy(Gate::Allow, Gate::Allow);
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    machine.type_in(term, "tool Write\n").await;
+    machine.shows(term, "used Write").await;
+
+    // Off: nothing at all, looking included.
+    spec.policy = Some(SessionPolicy::default());
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    machine.type_in(term, "tool Grep\n").await;
+    machine
+        .shows(term, "DENIED: PilotTree: the AI policy here is off")
+        .await;
+
+    // An emergency stop, with its reason.
+    spec.policy = Some(SessionPolicy {
+        halted: true,
+        reason: "the deploy went wrong".to_owned(),
+        ..policy(Gate::Allow, Gate::Allow).unwrap()
+    });
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    machine.type_in(term, "tool Glob\n").await;
+    machine
+        .shows(
+            term,
+            "DENIED: PilotTree: an emergency stop is in force (the deploy went wrong)",
+        )
+        .await;
+
+    // A server that says nothing about it restricts nothing (as before).
+    spec.policy = None;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.type_in(term, "tool Bash\n").await;
+    machine.shows(term, "used Bash\r").await;
+}
+
+#[tokio::test]
+async fn a_stop_set_on_the_machine_stops_a_sessions_ai_whatever_the_server_says() {
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let mut spec = machine.spec("omar");
+    spec.policy = policy(Gate::Allow, Gate::Allow);
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+    let term = machine.open(id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+    machine.type_in(term, "tool Bash\n").await;
+    machine.shows(term, "used Bash").await;
+
+    let halt = Halt::new(&machine.paths.state);
+    halt.set("", time::OffsetDateTime::now_utc()).unwrap();
+    // At once, with the server out of reach.
+    machine.tell(Command::Disconnected).await;
+    machine.connect().await;
+    let term = machine.open(id, true).await;
+    machine.type_in(term, "tool Read\n").await;
+    machine
+        .shows(
+            term,
+            "DENIED: PilotTree: an emergency stop is set on this machine",
+        )
+        .await;
+    assert!(halt.lift().unwrap());
+    machine.type_in(term, "tool Edit\n").await;
+    machine.shows(term, "used Edit").await;
+}
+
+#[tokio::test]
+async fn a_call_of_pilottrees_tools_goes_to_the_server_and_its_answer_comes_back() {
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let spec = machine.spec("pia");
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+    let term = machine.open(id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+
+    // The runtime asks which tools there are: the machine asks the server,
+    // and vouches for which session it is.
+    machine.type_in(term, "mcp list\n").await;
+    machine
+        .until("the list is asked for", |m| !m.calls.is_empty())
+        .await;
+    let (call, session, method, _) = machine.calls.remove(0);
+    assert_eq!((session, method.as_str()), (id, "tools/list"));
+    let tools =
+        serde_json::json!({ "tools": [{ "name": "node_list" }, { "name": "server_exec" }] });
+    machine
+        .tell(Command::ToolResult {
+            call,
+            result: tools,
+            error: None,
+        })
+        .await;
+    machine.shows(term, "tools: node_list server_exec").await;
+
+    // A call, with its arguments as the runtime gave them.
+    machine
+        .type_in(
+            term,
+            "mcp server_exec {\"node\":\"web\",\"argv\":[\"uptime\"]}\n",
+        )
+        .await;
+    machine
+        .until("the call arrives", |m| !m.calls.is_empty())
+        .await;
+    let (call, session, method, params) = machine.calls.remove(0);
+    assert_eq!((session, method.as_str()), (id, "tools/call"));
+    assert_eq!(params["name"], "server_exec");
+    assert_eq!(params["arguments"]["argv"][0], "uptime");
+    // The session shows as working while the answer is awaited.
+    machine.in_state(id, "running").await;
+    let said = serde_json::json!({ "content": [{ "type": "text", "text": "up 3 days" }], "isError": false });
+    machine
+        .tell(Command::ToolResult {
+            call,
+            result: said,
+            error: None,
+        })
+        .await;
+    machine.shows(term, "tool result: up 3 days").await;
+
+    // A call that is wrong in itself.
+    machine.type_in(term, "mcp no_such_tool {}\n").await;
+    machine
+        .until("the call arrives", |m| !m.calls.is_empty())
+        .await;
+    let (call, ..) = machine.calls.remove(0);
+    let error = Some(ToolError {
+        code: -32602,
+        message: "no such tool".to_owned(),
+    });
+    machine
+        .tell(Command::ToolResult {
+            call,
+            result: serde_json::Value::Null,
+            error,
+        })
+        .await;
+    machine.shows(term, "tool refused: no such tool").await;
+
+    // The server cannot be reached: said at once, not waited for.
+    // (The terminal goes with the connection, so the session's own
+    // question is put to the agent directly, with the session's token.)
+    machine.tell(Command::Disconnected).await;
+    let token = hook_token(&machine_key(&machine), id);
+    let reply = ask_socket(
+        &machine,
+        &serde_json::json!({ "session": id.to_string(), "token": token, "call": { "method": "tools/list" } }),
+    )
+    .await;
+    assert!(reply.contains("cannot be reached"), "{reply}");
+
+    // Someone else's session, or a wrong token: no answer at all.
+    machine.connect().await;
+    let reply = ask_socket(
+        &machine,
+        &serde_json::json!({ "session": id.to_string(), "token": "0000", "call": { "method": "tools/list" } }),
+    )
+    .await;
+    assert_eq!(reply, "");
+    let reply = ask_socket(
+        &machine,
+        &serde_json::json!({ "session": id.to_string(), "token": "0000", "tool": "Bash" }),
+    )
+    .await;
+    assert_eq!(reply, "");
+    assert!(machine.calls.is_empty());
+}
+
+/// The key a machine derives its sessions' tokens from, as the agent does.
+fn machine_key(machine: &Machine) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"pilottree agent local secrets 1\n");
+    hasher.update(machine.identity.keys().unwrap().private);
+    hasher.finalize().into()
+}
+
+/// One line said to the agent's socket by something on the machine, and
+/// the line that comes back (empty when the agent hangs up without one).
+async fn ask_socket(machine: &Machine, said: &serde_json::Value) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let socket = machine.dir.join("hook.sock");
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    stream
+        .write_all(format!("{said}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    let mut reader = tokio::io::BufReader::new(stream);
+    let _ = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await;
+    line
 }

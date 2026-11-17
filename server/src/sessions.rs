@@ -249,6 +249,7 @@ async fn spec_of(
             .into_iter()
             .map(|found| found.secret.clone())
             .collect(),
+        policy: None,
     })
 }
 

@@ -10,9 +10,11 @@ use time::OffsetDateTime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::config::{Config, Paths};
+use crate::halt::Halt;
 use crate::identity::Identity;
 use crate::inventory::Collector;
 use crate::link::{Link, LinkError};
+use crate::ops;
 use crate::sessions::{self, Command};
 use crate::spool::Spool;
 use crate::update::{self, Download, Marker, Progress};
@@ -52,12 +54,19 @@ pub struct Agent {
     /// The sessions on this machine, where it hosts any. They are looked
     /// after whether or not the server can be reached.
     sessions: Option<sessions::Handle>,
+    /// The operations the server asks for, where this machine takes any.
+    ops: Option<ops::Handle>,
+    /// The machine's own emergency stop, and whether the server has been
+    /// told how it stands.
+    halt: Halt,
+    halt_said: Option<bool>,
 }
 
-/// The next thing the sessions have to say, if this machine has sessions.
-async fn said(sessions: &mut Option<sessions::Handle>) -> Up {
-    match sessions {
-        Some(handle) => match handle.outbound.recv().await {
+/// The next thing the sessions or the operations have to say, if this
+/// machine has either.
+async fn said(outbound: Option<&mut tokio::sync::mpsc::Receiver<Up>>) -> Up {
+    match outbound {
+        Some(outbound) => match outbound.recv().await {
             Some(message) => message,
             None => std::future::pending().await,
         },
@@ -92,6 +101,7 @@ impl Agent {
         Self {
             collector: Collector::new(&config),
             spool: Spool::open(&paths.state),
+            halt: Halt::new(&paths.state),
             config,
             paths,
             identity,
@@ -100,6 +110,15 @@ impl Agent {
             started_at: OffsetDateTime::now_utc(),
             lost_at: None,
             sessions: None,
+            ops: None,
+            halt_said: None,
+        }
+    }
+
+    /// Hands a message of the server's to the operations.
+    async fn ask(&self, command: ops::Command) {
+        if let Some(handle) = &self.ops {
+            let _ = handle.commands.send(command).await;
         }
     }
 
@@ -142,10 +161,28 @@ impl Agent {
     /// Keeps what the server said that outlives the connection.
     fn remember(&mut self, welcome: &Welcome) {
         let update_key = (!welcome.update_key.is_empty()).then(|| welcome.update_key.clone());
+        // The key tickets are signed with is taken once and kept: a server
+        // that names another later is not believed.
+        let ticket_key = (!welcome.ticket_key.is_empty()).then(|| welcome.ticket_key.clone());
+        let pin = match (&self.identity.ticket_key, &ticket_key) {
+            (None, Some(_)) => true,
+            (Some(pinned), Some(told)) if pinned != told => {
+                tracing::error!(
+                    "the server names another key for operation tickets than the one this machine was told when it enrolled; \
+                     its tickets will not be acted on until the agent is enrolled again"
+                );
+                false
+            }
+            _ => false,
+        };
         let changed = self.identity.agent_id != Some(welcome.agent_id)
             || self.identity.pending_secret.is_some()
-            || self.identity.update_key != update_key;
+            || self.identity.update_key != update_key
+            || pin;
         if changed {
+            if pin {
+                self.identity.ticket_key = ticket_key;
+            }
             self.identity.agent_id = Some(welcome.agent_id);
             self.identity.pending_secret = None;
             self.identity.update_key = update_key;
@@ -178,6 +215,7 @@ impl Agent {
 
         // From here on the sessions are looked after, connected or not.
         self.sessions = sessions::start(&self.config, &self.paths, &self.identity, &self.exe);
+        self.ops = ops::start(&self.config, &self.paths, &self.identity);
         let boot = self.collector.host().boot_id;
         self.spool.push(
             "started",
@@ -278,11 +316,16 @@ impl Agent {
                 .push("connection_lost", json!({ "seconds": seconds }), now);
         }
 
+        self.ask(ops::Command::Identity(Box::new(self.identity.clone())))
+            .await;
         self.tell(Command::Connected).await;
+        self.ask(ops::Command::Connected).await;
+        self.halt_said = None;
         let ended = self
             .converse(&mut link, &welcome, terminate, interrupt)
             .await;
         self.tell(Command::Disconnected).await;
+        self.ask(ops::Command::Disconnected).await;
         if matches!(ended, Ended::Lost(_)) {
             self.lost_at = Some(OffsetDateTime::now_utc());
         }
@@ -317,6 +360,7 @@ impl Agent {
         let mut heard = Instant::now();
         let mut seq = 0u64;
         let mut download: Option<Download> = None;
+        let mut stop_watch = tokio::time::interval(Duration::from_secs(2));
 
         loop {
             tokio::select! {
@@ -333,7 +377,18 @@ impl Agent {
                     let report = self.collector.collect().await;
                     send!(Up::Inventory(Box::new(report)));
                 }
-                message = said(&mut self.sessions) => send!(message),
+                message = said(self.sessions.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
+                message = said(self.ops.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
+                // The machine's own stop: the server is told when it is
+                // set or lifted. It is in force here whether told or not.
+                _ = stop_watch.tick() => {
+                    let stop = self.halt.read();
+                    if self.halt_said != Some(stop.is_some()) {
+                        self.halt_said = Some(stop.is_some());
+                        let reason = stop.as_ref().map(|stop| stop.reason.clone()).unwrap_or_default();
+                        send!(Up::LocalHalt { halted: stop.is_some(), reason });
+                    }
+                }
                 message = link.receive() => {
                     let message = match message {
                         Ok(message) => message,
@@ -442,6 +497,14 @@ impl Agent {
                                 let error = "this machine reads no secrets".to_owned();
                                 send!(Up::SecretRevealed { request, value: None, error });
                             }
+                        }
+                        Down::Operation { ticket, signature } => {
+                            self.ask(ops::Command::Operation { ticket, signature }).await;
+                        }
+                        Down::OpCancel { id, reason } => self.ask(ops::Command::Cancel { id, reason }).await,
+                        Down::OpAck { id } => self.ask(ops::Command::Ack { id }).await,
+                        Down::ToolResult { call, result, error } => {
+                            self.tell(Command::ToolResult { call, result, error }).await;
                         }
                         Down::Welcome(_) | Down::Reject(_) | Down::Unknown => {}
                     }

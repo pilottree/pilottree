@@ -17,9 +17,13 @@ pt-agent — PilotTree's agent
   pt-agent enroll --server URL --code CODE Join a server with an enrolment code
   pt-agent status                          Who this agent is and what it allows
   pt-agent inventory                       Print what would be reported, and stop
-  pt-agent install [--server URL --code CODE] [--updates auto|off] [--containers] [--sessions]
+  pt-agent install [--server URL --code CODE] [--updates auto|off] [--containers] [--sessions] [--exec]
                                            Install as a service (root). --sessions:
-                                           people's sessions run on this machine
+                                           people's sessions run on this machine.
+                                           --exec: operations asked for by the
+                                           server are done here, within [exec]
+  pt-agent halt [--reason TEXT]            Stop every AI on this machine, now
+  pt-agent resume                          Lift that stop
   pt-agent helper --socket PATH            The privileged helper sessions need (root;
                                            started by its own service)
   pt-agent uninstall [--purge]             Remove the service and the program (root)
@@ -180,6 +184,7 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
                 updates,
                 containers: flag(args, "--containers"),
                 sessions: flag(args, "--sessions"),
+                exec: flag(args, "--exec"),
                 root: option(args, "--root").map(PathBuf::from),
             };
             let staged = options.root.is_some();
@@ -217,6 +222,30 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
             helper::serve(options).await?;
             Ok(ExitCode::SUCCESS)
         }
+        // The machine's own emergency stop. It is a file: it works whether
+        // or not the agent is running or the server can be reached.
+        Some("halt") => {
+            let reason = option(args, "--reason").unwrap_or_default();
+            pilottree_agent::halt::Halt::new(&paths.state)
+                .set(&reason, time::OffsetDateTime::now_utc())
+                .map_err(|error| format!("{}: {error}", paths.state.display()))?;
+            println!("stopped: no AI acts on this machine until `pt-agent resume`");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("resume") => {
+            let lifted = pilottree_agent::halt::Halt::new(&paths.state)
+                .lift()
+                .map_err(|error| format!("{}: {error}", paths.state.display()))?;
+            println!(
+                "{}",
+                if lifted {
+                    "the stop set on this machine is lifted"
+                } else {
+                    "no stop was set on this machine"
+                }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         Some("uninstall") => {
             let root = option(args, "--root").map(PathBuf::from);
             for line in install::uninstall(flag(args, "--purge"), root.as_deref())? {
@@ -250,8 +279,21 @@ fn inside_a_session(args: &[String]) -> Option<ExitCode> {
             eprintln!("pt-agent: {reason}");
             Some(ExitCode::FAILURE)
         }
+        // Before a tool is used: what the runtime hands this on its
+        // standard input, and the kind of runtime it is.
+        Some("hook") if args.get(1).map(String::as_str) == Some("tool") => {
+            let mut input = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+            let adapter = args.get(2).map_or("", String::as_str);
+            Some(ExitCode::from(launch::hook_tool(adapter, &input)))
+        }
         Some("hook") => {
             launch::hook(args.get(1).map_or("", String::as_str));
+            Some(ExitCode::SUCCESS)
+        }
+        // PilotTree's tools, for the session's runtime.
+        Some("mcp") => {
+            launch::mcp_server();
             Some(ExitCode::SUCCESS)
         }
         Some("fake-runtime") => {

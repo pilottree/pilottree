@@ -125,6 +125,8 @@ impl From<Refusal> for ApiError {
             Refusal::NotAllowed { .. } => Self::forbidden("forbidden", message),
             Refusal::NotSessionOwner => Self::forbidden("not_session_owner", message),
             Refusal::NotWatchable => Self::forbidden("not_watchable", message),
+            Refusal::OwnRequest => Self::forbidden("own_request", message),
+            Refusal::RequestNoLongerAllowed => Self::conflict("no_longer_allowed", message),
             Refusal::Authz(error) => error.into(),
             Refusal::Snapshot(error) => Self::bad_request("invalid_change", error.to_string()),
         }

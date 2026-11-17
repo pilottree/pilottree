@@ -28,6 +28,10 @@ pub struct Identity {
     /// The key the server signs agent programs with, as told at enrolment.
     #[serde(default)]
     pub update_key: Option<String>,
+    /// The key the server signs operation tickets with: the first one it
+    /// said, kept. A ticket signed by any other is not acted on.
+    #[serde(default)]
+    pub ticket_key: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +88,7 @@ impl Identity {
             agent_id: None,
             pending_secret: Some(code.secret),
             update_key: None,
+            ticket_key: None,
         })
     }
 

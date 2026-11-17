@@ -207,6 +207,9 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         update_key: pilottree_proto::encode_key(&pilottree_proto::update::public_key(
             &state.keys.signing,
         )),
+        ticket_key: pilottree_proto::encode_key(&pilottree_proto::update::public_key(
+            &state.keys.signing,
+        )),
     });
     // A new program checking that it can connect: that is all it wanted,
     // and the agent's real connection is left alone.
@@ -547,6 +550,12 @@ async fn listen(
                 Ok(None)
             }
             Up::Bye { reason } => return End::Bye(reason),
+            // Operations and tools arrive with the server's side of them.
+            Up::OpStarted { .. }
+            | Up::OpResult { .. }
+            | Up::LocalHalt { .. }
+            | Up::ToolCall { .. }
+            | Up::ToolCancel { .. } => Ok(None),
             Up::Pong { .. } | Up::Hello(_) | Up::Unknown => Ok(None),
         };
         match handled {
