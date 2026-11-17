@@ -5,8 +5,9 @@
 pub mod reference;
 
 use pilottree_core::authz::{
-    AccountId, Actor, AiPolicy, CapabilityClass, CapabilityDef, Decision, Effect, Grant, GrantId,
-    NodeEntry, NodeId, Request, RoleId, Snapshot, SnapshotData, Subject,
+    AccountId, Actor, AiPolicy, CapabilityClass, CapabilityDef, CommandRule, Decision, Effect,
+    Grant, GrantId, NodeEntry, NodeId, Pattern, Request, RoleId, RuleId, Snapshot, SnapshotData,
+    Subject,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -14,11 +15,13 @@ use uuid::Uuid;
 pub use pilottree_core::authz::{GRANT_MANAGE, NODE_MANAGE, SESSION_MANAGE, SESSION_WATCH, VIEW};
 pub const READ: &str = "read";
 pub const EXEC: &str = "exec";
+pub use pilottree_core::authz::APPROVAL_DECIDE;
 /// A capability an extension added and nobody holds yet.
 pub const FLASH: &str = "ext.serial.flash";
 
 /// The capabilities every test world registers: key, class, usable by an AI.
-pub const CAPABILITIES: [(&str, CapabilityClass, bool); 8] = [
+pub const CAPABILITIES: [(&str, CapabilityClass, bool); 9] = [
+    (APPROVAL_DECIDE, CapabilityClass::Change, false),
     (SESSION_MANAGE, CapabilityClass::Change, true),
     (SESSION_WATCH, CapabilityClass::Read, true),
     (VIEW, CapabilityClass::Read, true),
@@ -79,6 +82,7 @@ pub struct World {
     pub role_members: Vec<(RoleId, AccountId)>,
     pub grants: Vec<Grant>,
     pub halts: Vec<NodeId>,
+    pub rules: Vec<CommandRule>,
 }
 
 impl World {
@@ -123,6 +127,18 @@ impl World {
     pub fn halt(&mut self, node_number: u128) -> &mut Self {
         self.halts.push(node(node_number));
         self
+    }
+
+    /// A rule about commands on a node and below.
+    pub fn rule(&mut self, node_number: u128, pattern: &str, effect: Effect) -> RuleId {
+        let id = RuleId(Uuid::from_u128(0x5000 + self.rules.len() as u128));
+        self.rules.push(CommandRule {
+            id,
+            node: node(node_number),
+            pattern: Pattern::parse(pattern).expect("a pattern"),
+            effect,
+        });
+        id
     }
 
     pub fn grant(
@@ -184,6 +200,7 @@ impl World {
             role_members: self.role_members.clone(),
             grants: self.grants.clone(),
             halts: self.halts.clone(),
+            rules: self.rules.clone(),
         }
     }
 

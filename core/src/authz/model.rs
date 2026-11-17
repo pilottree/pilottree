@@ -7,6 +7,8 @@ use std::fmt;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::command::{CommandRule, RuleId};
+
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -196,6 +198,8 @@ pub struct SnapshotData {
     pub grants: Vec<Grant>,
     /// Nodes under an emergency stop: no AI acts on them or below them.
     pub halts: Vec<NodeId>,
+    /// Rules about commands (`super::command`).
+    pub rules: Vec<CommandRule>,
 }
 
 /// Why a set of rows is not a usable snapshot.
@@ -223,6 +227,8 @@ pub enum SnapshotError {
     GrantForUnknownCapability(GrantId),
     #[error("an emergency stop is on node {0}, which does not exist")]
     HaltOnUnknownNode(NodeId),
+    #[error("rule {0} is on a node that does not exist")]
+    RuleOnUnknownNode(RuleId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +249,7 @@ pub struct Snapshot {
     pub(super) roles: BTreeMap<AccountId, BTreeSet<RoleId>>,
     pub(super) grants: BTreeMap<NodeId, BTreeMap<CapabilityKey, Vec<Grant>>>,
     pub(super) halts: BTreeSet<NodeId>,
+    pub(super) rules: BTreeMap<NodeId, Vec<CommandRule>>,
 }
 
 impl Snapshot {
@@ -324,6 +331,14 @@ impl Snapshot {
             return Err(SnapshotError::HaltOnUnknownNode(unknown));
         }
 
+        let mut rules: BTreeMap<NodeId, Vec<CommandRule>> = BTreeMap::new();
+        for rule in &data.rules {
+            if !nodes.contains_key(&rule.node) {
+                return Err(SnapshotError::RuleOnUnknownNode(rule.id));
+            }
+            rules.entry(rule.node).or_default().push(rule.clone());
+        }
+
         let accounts = data.accounts.iter().copied().collect();
         Ok(Self {
             data,
@@ -334,6 +349,7 @@ impl Snapshot {
             roles,
             grants,
             halts,
+            rules,
         })
     }
 

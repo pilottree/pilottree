@@ -9,11 +9,19 @@
 //! - [`evaluate`] — the decision for a person and for a person's AI.
 //! - [`manage`] — who may change grants, roles, AI policies and the tree.
 //! - [`session`] — who may do what with a session.
+//! - [`command`] — rules about commands, and the decision for an operation.
+//! - [`operation`] — who may approve an operation, who may stop every AI
+//!   on a node, and what a session's AI may do on its own machine.
 
+pub mod command;
 pub mod evaluate;
 pub mod manage;
 pub mod model;
+pub mod operation;
 pub mod session;
+
+pub use command::{CommandRule, OperationDecision, Pattern, PatternError, RuleId, RuleMatch};
+pub use operation::{APPROVAL_DECIDE, HaltAction, OperationFacts, SessionAi};
 
 pub use evaluate::{
     Actor, AiVerdict, AuthzError, Decision, PolicyResolution, Request, Resolution, Source, Verdict,

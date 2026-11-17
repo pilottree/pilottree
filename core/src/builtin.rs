@@ -13,7 +13,12 @@ pub mod cap {
     pub const AUDIT_READ: &str = "audit.read";
     pub const TRANSCRIPT_READ: &str = "transcript.read";
     pub const MEMORY_READ: &str = "memory.read";
-    pub use crate::authz::{SESSION_MANAGE, SESSION_WATCH};
+    pub use crate::authz::{APPROVAL_DECIDE, SESSION_MANAGE, SESSION_WATCH};
+    pub const READ: &str = "read";
+    pub const WRITE: &str = "write";
+    pub const EXEC: &str = "exec";
+    pub const SERVICE_CONTROL: &str = "service.control";
+    pub const DEPLOY_SCRIPT: &str = "deploy.script";
     pub const SECRET_USE: &str = "secret.use";
     pub const SECRET_VIEW: &str = "secret.view";
     pub const SECRET_MANAGE: &str = "secret.manage";
@@ -34,11 +39,11 @@ use CapabilityClass::{Change, Read};
 /// key, class, usable by an AI.
 const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
     (cap::VIEW, Read, true),
-    ("read", Read, true),
-    ("write", Change, true),
-    ("exec", Change, true),
-    ("service.control", Change, true),
-    ("deploy.script", Change, true),
+    (cap::READ, Read, true),
+    (cap::WRITE, Change, true),
+    (cap::EXEC, Change, true),
+    (cap::SERVICE_CONTROL, Change, true),
+    (cap::DEPLOY_SCRIPT, Change, true),
     ("deploy.freeform", Change, true),
     ("session.manage", Change, true),
     ("session.watch", Read, true),
@@ -52,7 +57,7 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
     (cap::NODE_MANAGE, Change, true),
     (cap::AUDIT_READ, Read, true),
     (cap::GRANT_MANAGE, Change, false),
-    ("approval.decide", Change, false),
+    (cap::APPROVAL_DECIDE, Change, false),
     ("deliver.approve", Change, false),
     // Secrets: to have one given to one's sessions, to be shown its value,
     // and to say where one is kept. An AI is shown none and moves none.
@@ -205,6 +210,39 @@ pub mod event {
     /// Someone was shown a secret's value. The value is not in the event.
     pub const SECRET_REVEALED: &str = "secret.revealed";
 
+    /// An operation: something done on a machine through PilotTree.
+    pub const OPERATION_REQUESTED: &str = "operation.requested";
+    pub const OPERATION_APPROVED: &str = "operation.approved";
+    pub const OPERATION_DENIED: &str = "operation.denied";
+    /// Nobody decided in time, or it was withdrawn or overtaken by a stop.
+    pub const OPERATION_EXPIRED: &str = "operation.expired";
+    pub const OPERATION_CANCELLED: &str = "operation.cancelled";
+    /// Refused outright: not allowed, or the machine's own configuration
+    /// does not allow it.
+    pub const OPERATION_REFUSED: &str = "operation.refused";
+    pub const OPERATION_STARTED: &str = "operation.started";
+    pub const OPERATION_FINISHED: &str = "operation.finished";
+    pub const OPERATION_FAILED: &str = "operation.failed";
+    /// "Approve the rest in this session" was chosen, or taken back.
+    pub const APPROVAL_STANDING_CREATED: &str = "approval.standing_created";
+    pub const APPROVAL_STANDING_ENDED: &str = "approval.standing_ended";
+
+    pub const COMMAND_RULE_CREATED: &str = "command_rule.created";
+    pub const COMMAND_RULE_DELETED: &str = "command_rule.deleted";
+
+    /// The emergency stop.
+    pub const AI_HALT_SET: &str = "ai_halt.set";
+    pub const AI_HALT_LIFTED: &str = "ai_halt.lifted";
+    /// Set or lifted on a machine itself, with its own command.
+    pub const AI_HALT_LOCAL: &str = "ai_halt.local";
+
+    pub const DEPLOY_DEFINITION_SAVED: &str = "deploy.definition_saved";
+    pub const DEPLOY_DEFINITION_DELETED: &str = "deploy.definition_deleted";
+    pub const DEPLOY_STARTED: &str = "deploy.started";
+    pub const DEPLOY_SUCCEEDED: &str = "deploy.succeeded";
+    pub const DEPLOY_FAILED: &str = "deploy.failed";
+    pub const DEPLOY_ROLLED_BACK: &str = "deploy.rolled_back";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -282,6 +320,28 @@ pub mod event {
         SECRET_CREATED,
         SECRET_DELETED,
         SECRET_REVEALED,
+        OPERATION_REQUESTED,
+        OPERATION_APPROVED,
+        OPERATION_DENIED,
+        OPERATION_EXPIRED,
+        OPERATION_CANCELLED,
+        OPERATION_REFUSED,
+        OPERATION_STARTED,
+        OPERATION_FINISHED,
+        OPERATION_FAILED,
+        APPROVAL_STANDING_CREATED,
+        APPROVAL_STANDING_ENDED,
+        COMMAND_RULE_CREATED,
+        COMMAND_RULE_DELETED,
+        AI_HALT_SET,
+        AI_HALT_LIFTED,
+        AI_HALT_LOCAL,
+        DEPLOY_DEFINITION_SAVED,
+        DEPLOY_DEFINITION_DELETED,
+        DEPLOY_STARTED,
+        DEPLOY_SUCCEEDED,
+        DEPLOY_FAILED,
+        DEPLOY_ROLLED_BACK,
     ];
 }
 

@@ -68,6 +68,10 @@ pub enum Refusal {
     NotSessionOwner,
     #[error("its owner has closed this session to watching")]
     NotWatchable,
+    #[error("nobody approves their own request")]
+    OwnRequest,
+    #[error("what was asked for is no longer allowed")]
+    RequestNoLongerAllowed,
     #[error(transparent)]
     Authz(#[from] AuthzError),
     #[error(transparent)]
@@ -263,7 +267,7 @@ impl Snapshot {
     }
 }
 
-fn human(actor: Actor) -> Result<AccountId, Refusal> {
+pub(super) fn human(actor: Actor) -> Result<AccountId, Refusal> {
     match actor {
         Actor::Human(account) => Ok(account),
         Actor::Ai { .. } => Err(Refusal::NotHuman),
