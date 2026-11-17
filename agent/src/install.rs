@@ -131,6 +131,11 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
 
     if !succeeds("id", &["-u", USER]) {
         let home = layout.state.display().to_string();
+        if !succeeds("sh", &["-c", "command -v useradd"]) {
+            return Err(format!(
+                "this machine has no `useradd`: create a system user `{USER}` (home {home}, no shell) and run this again"
+            ));
+        }
         run(
             "useradd",
             &[

@@ -94,7 +94,9 @@ pub fn consider(
 pub struct Download {
     pub manifest: Manifest,
     pub path: PathBuf,
-    file: std::fs::File,
+    /// Open while pieces arrive. Closed before the program is run: a file
+    /// someone holds open for writing cannot be executed.
+    file: Option<std::fs::File>,
     received: u64,
 }
 
@@ -115,7 +117,7 @@ impl Download {
         Ok(Self {
             manifest,
             path,
-            file,
+            file: Some(file),
             received: 0,
         })
     }
@@ -137,15 +139,19 @@ impl Download {
         if self.received > self.manifest.size || (bytes.is_empty() && !last) {
             return Err("the program is not the size that was signed".to_owned());
         }
-        self.file
-            .write_all(&bytes)
+        let mut file = self
+            .file
+            .take()
+            .ok_or_else(|| "a piece arrived after the last".to_owned())?;
+        file.write_all(&bytes)
             .map_err(|error| format!("cannot write the new program: {error}"))?;
         if !last {
+            self.file = Some(file);
             return Ok(Progress::More(self.received));
         }
-        self.file
-            .sync_all()
+        file.sync_all()
             .map_err(|error| format!("cannot write the new program: {error}"))?;
+        drop(file);
         let program = std::fs::read(&self.path)
             .map_err(|error| format!("cannot read the new program: {error}"))?;
         if !self.manifest.matches(&program) {
@@ -418,6 +424,74 @@ mod tests {
         assert!(download.accept("1.1.0", 0, "", false).is_err());
         download.discard();
         assert!(!exe.with_extension("new").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// What arrives through a download is run as it is — which a file
+    /// still held open for writing could not be.
+    #[tokio::test]
+    async fn a_downloaded_program_can_be_run_at_once() {
+        let dir = scratch();
+        let exe = dir.join("pt-agent");
+        let program = b"#!/bin/sh\n[ \"$1\" = self-test ]\n";
+        let manifest = Manifest::of("1.1.0", &pilottree_proto::target(), program);
+        let mut download = Download::start(&exe, manifest).unwrap();
+        let piece = data_encoding::BASE64.encode(program);
+        assert!(matches!(
+            download.accept("1.1.0", 0, &piece, true),
+            Ok(Progress::Complete)
+        ));
+        let paths = Paths {
+            config: dir.join("agent.toml"),
+            state: dir.join("state"),
+        };
+        assert_eq!(self_test(&download.path, &paths).await, Ok(()));
+        // Nothing more is taken once it is complete.
+        assert!(
+            download
+                .accept("1.1.0", program.len() as u64, "", true)
+                .is_err()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_program_must_pass_its_own_check_before_anything_is_replaced() {
+        let dir = scratch();
+        let paths = Paths {
+            config: dir.join("agent.toml"),
+            state: dir.join("state"),
+        };
+        // It is run with `self-test`, and told where this machine's files are.
+        let good = script(
+            &dir,
+            "good",
+            &format!(
+                "[ \"$1\" = self-test ] && [ \"$PILOTTREE_AGENT_STATE\" = \"{}\" ]",
+                paths.state.display()
+            ),
+        );
+        assert_eq!(self_test(&good, &paths).await, Ok(()));
+        let bad = script(
+            &dir,
+            "bad",
+            "echo starting >&2; echo 'cannot reach the server' >&2; exit 3",
+        );
+        let reason = self_test(&bad, &paths).await.unwrap_err();
+        assert!(reason.contains("cannot reach the server"), "{reason}");
+        // Not a program at all.
+        std::fs::write(dir.join("garbage"), b"\x00\x01\x02 not a program").unwrap();
+        std::fs::set_permissions(dir.join("garbage"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(self_test(&dir.join("garbage"), &paths).await.is_err());
+        assert!(self_test(&dir.join("missing"), &paths).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -694,6 +694,13 @@ async fn agents_are_updated_one_at_a_time_and_a_failure_stops_the_rest() {
         "confirming"
     );
     assert!(silent(&mut b_link).await);
+    // Asking again changes nothing: it has not been up for long enough yet.
+    rollout::drive(&app.state).await.unwrap();
+    assert_eq!(
+        agent_row(&mut owner, a).await["update"]["state"],
+        "confirming"
+    );
+    assert!(silent(&mut b_link).await);
     // ... and only once it has stayed up for a while is the next one offered.
     app.advance(Duration::seconds(61));
     rollout::drive(&app.state).await.unwrap();

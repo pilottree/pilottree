@@ -154,19 +154,24 @@ pub fn parse_mounts(mounts: &str) -> Vec<(String, String, String)> {
             .replace("\\011", "\t")
             .replace("\\134", "\\")
     };
-    let mut seen = BTreeSet::new();
-    mounts
+    let mut found: Vec<(String, String, String)> = mounts
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let device = unescape(fields.next()?);
             let mount = unescape(fields.next()?);
             let filesystem = fields.next()?.to_owned();
-            // The same device mounted in several places is one disk: keep the first.
-            (REAL_FILESYSTEMS.contains(&filesystem.as_str()) && seen.insert(device.clone()))
+            REAL_FILESYSTEMS
+                .contains(&filesystem.as_str())
                 .then_some((device, mount, filesystem))
         })
-        .collect()
+        .collect();
+    // The same device mounted in several places is one disk: the place
+    // nearest the root says best where it is.
+    found.sort_by(|a, b| (a.1.len(), &a.1).cmp(&(b.1.len(), &b.1)));
+    let mut seen = BTreeSet::new();
+    found.retain(|(device, _, _)| seen.insert(device.clone()));
+    found
 }
 
 pub fn disks(proc_root: &Path, host_root: Option<&Path>) -> Vec<Disk> {
@@ -182,6 +187,10 @@ pub fn disks(proc_root: &Path, host_root: Option<&Path>) -> Vec<Disk> {
             Some(root) => root.join(mount.trim_start_matches('/')),
             None => PathBuf::from(&mount),
         };
+        // A single file bound into a container is not where a disk is.
+        if !path.is_dir() {
+            continue;
+        }
         let Ok(stat) = rustix::fs::statvfs(&path) else {
             continue;
         };
@@ -234,11 +243,11 @@ mod tests {
     #[test]
     fn only_file_systems_that_hold_data_are_disks() {
         let mounts = "\
+/dev/sda1 /var/snap ext4 rw 0 0
 /dev/sda1 / ext4 rw,relatime 0 0
 proc /proc proc rw 0 0
 tmpfs /run tmpfs rw 0 0
 overlay /var/lib/docker/overlay2/x/merged overlay rw 0 0
-/dev/sda1 /var/snap ext4 rw 0 0
 /dev/sdb1 /mnt/my\\040data xfs rw 0 0
 ";
         assert_eq!(

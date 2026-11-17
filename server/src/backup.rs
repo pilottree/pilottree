@@ -889,6 +889,119 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An archive as `pack` makes one, but holding exactly the entries given
+    /// — written without the checks a well-behaved writer applies.
+    fn archive(dir: &Path, entries: &[(&str, tar::EntryType, &[u8])]) -> PathBuf {
+        let path = dir.join(format!("{}.tar.gz.age", Uuid::new_v4()));
+        let lock = Lock::Passphrase("for the test".to_owned());
+        let encrypted = encryptor(&lock)
+            .unwrap()
+            .wrap_output(File::create(&path).unwrap())
+            .unwrap();
+        let mut archive = tar::Builder::new(GzEncoder::new(encrypted, Compression::fast()));
+        for (name, kind, content) in entries {
+            let mut header = tar::Header::new_gnu();
+            // Straight into the header: `set_path` would refuse what is tried here.
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(*kind);
+            if *kind == tar::EntryType::Symlink {
+                header.set_link_name("/etc/passwd").unwrap();
+            }
+            header.set_cksum();
+            archive.append(&header, *content).unwrap();
+        }
+        let encrypted = archive.into_inner().unwrap().finish().unwrap();
+        encrypted.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_that_reaches_outside_is_not_unpacked() {
+        let dir = std::env::temp_dir().join(format!("pt-unpack-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let unlock = || Unlock::Passphrase("for the test".to_owned());
+        let manifest = serde_json::to_vec(&Manifest {
+            format: FORMAT,
+            product_version: "0.0.0".to_owned(),
+            schema_version: 1,
+            created_at: datetime!(2026-11-17 08:05:09 UTC),
+            tables: Vec::new(),
+            sequences: Vec::new(),
+        })
+        .unwrap();
+        let regular = tar::EntryType::Regular;
+
+        // What a backup looks like is accepted ...
+        let good = archive(
+            &dir,
+            &[
+                ("manifest.json", regular, &manifest),
+                ("data/keys/master.key", regular, b"k"),
+            ],
+        );
+        let spool = dir.join("good");
+        assert!(unpack(&good, &unlock(), &spool).is_ok());
+        assert!(spool.join("data/keys/master.key").exists());
+
+        // ... and nothing else: a path that climbs out, an absolute one, a
+        // name outside the three known, a link, a second file of one name.
+        let bad: [&[(&str, tar::EntryType, &[u8])]; 5] = [
+            &[
+                ("manifest.json", regular, &manifest),
+                ("data/../../escaped", regular, b"x"),
+            ],
+            &[
+                ("manifest.json", regular, &manifest),
+                ("/tmp/pt-absolute", regular, b"x"),
+            ],
+            &[
+                ("manifest.json", regular, &manifest),
+                ("elsewhere/file", regular, b"x"),
+            ],
+            &[
+                ("manifest.json", regular, &manifest),
+                ("data/link", tar::EntryType::Symlink, b""),
+            ],
+            &[
+                ("manifest.json", regular, &manifest),
+                ("manifest.json", regular, &manifest),
+            ],
+        ];
+        for (index, entries) in bad.iter().enumerate() {
+            let file = archive(&dir, entries);
+            let spool = dir.join(format!("bad-{index}"));
+            assert!(
+                unpack(&file, &unlock(), &spool).is_err(),
+                "{:?}",
+                entries[1].0
+            );
+        }
+        assert!(!dir.join("escaped").exists() && !Path::new("/tmp/pt-absolute").exists());
+        // A layout this version does not know, and no manifest at all.
+        let future = String::from_utf8(manifest.clone())
+            .unwrap()
+            .replace("\"format\":1", "\"format\":2");
+        let file = archive(&dir, &[("manifest.json", regular, future.as_bytes())]);
+        assert!(matches!(
+            unpack(&file, &unlock(), &dir.join("future")),
+            Err(BackupError::NotABackup(_))
+        ));
+        let file = archive(&dir, &[("data/x", regular, b"x")]);
+        assert!(matches!(
+            unpack(&file, &unlock(), &dir.join("bare")),
+            Err(BackupError::NotABackup(_))
+        ));
+        // The wrong passphrase.
+        let wrong = Unlock::Passphrase("not it".to_owned());
+        assert!(matches!(
+            unpack(&good, &wrong, &dir.join("wrong")),
+            Err(BackupError::WrongKey)
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn an_identifier_cannot_end_its_own_quoting() {
         assert_eq!(quote("node"), "\"node\"");

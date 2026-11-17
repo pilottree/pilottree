@@ -19,8 +19,8 @@ use crate::update::{self, Download, Marker, Progress};
 /// The version of this program. A build may be stamped with another (the
 /// tests of updating need two).
 pub const VERSION: &str = match option_env!("PILOTTREE_BUILD_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
 };
 
 /// How the agent's work ended.
@@ -359,7 +359,10 @@ impl Agent {
                             };
                             match outcome {
                                 Ok(()) => {
-                                    send!(Up::Bye { reason: "updating".to_owned() });
+                                    // The new program is in place: it runs next whether
+                                    // or not the server hears this goodbye.
+                                    let reason = "updating".to_owned();
+                                    let _ = link.send(&Up::Bye { reason }).await;
                                     return Ended::Replace;
                                 }
                                 Err(reason) => {
