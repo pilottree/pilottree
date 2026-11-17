@@ -9,6 +9,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pilottree_server::agents::Programs;
+use pilottree_server::backup::{BackupError, Unlock};
 use pilottree_server::config::Config;
 use pilottree_server::crypto::{MasterKey, Passwords, totp};
 use pilottree_server::keys::ServerKeys;
@@ -77,6 +78,45 @@ async fn template() -> &'static str {
         .await
 }
 
+/// What backups are encrypted with in the tests.
+pub const BACKUP_PASSPHRASE: &str = "a passphrase only the tests know";
+
+/// A new database — a copy of the template, or with nothing in it — and
+/// the configuration of a server on it, with a data directory of its own.
+async fn installation(template: Option<&str>) -> (PgPool, Config) {
+    let name = format!("pt_test_{}", Uuid::new_v4().simple());
+    let mut admin = PgConnection::connect(&admin_url()).await.unwrap();
+    let create = match template {
+        Some(template) => format!("CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""),
+        None => format!("CREATE DATABASE \"{name}\""),
+    };
+    sqlx::query(AssertSqlSafe(create))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url_for(&name))
+        .await
+        .unwrap();
+    let scratch = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let passphrase = scratch.join("backup-passphrase");
+    std::fs::write(&passphrase, BACKUP_PASSPHRASE).unwrap();
+    let config = Config::from_lookup(|variable| match variable {
+        "PILOTTREE_DATABASE_URL" => Some(url_for(&name)),
+        "PILOTTREE_DATA_DIR" => Some(scratch.join("data").display().to_string()),
+        "PILOTTREE_BACKUP_DIR" => Some(scratch.join("backups").display().to_string()),
+        "PILOTTREE_BACKUP_PASSPHRASE_FILE" => Some(passphrase.display().to_string()),
+        "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
+        // So that a test can be several addresses.
+        "PILOTTREE_TRUST_FORWARDED_FOR" => Some("true".to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    (pool, config)
+}
+
 pub struct TestApp {
     pub state: AppState,
     pub pool: PgPool,
@@ -92,41 +132,40 @@ impl TestApp {
     /// A server that holds agent programs to offer. They are signed with
     /// the server's key, which is handed to `make`.
     pub async fn with_programs(make: impl FnOnce(&[u8; 32]) -> Programs) -> Self {
-        let template = template().await;
-        let name = format!("pt_test_{}", Uuid::new_v4().simple());
-        let mut admin = PgConnection::connect(&admin_url()).await.unwrap();
-        sqlx::query(AssertSqlSafe(format!(
-            "CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""
-        )))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(&url_for(&name))
+        let (pool, config) = installation(Some(template().await)).await;
+        Self::assemble(pool, config, make)
+    }
+
+    /// A server restored from a backup into a database and a data directory
+    /// that have never held anything — a clean host.
+    pub async fn restored(file: &std::path::Path, unlock: Unlock) -> Result<Self, BackupError> {
+        let (pool, config) = installation(None).await;
+        pilottree_server::backup::restore(&pool, &config, file, unlock).await?;
+        pilottree_server::prepare(&pool, OffsetDateTime::now_utc())
             .await
             .unwrap();
+        Ok(Self::assemble(pool, config, |_| Programs::default()))
+    }
 
+    /// A database that has never held anything, and where it would keep its files.
+    pub async fn empty() -> (PgPool, Config) {
+        installation(None).await
+    }
+
+    /// The server, on its database, with the keys in its data directory.
+    fn assemble(pool: PgPool, config: Config, make: impl FnOnce(&[u8; 32]) -> Programs) -> Self {
         let offset_seconds = Arc::new(AtomicI64::new(0));
         let start = OffsetDateTime::now_utc();
         let offset = Arc::clone(&offset_seconds);
         let clock = Arc::new(move || start + Duration::seconds(offset.load(Ordering::SeqCst)));
-        let data_dir = std::env::temp_dir().join(format!("{name}-data"));
-        let config = Config::from_lookup(|variable| match variable {
-            "PILOTTREE_DATABASE_URL" => Some(url_for(&name)),
-            "PILOTTREE_DATA_DIR" => Some(data_dir.display().to_string()),
-            "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
-            // So that a test can be several addresses.
-            "PILOTTREE_TRUST_FORWARDED_FOR" => Some("true".to_owned()),
-            _ => None,
-        })
-        .unwrap();
-        let keys = ServerKeys::ephemeral();
+        // On disk, as a real server's are: a backup takes them with it.
+        let master_key = MasterKey::load_or_create(&config.data_dir).unwrap();
+        let keys = ServerKeys::load_or_create(&config.data_dir).unwrap();
         let programs = make(&keys.signing);
         let state = AppState::new(
             pool.clone(),
             config,
-            MasterKey::ephemeral(),
+            master_key,
             keys,
             Passwords::cheap(),
             clock,

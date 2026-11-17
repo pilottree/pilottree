@@ -4,6 +4,7 @@ pub mod admin;
 pub mod agents;
 pub mod audit;
 pub mod auth;
+pub mod backups;
 pub mod grants;
 pub mod me;
 pub mod ops;
@@ -82,6 +83,9 @@ pub fn api() -> Api {
         .route("GET",    "/api/v1/admin/events",                    Platform, NO, "Events that are not about a node", admin::platform_events)
         .route("GET",    "/api/v1/admin/events/verify",             Platform, NO, "Check the event log's hash chain", admin::verify_events)
         .route("GET",    "/api/v1/admin/health",                    Platform, NO, "The state of the server", admin::health)
+        .route("GET",    "/api/v1/admin/backups",                   Platform, NO, "The backups, and whether one can be made", backups::list)
+        .route("POST",   "/api/v1/admin/backups",                   Platform, REAUTH, "Make a backup now", backups::create)
+        .route("DELETE", "/api/v1/admin/backups/{name}",            Platform, REAUTH, "Delete a backup", backups::remove)
         // The tree
         .route("GET",    "/api/v1/tree",                            SignedIn, NO, "The nodes and edges the caller may see", tree::tree)
         .route("POST",   "/api/v1/nodes",                           SignedIn, NO, "Create a node (node.manage on the parent)", tree::create_node)

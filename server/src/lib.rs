@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod agents;
 pub mod api;
 pub mod authz;
+pub mod backup;
 pub mod cli;
 pub mod config;
 pub mod crypto;
@@ -65,6 +66,25 @@ pub async fn offer_setup_code(pool: &PgPool, now: OffsetDateTime) -> ApiResult<O
     let code = accounts::new_setup_code(&mut tx, "init", now).await?;
     tx.commit().await?;
     Ok(Some(code))
+}
+
+/// What the server does on its own, every few seconds: move a roll-out of
+/// agents on, notice agents that have been away too long, and make the
+/// backup that is due.
+pub async fn background(state: AppState) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+    loop {
+        tick.tick().await;
+        if let Err(error) = agents::rollout::drive(&state).await {
+            tracing::error!(error = %error.message, "the agent roll-out could not be moved on");
+        }
+        if let Err(error) = agents::rollout::sweep_offline(&state).await {
+            tracing::error!(error = %error.message, "agents that are away could not be looked for");
+        }
+        if let Err(error) = api::backups::scheduled(&state).await {
+            tracing::error!(error = %error.message, "the scheduled backup could not be made");
+        }
+    }
 }
 
 async fn not_found() -> ApiError {

@@ -15,21 +15,6 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-/// What the server does on its own, every few seconds: move a roll-out on
-/// and notice agents that have been away too long.
-pub async fn background(state: crate::state::AppState) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
-    loop {
-        tick.tick().await;
-        if let Err(error) = rollout::drive(&state).await {
-            tracing::error!(error = %error.message, "the agent roll-out could not be moved on");
-        }
-        if let Err(error) = rollout::sweep_offline(&state).await {
-            tracing::error!(error = %error.message, "agents that are away could not be looked for");
-        }
-    }
-}
-
 /// An agent connected right now.
 pub struct Live {
     /// Tells this connection apart from one that replaced it.

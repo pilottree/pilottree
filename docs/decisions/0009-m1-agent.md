@@ -138,6 +138,18 @@ goes back to the old version; production may need a person's approval.
   request signing the server does not otherwise have); the directory can be
   a mounted bucket in the meantime.
 
+## Advisories accepted with a reason
+
+`cargo deny` reports two advisories through the `age` crate (0.12, which its
+authors still call beta): an unmaintained crate used only while compiling,
+and timing leaks in P-256 code that backups never call. Both are ignored in
+`deny.toml` with the reason beside them, as RUSTSEC-2023-0071 is for the
+WebAuthn library (decision 0008). **For the owner**: the alternative is to
+write the two kinds of age recipient PilotTree uses (passphrase, X25519)
+directly — about three hundred lines, checked against the `age` program —
+and drop the crate. Not done here because format code for encryption is not
+something to write in passing.
+
 ## Moved
 
 - **The Linux user of an account** (decision 0004 said "the agent creates it

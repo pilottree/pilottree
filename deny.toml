@@ -8,6 +8,14 @@ ignore = [
     # through the WebAuthn library, which only checks signatures with public
     # keys; PilotTree holds no RSA private key. No fixed version exists yet.
     { id = "RUSTSEC-2023-0071", reason = "RSA is only used to verify signatures (webauthn-rs); no RSA private key exists here" },
+    # Both come with the `age` crate, which encrypts backups.
+    # `basic-toml` is unmaintained; it is used while compiling only (a macro
+    # that reads the crate's own translation settings), never at run time.
+    { id = "RUSTSEC-2026-0374", reason = "build-time only, through age's translation macro" },
+    # `crypto-bigint` 0.5 has timing leaks in P-256 arithmetic. It is behind
+    # age's newer kinds of recipient; backups here are encrypted to a
+    # passphrase (scrypt) or to X25519 keys, which do not touch it.
+    { id = "RUSTSEC-2026-0387", reason = "P-256 code of age that backups never call (scrypt and X25519 recipients only)" },
 ]
 
 [licenses]

@@ -23,13 +23,13 @@ use uuid::Uuid;
 use crate::harness::{Client, Person, TestApp};
 use crate::id;
 
-fn scratch() -> PathBuf {
+pub fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pt-test-agent-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn paths(state: &Path) -> Paths {
+pub fn paths(state: &Path) -> Paths {
     Paths {
         // Not there: the machine allows the default, which is to observe.
         config: state.join("agent.toml"),
@@ -38,7 +38,7 @@ fn paths(state: &Path) -> Paths {
 }
 
 /// Prepares a place for an agent on a node and returns what the console is told.
-async fn prepare(owner: &mut Client<'_>, olivia: &Person, node: Uuid) -> Value {
+pub async fn prepare(owner: &mut Client<'_>, olivia: &Person, node: Uuid) -> Value {
     owner.reauth(olivia).await;
     owner
         .post(&format!("/api/v1/nodes/{node}/agent"), json!({}))
@@ -47,7 +47,7 @@ async fn prepare(owner: &mut Client<'_>, olivia: &Person, node: Uuid) -> Value {
 }
 
 /// The real agent, with a new identity made from an enrolment code.
-fn agent(url: &str, code: &str) -> (Agent, PathBuf) {
+pub fn agent(url: &str, code: &str) -> (Agent, PathBuf) {
     let state = scratch();
     let identity = Identity::new(url, code).unwrap();
     identity.save(&state).unwrap();
@@ -60,7 +60,7 @@ fn agent(url: &str, code: &str) -> (Agent, PathBuf) {
     (agent, state)
 }
 
-fn hello(identity: &Identity, version: &str, updates: UpdateMode) -> Hello {
+pub fn hello(identity: &Identity, version: &str, updates: UpdateMode) -> Hello {
     Hello {
         protocol: pilottree_proto::PROTOCOL,
         version: version.to_owned(),
@@ -81,7 +81,7 @@ fn hello(identity: &Identity, version: &str, updates: UpdateMode) -> Hello {
 }
 
 /// A connection that says whatever the test makes it say.
-async fn connect(
+pub async fn connect(
     identity: &Identity,
     version: &str,
     updates: UpdateMode,
@@ -92,7 +92,7 @@ async fn connect(
 }
 
 /// Enrols a made-up agent on a new node and leaves it connected.
-async fn enrolled(
+pub async fn enrolled(
     app: &TestApp,
     url: &str,
     owner: &mut Client<'_>,
@@ -109,7 +109,7 @@ async fn enrolled(
     (node, welcome.agent_id, identity, link)
 }
 
-async fn next(link: &mut Link) -> Down {
+pub async fn next(link: &mut Link) -> Down {
     tokio::time::timeout(StdDuration::from_secs(10), link.receive())
         .await
         .expect("the server says something")
@@ -122,7 +122,7 @@ async fn silent(link: &mut Link) -> bool {
         .is_err()
 }
 
-fn refused(result: Result<(Link, Welcome), LinkError>) -> RejectCode {
+pub fn refused(result: Result<(Link, Welcome), LinkError>) -> RejectCode {
     match result {
         Err(LinkError::Rejected(reject)) => reject.code,
         Err(other) => panic!("expected a refusal, got {other}"),
@@ -131,7 +131,11 @@ fn refused(result: Result<(Link, Welcome), LinkError>) -> RejectCode {
 }
 
 /// Asks until the answer satisfies `done`, for what happens a moment later.
-async fn eventually(client: &mut Client<'_>, path: &str, done: impl Fn(&Value) -> bool) -> Value {
+pub async fn eventually(
+    client: &mut Client<'_>,
+    path: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
     let mut last = Value::Null;
     for _ in 0..150 {
         last = client.get(path).await.ok();

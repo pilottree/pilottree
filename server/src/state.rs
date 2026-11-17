@@ -26,6 +26,8 @@ pub struct Inner {
     pub agents: Hub,
     /// The agent programs this server can hand out.
     pub programs: Programs,
+    /// Held while a backup is being made: one at a time.
+    pub backup_lock: tokio::sync::Mutex<()>,
     /// For passkeys. `None` where a browser would refuse them anyway: the
     /// console must be reached over HTTPS (or on `localhost`), at a host name.
     pub webauthn: Option<webauthn_rs::Webauthn>,
@@ -64,6 +66,7 @@ impl AppState {
             passwords,
             keys,
             agents: Hub::default(),
+            backup_lock: tokio::sync::Mutex::new(()),
             programs,
             webauthn,
             snapshots: SnapshotCache::default(),

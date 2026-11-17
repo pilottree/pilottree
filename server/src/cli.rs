@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::authz::{Permit, Via};
+use crate::backup::{BackupError, Kind, Lock, Unlock};
 use crate::config::Config;
 use crate::crypto::{MasterKey, Passwords};
 use crate::keys::ServerKeys;
@@ -23,6 +24,9 @@ pt — PilotTree
   pt server          run the server
   pt admin recover   print a one-time setup code for a new administrator
                      (when nobody can sign in any more)
+  pt backup          make a backup now, in the backup directory
+  pt restore FILE [--passphrase-file FILE | --identity-file FILE]
+                     restore a backup into an empty database and data directory
   pt doctor          check this installation
   pt healthcheck     exit 0 if the server on this host answers (for containers)
   pt version         print the version
@@ -42,6 +46,8 @@ pub async fn run(args: &[String]) -> Result<i32, Failure> {
     match args.as_slice() {
         ["server"] => server().await.map(|()| 0),
         ["admin", "recover"] => recover().await.map(|()| 0),
+        ["backup"] => backup().await.map(|()| 0),
+        ["restore", file, options @ ..] => restore(file, options).await.map(|()| 0),
         ["doctor"] => doctor().await,
         ["healthcheck"] => Ok(healthcheck()),
         ["version" | "--version" | "-V"] => {
@@ -77,6 +83,28 @@ async fn server() -> Result<(), Failure> {
     let keys = ServerKeys::load_or_create(&config.data_dir)?;
     let pool = connect(&config).await?;
     let clock = system_clock();
+    // A migration cannot be undone, so what is there is copied first.
+    if crate::backup::owed_before_migrating(&pool).await? {
+        match Lock::from_config(&config) {
+            Some(lock) => {
+                let (file, _) =
+                    crate::backup::create(&pool, &config, &lock, Kind::PreMigration, clock())
+                        .await?;
+                tracing::info!(file = %file.display(), "backed up before changing the schema");
+            }
+            None if config.migrate_without_backup => {
+                tracing::warn!("changing the schema without a backup, as configured");
+            }
+            None => {
+                return Err(format!(
+                    "this version changes the database's schema, and no backup can be made first: {}. \
+                     Or set PILOTTREE_MIGRATE_WITHOUT_BACKUP=true to go ahead without one.",
+                    BackupError::NoKey
+                )
+                .into());
+            }
+        }
+    }
     crate::prepare(&pool, clock())
         .await
         .map_err(|error| error.message)?;
@@ -88,7 +116,7 @@ async fn server() -> Result<(), Failure> {
     }
     let listen = config.listen;
     let state = AppState::new(pool, config, master_key, keys, Passwords::default(), clock);
-    tokio::spawn(crate::agents::background(state.clone()));
+    tokio::spawn(crate::background(state.clone()));
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(%listen, "listening");
     axum::serve(
@@ -154,6 +182,109 @@ async fn recover() -> Result<(), Failure> {
     Ok(())
 }
 
+async fn backup() -> Result<(), Failure> {
+    let config = Config::from_env()?;
+    let lock = Lock::from_config(&config).ok_or(BackupError::NoKey)?;
+    let pool = connect(&config).await?;
+    let now = system_clock()();
+    let (file, manifest) = crate::backup::create(&pool, &config, &lock, Kind::Manual, now).await?;
+    let mut tx = pool.begin().await?;
+    let size = std::fs::metadata(&file)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let payload = json!({ "file": name, "kind": Kind::Manual.as_str(), "size": size });
+    events::append(
+        &mut tx,
+        &Permit::system(Via::Cli),
+        event::BACKUP_CREATED,
+        None,
+        payload,
+        now,
+    )
+    .await
+    .map_err(|error| error.message)?;
+    tx.commit().await?;
+    let rows: u64 = manifest.tables.iter().map(|table| table.rows).sum();
+    println!(
+        "{} ({} tables, {rows} rows, {size} bytes)",
+        file.display(),
+        manifest.tables.len()
+    );
+    Ok(())
+}
+
+/// Being able to run this — on the server's host, with its configuration,
+/// against an empty database — is the authorisation.
+async fn restore(file: &str, options: &[&str]) -> Result<(), Failure> {
+    let config = Config::from_env()?;
+    let unlock = match options {
+        [] => match &config.backup_passphrase {
+            Some(passphrase) => Unlock::Passphrase(passphrase.clone()),
+            None => {
+                return Err(
+                    "say what opens the backup: --passphrase-file FILE or --identity-file FILE"
+                        .into(),
+                );
+            }
+        },
+        ["--passphrase-file", path] => {
+            Unlock::Passphrase(std::fs::read_to_string(path)?.trim().to_owned())
+        }
+        ["--identity-file", path] => Unlock::IdentityFile(path.into()),
+        _ => {
+            eprintln!("{USAGE}");
+            return Err(
+                "restore takes a file and at most one of --passphrase-file, --identity-file".into(),
+            );
+        }
+    };
+    let pool = connect(&config).await?;
+    let restored =
+        crate::backup::restore(&pool, &config, std::path::Path::new(file), unlock).await?;
+    let now = system_clock()();
+    // The built-in definitions of this version, as at every start.
+    crate::prepare(&pool, now)
+        .await
+        .map_err(|error| error.message)?;
+    let mut tx = pool.begin().await?;
+    let made = restored
+        .manifest
+        .created_at
+        .format(&time::format_description::well_known::Rfc3339)?;
+    let payload = json!({
+        "made_at": made,
+        "schema_version": restored.manifest.schema_version,
+        "made_by_version": restored.manifest.product_version,
+    });
+    events::append(
+        &mut tx,
+        &Permit::system(Via::Cli),
+        event::BACKUP_RESTORED,
+        None,
+        payload,
+        now,
+    )
+    .await
+    .map_err(|error| error.message)?;
+    tx.commit().await?;
+    let rows: u64 = restored
+        .manifest
+        .tables
+        .iter()
+        .map(|table| table.rows)
+        .sum();
+    println!(
+        "restored the backup made {made}: {} tables, {rows} rows, {} files",
+        restored.manifest.tables.len(),
+        restored.files
+    );
+    println!("everyone has to sign in again; agents reconnect by themselves");
+    Ok(())
+}
+
 async fn doctor() -> Result<i32, Failure> {
     let mut failures = 0;
     let mut report = |name: &str, result: Result<String, String>| match result {
@@ -189,6 +320,25 @@ async fn doctor() -> Result<i32, Failure> {
             )),
         },
     );
+    // Not having a backup is not a failure of the installation; saying
+    // nothing about it would be one of this command.
+    let backups = crate::backup::list(&config.backup_dir);
+    let backup_note = match (Lock::from_config(&config), backups.first()) {
+        (None, _) => {
+            "NOT CONFIGURED: no backup can be made (see the installation guide)".to_owned()
+        }
+        (Some(_), None) => format!(
+            "configured; none made yet in {}",
+            config.backup_dir.display()
+        ),
+        (Some(_), Some(latest)) => format!(
+            "{} in {}, the latest from {}",
+            backups.len(),
+            config.backup_dir.display(),
+            latest.created_at.date()
+        ),
+    };
+    report("backups", Ok(backup_note));
     let pool = match connect(&config).await {
         Ok(pool) => {
             report("database", Ok("connected".to_owned()));
