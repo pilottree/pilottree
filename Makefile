@@ -9,7 +9,7 @@ COMPOSE := docker compose -f deploy/dev/compose.yml
 RUN     := $(COMPOSE) run --rm -T tools
 WEB     := $(COMPOSE) run --rm -T web
 
-.PHONY: help tools check fmt fmt-check clippy deny test shell web-install web-check web-build e2e image
+.PHONY: help tools check fmt fmt-check clippy deny test shell web-install web-check web-build e2e image agent-image
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -53,5 +53,8 @@ web-build: web/node_modules ## Build the web console into web/dist
 image: ## Build the server image (pilottree:local)
 	docker build -f deploy/Dockerfile -t pilottree:local .
 
-e2e: ## Install from scratch and walk through the console in a real browser
+agent-image: ## Build the agent's container image (pilottree-agent:local)
+	docker build -f deploy/Dockerfile --target agent -t pilottree-agent:local .
+
+e2e: ## Install from scratch; walk through the console, two agents, an update and a restore
 	sh e2e/run.sh

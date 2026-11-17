@@ -1,0 +1,6 @@
+# For the walk-through only: the server hands out the agent programs in a
+# directory of the test's choosing, so that a newer one can appear.
+services:
+  server:
+    volumes:
+      - ${E2E_AGENTS:?the directory of agent programs}:/app/agents:ro

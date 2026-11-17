@@ -1,0 +1,10 @@
+# The agent in a container, for the walk-through: it looks at its own
+# container rather than at the machine the tests happen to run on.
+observe = true
+
+[inventory]
+container_socket = ""
+systemd = false
+
+[updates]
+mode = "off"

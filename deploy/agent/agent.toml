@@ -1,0 +1,21 @@
+# PilotTree agent, in a container: what this machine allows, whatever the
+# server asks. Mount your own file over /etc/pilottree/agent.toml to change it.
+
+# Report only; act on nothing.
+observe = true
+
+[modules]
+inventory = true
+
+[inventory]
+# The machine's own root, mounted read-only (see compose.yml).
+host_root = "/host"
+# Docker's API socket, or Podman's, mounted read-only. Empty: no containers.
+container_socket = "/var/run/docker.sock"
+# There is no systemctl in this image; services are listed by an agent
+# installed on the machine itself.
+systemd = false
+
+[updates]
+# A container is updated by pulling a newer image.
+mode = "off"

@@ -13,7 +13,9 @@
 Nothing is installed on the host and nothing will be: `make check`,
 `make test`, `make shell` run in the tools container
 (`deploy/dev/compose.yml`), capped at 4 CPUs and 6 GB because the machine also
-builds other projects. Deployment is Docker too.
+builds other projects. Deployment is Docker too. `make e2e` installs from
+scratch and walks through everything in a real browser, with two machines
+running agents; it takes about seven minutes.
 
 ## Rules
 
@@ -23,6 +25,10 @@ builds other projects. Deployment is Docker too.
    without it.
 2. **`core` stays pure**: no database, no network, no clock. What a decision
    depends on is passed in.
+   So does `proto`, what the server and its agents say to each other. It is
+   hard to change once someone has installed an agent: a message or a field
+   may be added (both sides ignore what they do not know); a changed meaning
+   takes a new protocol number. A change there needs a person's review too.
 3. **No environment in source**: no domain, address, account or service name.
    No secret in code, test data or logs.
 4. **No product's name in the core**: node types, edge types, capabilities and

@@ -5,11 +5,13 @@ run on, third-party services and the team's day-to-day work, all hanging on
 one tree, with every action — a person's or an AI's — going through one
 permission system.
 
-**Status: pre-alpha.** The first milestone (M0) is built: sign-in with a
-second step, the tree, grants with expiry, AI policies, the simulation
-("what may this person or their AI do here, and why"), the audit trail, and a
-web console in English and Traditional Chinese. There are no agents, AI
-sessions or remote operations yet.
+**Status: pre-alpha.** Two milestones are built. M0: sign-in with a second
+step (authenticator app or passkey), the tree, grants with expiry, AI
+policies, the simulation ("what may this person or their AI do here, and
+why"), the audit trail, and a web console in English and Traditional Chinese.
+M1: agents — one program on each machine that reports what is on it and does
+nothing else unless the machine itself allows it — their careful update, and
+backup and restore. There are no AI sessions or remote operations yet.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).
@@ -28,9 +30,11 @@ The host needs Docker and `make`, nothing else.
 | | |
 | --- | --- |
 | `core/` | the authorization decision and the registry — pure, no I/O |
+| `proto/` | what the server and its agents say to each other, and the encrypted channel — no I/O |
+| `agent/` | `pt-agent`, the program on each managed machine |
 | `server/` | the API and the `pt` command |
 | `web/` | the console |
-| `deploy/` | the image, the compose file |
+| `deploy/` | the images, the compose files |
 | `e2e/` | the browser walk-through |
 
 ## Licence

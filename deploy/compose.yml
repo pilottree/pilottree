@@ -1,6 +1,6 @@
 # PilotTree: the server and its database. See docs/INSTALL.md.
 #
-#   sh deploy/init.sh                      # once: creates the database password
+#   sh deploy/init.sh                      # once: the database password, the backup passphrase
 #   cp deploy/.env.example deploy/.env     # then set PILOTTREE_PUBLIC_URL
 #   docker compose -f deploy/compose.yml up -d
 name: pilottree
@@ -16,10 +16,15 @@ services:
       PILOTTREE_PUBLIC_URL: ${PILOTTREE_PUBLIC_URL:?set it to the address people open, such as https://pilottree.example.com}
       PILOTTREE_DATABASE_URL_FILE: /run/secrets/database_url
       PILOTTREE_TRUST_FORWARDED_FOR: ${PILOTTREE_TRUST_FORWARDED_FOR:-false}
+      PILOTTREE_BACKUP_PASSPHRASE_FILE: /run/secrets/backup_passphrase
     secrets:
       - database_url
+      - backup_passphrase
     volumes:
       - data:/data
+      # Where backups are written. Point it at a directory that is copied
+      # off this machine: a backup beside what it backs up protects little.
+      - ${PILOTTREE_BACKUP_PATH:-backups}:/backups
     ports:
       # Local only by default: put a reverse proxy with TLS in front.
       - "${PILOTTREE_BIND:-127.0.0.1:8080}:8080"
@@ -44,10 +49,11 @@ services:
       timeout: 3s
       retries: 20
 
-# Everything PilotTree keeps is in these two volumes.
+# Everything PilotTree keeps is in `data` and `db`; `backups` holds copies of both.
 volumes:
   data:
   db:
+  backups:
 
 # Written by deploy/init.sh. Never in the environment, never in this file.
 secrets:
@@ -55,3 +61,5 @@ secrets:
     file: ./secrets/database_url
   postgres_password:
     file: ./secrets/postgres_password
+  backup_passphrase:
+    file: ./secrets/backup_passphrase

@@ -1,0 +1,39 @@
+# The PilotTree agent as a container, for a machine where nothing is to be
+# installed. It reports the machine's load, disks, listening ports and
+# containers; it changes nothing. For systemd services too, install the
+# agent on the machine instead (docs/INSTALL.md).
+#
+#   PILOTTREE_AGENT_SERVER=https://pilottree.example.com \
+#   PILOTTREE_AGENT_CODE=pte1.… \
+#   docker compose -f deploy/agent/compose.yml up -d
+#
+# The code is needed only the first time: the agent's identity is kept in
+# the volume.
+name: pilottree-agent
+
+services:
+  agent:
+    image: ${PILOTTREE_AGENT_IMAGE:-pilottree-agent:local}
+    restart: unless-stopped
+    environment:
+      PILOTTREE_AGENT_SERVER: ${PILOTTREE_AGENT_SERVER:-}
+      PILOTTREE_AGENT_CODE: ${PILOTTREE_AGENT_CODE:-}
+    # The machine's own network and processes: the ports it listens on are
+    # the machine's, not this container's.
+    network_mode: host
+    pid: host
+    volumes:
+      - state:/var/lib/pilottree-agent
+      - /:/host:ro
+      # Reading this socket lists the containers. Whoever can write to it
+      # controls the machine — which is why it is mounted read-only and the
+      # agent only ever asks for a list. Use Podman's socket here if that
+      # is what the machine runs.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  state:
