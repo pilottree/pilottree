@@ -80,6 +80,7 @@ interface Issued {
 
 interface NodeAgent {
   hosts_agent: boolean;
+  production: boolean;
   can_manage: boolean;
   agent: Agent | null;
   inventory: Inventory | null;
@@ -225,6 +226,7 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
         <Enroll
           node={node}
           replacing={Boolean(present && agent.status !== "pending")}
+          production={state.data.production}
           onClose={() => {
             setEnrolling(false);
             changed();
@@ -374,7 +376,7 @@ function LoadFacts({ load }: { load: Load }) {
 }
 
 /** Preparing a place for an agent: the code, shown once, and what to run on the machine. */
-function Enroll({ node, replacing, onClose }: { node: { id: string; name?: string }; replacing: boolean; onClose: () => void }) {
+function Enroll({ node, replacing, production, onClose }: { node: { id: string; name?: string }; replacing: boolean; production: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const [name, setName] = useState(node.name ?? "");
   const [updates, setUpdates] = useState(false);
@@ -450,6 +452,7 @@ function Enroll({ node, replacing, onClose }: { node: { id: string; name?: strin
       <label className="check">
         <input type="checkbox" checked={sessions} onChange={(event) => setSessions(event.target.checked)} /> {t("agent.optionSessions")}
       </label>
+      {sessions && production && <p className="warning">{t("agent.sessionsOnProduction")}</p>}
       <Copyable text={commands} />
       <p className="hint">{t("agent.installHint")}</p>
       <div className="actions">

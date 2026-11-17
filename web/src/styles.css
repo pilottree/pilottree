@@ -88,6 +88,13 @@ code {
   color: var(--ok);
 }
 
+/* Said before someone does what is allowed and has a cost. */
+.warning {
+  color: var(--warn);
+  border-left: 0.1875rem solid var(--warn);
+  padding-left: 0.625rem;
+}
+
 /* ── layout ── */
 
 .top {

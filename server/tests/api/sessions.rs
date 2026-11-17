@@ -1179,8 +1179,28 @@ async fn a_node_says_what_its_sessions_are_given_and_the_home_page_what_waits() 
     let plain = id(&start_session(&mut dev, below, &machine, "plain", "fake").await["id"]);
     let shown = in_state(&mut dev, plain, "idle").await;
     assert_eq!(shown["detail"], "");
+    assert_eq!(shown["machine_production"], false);
+
+    // A production machine may host sessions: it is said, not refused.
+    let options = format!("/api/v1/sessions/options?node={below}");
+    let offered = dev.get(&options).await.ok();
+    assert_eq!(offered["machines"][0]["production"], false);
+    owner
+        .patch(
+            &format!("/api/v1/nodes/{}", machine.node),
+            json!({ "environment": "production" }),
+        )
+        .await
+        .ok();
+    let offered = dev.get(&options).await.ok();
+    assert_eq!(offered["machines"][0]["production"], true);
+    let live = id(&start_session(&mut dev, below, &machine, "live", "fake").await["id"]);
+    let shown = in_state(&mut dev, live, "idle").await;
+    assert_eq!(shown["machine_production"], true);
+    let of_node = format!("/api/v1/nodes/{}/agent", machine.node);
+    assert_eq!(owner.get(&of_node).await.ok()["production"], true);
     // Clean up what the test made in the shared PostgreSQL.
-    for id in [session, busy, plain] {
+    for id in [session, busy, plain, live] {
         dev.post(&format!("/api/v1/sessions/{id}/archive"), json!({}))
             .await
             .ok();
@@ -1188,7 +1208,7 @@ async fn a_node_says_what_its_sessions_are_given_and_the_home_page_what_waits() 
             .await
             .ok();
     }
-    for id in [session, busy, plain] {
+    for id in [session, busy, plain, live] {
         for _ in 0..200 {
             if dev
                 .get(&format!("/api/v1/sessions/{id}"))

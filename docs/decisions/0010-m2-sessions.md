@@ -1,6 +1,14 @@
 # 0010 — M2: sessions, the helper that runs them, secrets, one's own page
 
-2026-11-17 · made while building M2 · **for the owner to confirm**
+2026-11-17 · made while building M2 · confirmed by the owner the same day
+
+**Owner:** the session rule is right; the protocol additions are accepted.
+A production machine **may** host sessions: many problems show only there,
+and that is worth more than the safety given up. PilotTree therefore says
+what it costs and marks such sessions, and does not refuse them; a session
+is still never handed production's secrets; and from M3 a session's AI on
+such a machine obeys the AI policy and the emergency stop like any other
+AI there (decision 0011).
 
 SPEC §13 gives M2 one line: sessions (start, attach, stop, delete, the web
 terminal, recovery after a restart), what a session is given to run with
@@ -96,7 +104,9 @@ does not run as root; "what needs privileges goes to a narrow helper". So:
 - **So the boundary is this**: an agent that has been taken over — or a
   server, through it — can act as the people who have sessions on that
   machine, which it could already do by typing into their terminals. It
-  cannot act as the machine.
+  cannot act as the machine. On a production machine that hosts
+  sessions this is code running beside what is live, as those users: the
+  owner accepts that, and the console says it.
 - **It runs from its own copy of the program**, owned by root
   (`/opt/pilottree-agent-helper`). The agent's program can be replaceable
   by the agent's user (that is what an update is); a program that user can

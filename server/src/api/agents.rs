@@ -187,8 +187,13 @@ pub async fn of_node(
             }),
         None => None,
     };
+    let production: bool = sqlx::query_scalar("SELECT node_is_production($1)")
+        .bind(node)
+        .fetch_one(&state.pool)
+        .await?;
     Ok(axum::Json(json!({
         "hosts_agent": hosts_agent,
+        "production": production,
         "can_manage": me.allowed(&snapshot, node, NODE_MANAGE, meta.now),
         "agent": agent.as_ref().map(|row| agent_json(&state, row)),
         "inventory": inventory,

@@ -39,6 +39,7 @@ const ACK_EVERY: usize = 32 * 1024;
 
 const COLUMNS: &str = "s.id, s.owner_id, o.username AS owner_name, o.display_name AS owner_display,
     s.node_id, n.name AS node_name, s.agent_id, a.node_id AS machine_node_id, a.name AS machine_name,
+    node_is_production(a.node_id) AS machine_production,
     s.name, s.runtime, s.desired, s.state, s.detail, s.watchable, s.branch, s.base,
     s.port_base, s.port_count, s.disk_bytes, s.ahead, s.dirty, s.limited, s.activity_at,
     s.created_at, s.stopped_at, s.archived_at, s.purge_requested_at, s.purge_error, s.attempt";
@@ -92,6 +93,8 @@ fn session_json(
         "machine_node_id": row.get::<Uuid, _>("machine_node_id"),
         "machine_name": row.get::<String, _>("machine_name"),
         "machine_online": online,
+        // The session has a shell beside what is live there: said, not refused.
+        "machine_production": row.get::<bool, _>("machine_production"),
         "runtime": row.get::<String, _>("runtime"),
         "desired": desired,
         "state": row.get::<String, _>("state"),
@@ -218,7 +221,8 @@ pub async fn options(
     }
     let mut conn = state.pool.acquire().await?;
     let rows = sqlx::query(
-        "SELECT a.id, a.node_id, a.name, a.limits FROM agent a WHERE a.status = 'active' ORDER BY a.name",
+        "SELECT a.id, a.node_id, a.name, a.limits, node_is_production(a.node_id) AS production
+         FROM agent a WHERE a.status = 'active' ORDER BY a.name",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -236,6 +240,7 @@ pub async fn options(
                         "node_id": machine,
                         "name": row.get::<String, _>("name"),
                         "online": state.agents.is_online(row.get("id")),
+                        "production": row.get::<bool, _>("production"),
                         "isolation": offered.isolation,
                         "runtimes": offered.runtimes,
                         "database": offered.database,

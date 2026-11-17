@@ -21,6 +21,7 @@ export interface Session {
   machine_node_id: string;
   machine_name: string;
   machine_online: boolean;
+  machine_production: boolean;
   runtime: string;
   desired: "running" | "stopped" | "archived";
   state: string;
@@ -58,6 +59,7 @@ interface Machine {
   node_id: string;
   name: string;
   online: boolean;
+  production: boolean;
   isolation: string;
   runtimes: { key: string; name: string }[];
   database: boolean;
@@ -256,7 +258,9 @@ export function SessionsTab({ node, canManage }: { node: { id: string; name?: st
                   </td>
                   <td>{session.mine ? t("session.mine") : session.owner.display_name}</td>
                   <td>{session.node_name}</td>
-                  <td>{session.machine_name}</td>
+                  <td>
+                    {session.machine_name} {session.machine_production && <span className="badge production">{t("tree.production")}</span>}
+                  </td>
                   <td>
                     <Time at={session.activity_at} />
                   </td>
@@ -347,6 +351,11 @@ function NewSession(props: { node: { id: string; name?: string }; options: Optio
             <li>{options.secrets.length > 0 ? t("session.givenSecrets", { names: options.secrets.join(", ") }) : t("session.givenNoSecrets")}</li>
             <li>{machine?.limited ? t("session.givenLimits") : t("session.givenNoLimits")}</li>
           </ul>
+          {machine?.production && (
+            <p className="warning" data-testid="production-machine">
+              {t("session.givenProduction", { name: machine.name })}
+            </p>
+          )}
           <p className="hint">{t("session.count", { running: options.running, limit: options.limit })}</p>
           <ErrorText error={error} />
           <div className="actions">
@@ -613,7 +622,14 @@ export function SessionPage({ id }: { id: string }) {
         </div>
       </div>
       <p className="hint">
-        <Link to={`/node/${shown.node_id}/sessions`}>{shown.node_name}</Link> · {shown.machine_name} · {shown.mine ? t("session.mine") : shown.owner.display_name} ·{" "}
+        <Link to={`/node/${shown.node_id}/sessions`}>{shown.node_name}</Link> · {shown.machine_name}
+        {shown.machine_production && (
+          <>
+            {" "}
+            <span className="badge production">{t("tree.production")}</span>
+          </>
+        )}{" "}
+        · {shown.mine ? t("session.mine") : shown.owner.display_name} ·{" "}
         {shown.runtime}
         {shown.branch && shown.ahead !== null && (
           <>

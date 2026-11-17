@@ -37,18 +37,10 @@ pub struct Started {
 
 /// Whether a node is production: its own environment, or the nearest one above it.
 async fn is_production(conn: &mut PgConnection, node: Uuid) -> ApiResult<bool> {
-    Ok(sqlx::query_scalar(
-        "WITH RECURSIVE up AS (
-             SELECT id, parent_id, environment, 0 AS depth FROM node WHERE id = $1
-             UNION ALL
-             SELECT n.id, n.parent_id, n.environment, up.depth + 1 FROM node n JOIN up ON n.id = up.parent_id
-         )
-         SELECT COALESCE((SELECT e.is_production FROM up JOIN environment e ON e.key = up.environment
-                          ORDER BY up.depth LIMIT 1), false)",
-    )
-    .bind(node)
-    .fetch_one(conn)
-    .await?)
+    Ok(sqlx::query_scalar("SELECT node_is_production($1)")
+        .bind(node)
+        .fetch_one(conn)
+        .await?)
 }
 
 /// Queues agents for the newest program the server holds. With `only`, just

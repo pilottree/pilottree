@@ -232,7 +232,9 @@ by one person's sessions, whether a database, and which tools must be on
 the machine.
 
 To start one, a person needs `session.manage` on the node **and** on the
-machine's node. Only the session's owner ever types into it; someone with
+machine's node. A session on a production machine is allowed and marked as
+one (see *What you are trusting*): a new session there is a plain user who can read
+little until the machine's administrator gives its `pt-` user more. Only the session's owner ever types into it; someone with
 `session.watch` may look, unless the owner has closed it to watching.
 
 ### Secrets
@@ -402,8 +404,15 @@ everything that is wrong.
   as the people who have sessions there**: start a session as their Linux
   user, type into it, read the secrets given to it. That is what hosting
   sessions means. They cannot act as root or as any other user of the
-  machine: the helper will not. Keep machines whose own users and data
-  matter — production — out of the business of hosting sessions.
+  machine: the helper will not.
+- **A production machine may host sessions** — some things show only
+  there — and the console says so wherever one is started. Know what it
+  costs: an AI that has read something hostile runs next to what is live,
+  kept apart by Linux users alone; a session can fill the disk; what the AI
+  reads of real data goes to its provider. So set `memory_max`, `cpu_max`
+  and `tasks_max`, and give each `pt-` user no more than it needs there
+  (reading logs is one thing, the `docker` group is root). A session is
+  never handed production's secrets, on any machine.
 - Someone with a session has a shell on that machine as their own Linux
   user, and can read every secret given to their sessions.
 - Whoever holds the bucket's keys can delete the backups in it. They
