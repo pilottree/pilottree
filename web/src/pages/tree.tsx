@@ -6,6 +6,7 @@ import { type EventRow, type Grant, type Registry, type Subjects, type Tree, typ
 import type { Session } from "../app";
 import { label, useI18n } from "../i18n";
 import { SecretsTab } from "./secrets";
+import { DeployTab, OperationsTab } from "./operations";
 import { SessionsTab } from "./sessions";
 import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { type Agent, AgentTab } from "./agent";
@@ -104,6 +105,8 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
     { id: "overview", label: t("node.overview"), to: base },
     ...(machine ? [{ id: "machine", label: t("node.machine"), to: `${base}/machine` }] : []),
     { id: "sessions", label: t("node.sessions"), to: `${base}/sessions` },
+    { id: "operations", label: t("node.operations"), to: `${base}/operations` },
+    { id: "deploy", label: t("node.deploy"), to: `${base}/deploy` },
     { id: "secrets", label: t("node.secrets"), to: `${base}/secrets` },
     ...(node.can?.grant_manage ? [{ id: "permissions", label: t("node.permissions"), to: `${base}/permissions` }] : []),
     { id: "simulate", label: t("node.simulate"), to: `${base}/simulate` },
@@ -119,6 +122,8 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       {current === "overview" && <Overview context={context} node={node} />}
       {current === "machine" && <AgentTab node={node} onChanged={context.reload} />}
       {current === "sessions" && <SessionsTab node={node} canManage={Boolean(node.can?.node_manage)} />}
+      {current === "operations" && <OperationsTab node={node} />}
+      {current === "deploy" && <DeployTab node={node} />}
       {current === "secrets" && (
         <SecretsTab node={node} agents={[...context.agents.values()]} nodeName={(id) => context.byId.get(id)?.name ?? t("tree.hidden")} />
       )}

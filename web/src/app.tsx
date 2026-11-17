@@ -1,15 +1,16 @@
 // What is shown depends on how far signing in has got, then on the address.
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { type AuthState, ApiError, get, onReauthRequired, onSessionEnded, patch, post } from "./api";
+import { type AuthState, type Tree, ApiError, get, onReauthRequired, onSessionEnded, patch, post } from "./api";
 import { I18n, LOCALES, type Locale, initialLocale, translator, useI18n } from "./i18n";
 import { AccountPage } from "./pages/account";
 import { AdminPage } from "./pages/admin";
 import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
+import { ApprovalsPage, OperationPage, StopBar } from "./pages/operations";
 import { RolesPage } from "./pages/roles";
 import { HomePage, SessionPage } from "./pages/sessions";
 import { TreePage } from "./pages/tree";
-import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath } from "./ui";
+import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath, usePoll } from "./ui";
 import { passkeysSupported, presentPasskey } from "./webauthn";
 
 export interface Session {
@@ -84,6 +85,12 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   const path = usePath();
   const section = path.split("/")[1] ?? "";
   const notifications = useLoad(() => get<{ unread: number }>("/api/v1/me/notifications"), [path]);
+  // What waits for this person's yes or no is said on every page.
+  const queue = usePoll(() => get<{ waiting: { can: { decide: boolean } }[] }>("/api/v1/approvals"), [path], 8000);
+  const toDecide = queue.data?.waiting.filter((op) => op.can.decide).length ?? 0;
+  // The cord for the whole project hangs from the root.
+  const tree = useLoad(() => get<Tree>("/api/v1/tree"), []);
+  const root = tree.data?.nodes.find((node) => node.id === tree.data?.root);
 
   // The account's own language wins over the browser's, once.
   useEffect(() => {
@@ -103,6 +110,11 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
 
   const links = [
     { to: "/", label: t("nav.home"), on: section === "" || section === "session" },
+    {
+      to: "/approvals",
+      label: toDecide > 0 ? `${t("nav.approvals")} (${toDecide})` : t("nav.approvals"),
+      on: section === "approvals",
+    },
     { to: "/tree", label: t("nav.tree"), on: section === "tree" || section === "node" },
     { to: "/roles", label: t("nav.roles"), on: section === "roles" },
     ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
@@ -126,6 +138,7 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           ))}
         </nav>
         <div className="who">
+          <StopBar root={root && !root.placeholder ? root.id : null} rootName={root?.name ?? ""} />
           <select value={locale} onChange={(event) => chooseLocale(event.target.value as Locale)} aria-label={t("nav.language")}>
             {LOCALES.map((option) => (
               <option key={option.id} value={option.id}>
@@ -144,6 +157,10 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <AdminPage session={session} path={path} />
         ) : section === "account" ? (
           <AccountPage session={session} path={path} />
+        ) : section === "approvals" ? (
+          <ApprovalsPage />
+        ) : section === "operation" ? (
+          <OperationPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "" ? (
           <HomePage />
         ) : section === "session" ? (

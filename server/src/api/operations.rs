@@ -141,6 +141,15 @@ fn op_json(me: &Principal, snapshot: &Snapshot, row: &PgRow, now: OffsetDateTime
         "code": row.get::<String, _>("code"),
         "reason": row.get::<String, _>("reason"),
         "exit_code": row.get::<Option<i32>, _>("exit_code"),
+        // Who said no: the server, before anything was sent — or the
+        // machine, by its own configuration.
+        "refused_by": (state == "refused").then(|| {
+            if row.get::<Option<OffsetDateTime>, _>("sent_at").is_some() {
+                "machine"
+            } else {
+                "server"
+            }
+        }),
         "truncated": row.get::<bool, _>("truncated"),
         "deployment_id": row.get::<Option<Uuid>, _>("deployment_id"),
         "step": row.get::<Option<String>, _>("step"),

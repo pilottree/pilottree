@@ -9,6 +9,7 @@ import { ApiError, del, get, patch, post, put } from "../api";
 import { type Translate, label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { bytes } from "./agent";
+import { ApprovalsBrief } from "./operations";
 
 export interface Session {
   id: string;
@@ -104,9 +105,10 @@ interface Home {
     needs_me: boolean;
   }[];
   waiting_for_me: number;
-  approvals: unknown[];
   work_items: { id: string; title: string; status: string; updated_at: string }[];
   attention: { failed_sessions: number; machines_offline: { agent_id: string; name: string }[]; unread_notifications: number };
+  approvals: { id: string; node_name: string; summary: string; by: string; ai: boolean; risk: string[] }[];
+  my_requests_waiting: number;
 }
 
 export function HomePage() {
@@ -163,6 +165,7 @@ export function HomePage() {
           </ul>
         </section>
       )}
+      <ApprovalsBrief approvals={home.data.approvals} mine={home.data.my_requests_waiting} />
       <section className="card">
         <h2>{t("home.waiting")}</h2>
         {waiting.length === 0 ? (

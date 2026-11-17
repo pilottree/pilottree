@@ -745,3 +745,71 @@ textarea {
   border-radius: 6px;
   padding: 0.6rem 0.8rem;
 }
+
+/* ── operations ── */
+
+/* A command as what it is: a list, each argument on its own. */
+ol.argv {
+  margin: 0.25rem 0;
+  padding-left: 1.75rem;
+  font-size: 0.9rem;
+}
+ol.argv li {
+  margin: 0.125rem 0;
+}
+ol.argv code {
+  display: inline-block;
+  min-width: 1.5rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+pre.output {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 0.25rem 0;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.purpose {
+  font-size: 1.05rem;
+}
+.narrow {
+  max-width: 48rem;
+}
+.card.request {
+  border-left: 0.25rem solid #f59e0b;
+}
+.inline-form {
+  margin-top: 0.75rem;
+}
+table.compact th,
+table.compact td {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.875rem;
+}
+/* A stop in force is said on every page. */
+.stopbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 0.375rem;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.875rem;
+}
+.stopbar a {
+  color: inherit;
+  text-decoration: underline;
+}
+details > summary {
+  cursor: pointer;
+  margin: 0.5rem 0;
+}
+.top .who .button {
+  white-space: nowrap;
+}

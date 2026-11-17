@@ -320,6 +320,8 @@ const NUMERIC_SETTINGS = [
   "work_session_idle_stop_hours",
   "work_session_keep_days",
   "work_session_disk_warn_mb",
+  "approval_wait_minutes",
+  "approval_standing_hours",
 ];
 
 function Settings() {

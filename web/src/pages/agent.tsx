@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { del, get, post } from "../api";
-import { type Translate, useI18n } from "../i18n";
+import { type Translate, label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Loading, TextInput, Time, useAction, usePoll } from "../ui";
 
 export interface Agent {
@@ -21,7 +21,11 @@ export interface Agent {
     updates?: "off" | "auto";
     /** What the machine allows of sessions, when it hosts them. */
     sessions?: { isolation: string; runtimes: { key: string; name: string }[]; database: boolean; secret_backends: string[]; limited: boolean };
+    /** What the machine allows of operations, when it takes any. */
+    exec?: { capabilities: string[]; ai: string; managers: string[]; programs_listed: boolean };
   };
+  /** Every AI stopped from the machine itself. */
+  local_halt: { reason: string; at: string | null } | null;
   enrolled_at: string | null;
   connected_since: string | null;
   last_seen_at: string | null;
@@ -158,6 +162,11 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
         {!agent && <p>{t("agent.none")}</p>}
         {agent?.status === "pending" && <p>{t("agent.pending")}</p>}
         {agent?.status === "revoked" && <p>{t("agent.revoked")}</p>}
+        {agent?.local_halt && (
+          <p className="warning" data-testid="local-halt">
+            {t("halt.onMachine", { name: agent.name })} {agent.local_halt.reason}
+          </p>
+        )}
         {agent && agent.status !== "pending" && (
           <dl className="facts">
             <dt>{t("agent.host")}</dt>
@@ -189,6 +198,15 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
                 : agent.limits.sessions.isolation === "users"
                   ? t("agent.sessionsUsers", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })
                   : t("agent.sessionsShared", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })}
+            </dd>
+            <dt>{t("agent.operations")}</dt>
+            <dd>
+              {!agent.limits.exec
+                ? t("agent.operationsNone")
+                : t("agent.operationsAllowed", {
+                    capabilities: agent.limits.exec.capabilities.map((key) => label(t, "capability", key)).join(", ") || "—",
+                    ai: label(t, "policy", agent.limits.exec.ai),
+                  })}
             </dd>
           </dl>
         )}
@@ -381,6 +399,7 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
   const [name, setName] = useState(node.name ?? "");
   const [updates, setUpdates] = useState(false);
   const [sessions, setSessions] = useState(false);
+  const [operations, setOperations] = useState(false);
   const [containers, setContainers] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [target, setTarget] = useState("");
@@ -414,7 +433,7 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
     );
   }
   const program = issued.programs.find((candidate) => candidate.target === target);
-  const options = `${updates ? " --updates auto" : ""}${containers ? " --containers" : ""}${sessions ? " --sessions" : ""}`;
+  const options = `${updates ? " --updates auto" : ""}${containers ? " --containers" : ""}${sessions ? " --sessions" : ""}${operations ? " --exec" : ""}`;
   const install = `sudo ./pt-agent install --server ${issued.server_url} --code ${issued.code}${options}`;
   const commands = program
     ? [
@@ -453,6 +472,9 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
         <input type="checkbox" checked={sessions} onChange={(event) => setSessions(event.target.checked)} /> {t("agent.optionSessions")}
       </label>
       {sessions && production && <p className="warning">{t("agent.sessionsOnProduction")}</p>}
+      <label className="check">
+        <input type="checkbox" checked={operations} onChange={(event) => setOperations(event.target.checked)} /> {t("agent.optionOperations")}
+      </label>
       <Copyable text={commands} />
       <p className="hint">{t("agent.installHint")}</p>
       <div className="actions">
