@@ -32,11 +32,15 @@ cleanup() {
     fi
     docker rm -f "$WEB" "$DB" >/dev/null 2>&1 || true
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    # The secrets of an installation that no longer exists — unless they
+    # were here before, and so are someone's real ones.
+    if [ -n "${made_secrets:-}" ]; then rm -rf deploy/secrets; fi
 }
 trap cleanup EXIT
 cleanup
 
 started=yes
+[ -e deploy/secrets ] || made_secrets=yes
 sh deploy/init.sh
 compose up -d --build --wait
 
