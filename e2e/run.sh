@@ -1,8 +1,9 @@
 #!/bin/sh
 # Installs PilotTree from scratch — the way docs/INSTALL.md says — and walks
-# through it in a real browser: the console, then two machines with agents,
-# an update of one, and a restore of the server on a clean host. Leaves
-# nothing behind.
+# through it in a real browser: the console; two machines with agents and an
+# update of one; a machine that hosts sessions, five people working on it at
+# once, and its restart; then a backup to a bucket and a restore from it on
+# a clean host. Leaves nothing behind.
 #
 #   make e2e            (or: sh e2e/run.sh)
 set -eu
@@ -13,12 +14,24 @@ PLAYWRIGHT=1.65.1
 NETWORK="${PROJECT}_default"
 WEB="${PROJECT}-machine-web-1"
 DB="${PROJECT}-machine-db-1"
+# The machine that hosts sessions, and the PostgreSQL its sessions get their
+# development databases in.
+DEV="${PROJECT}-machine-dev-1"
+DEVDB="${PROJECT}-devdb-1"
+MACHINE_IMAGE=pilottree-machine:e2e
 AGENT_IMAGE=pilottree-agent:e2e
+BUCKET=pilottree-backups
+S3_KEY=pilottree-e2e
+S3_SECRET=only-for-the-walk-through
+SECRET_VALUE=sk_test_51Hh-not-a-real-key-9zQ
 OUT="$PWD/e2e/out"
 export PILOTTREE_PUBLIC_URL=http://server:8080 PILOTTREE_BIND=127.0.0.1:18080
-compose() { docker compose -p "$PROJECT" -f deploy/compose.yml "$@"; }
+# Backups are copied to a bucket in a storage beside the server.
+export PILOTTREE_BACKUP_S3_BUCKET="$BUCKET" PILOTTREE_BACKUP_S3_ENDPOINT=http://s3:7070 \
+    PILOTTREE_BACKUP_S3_ACCESS_KEY_ID="$S3_KEY" PILOTTREE_BACKUP_S3_PREFIX=walk-through
+compose() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml "$@"; }
 # The same, with the agent programs the server hands out taken from $E2E_AGENTS.
-compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.agents.yml "$@"; }
+compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.agents.yml "$@"; }
 step() { printf '\n── %s\n' "$1"; }
 
 cleanup() {
@@ -28,9 +41,11 @@ cleanup() {
         echo; echo "── failed: the last lines of each side"
         echo "db-1's agent:"; docker exec "$DB" tail -n 40 /var/log/pt-agent.log 2>/dev/null || true
         echo "web-1's agent:"; docker logs --tail 15 "$WEB" 2>&1 || true
+        echo "dev-1's agent and helper:"
+        docker exec "$DEV" journalctl --no-pager -n 60 -u pilottree-agent -u pilottree-agent-helper 2>/dev/null || true
         echo "the server:"; compose logs --no-log-prefix --tail 40 server 2>&1 || true
     fi
-    docker rm -f "$WEB" "$DB" >/dev/null 2>&1 || true
+    docker rm -f "$WEB" "$DB" "$DEV" "$DEVDB" >/dev/null 2>&1 || true
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
     # The secrets of an installation that no longer exists — unless they
     # were here before, and so are someone's real ones.
@@ -40,8 +55,14 @@ trap cleanup EXIT
 cleanup
 
 started=yes
-[ -e deploy/secrets ] || made_secrets=yes
+if [ -e deploy/secrets ]; then
+    echo "deploy/secrets is there already: the walk-through makes its own, and will not touch someone's real ones."
+    echo "Move it aside, or run this from a clean checkout."
+    started=; exit 1
+fi
+made_secrets=yes
 sh deploy/init.sh
+printf '%s' "$S3_SECRET" > deploy/secrets/backup_s3_secret
 compose up -d --build --wait
 
 code=$(compose logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
@@ -63,10 +84,131 @@ browser 1
 sql "UPDATE login_session SET reauth_at = now() - interval '1 hour'"
 browser 2
 
-step "two machines"
 # Quicker than a real installation needs, so that the walk-through is not all waiting.
 sql "INSERT INTO setting (key, value) VALUES ('agent_heartbeat_seconds', '2'), ('agent_inventory_seconds', '5'),
      ('agent_update_confirm_seconds', '5') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+
+step "a machine that hosts sessions"
+docker build -q -f e2e/machine.Dockerfile -t "$MACHINE_IMAGE" e2e >/dev/null
+docker run -d --name "$DEVDB" --network "$NETWORK" -e POSTGRES_PASSWORD=only-for-the-walk-through postgres:18 >/dev/null
+# A machine with a real init, as a server has.
+docker run -d --name "$DEV" --network "$NETWORK" --hostname dev-1 --privileged --cgroupns=private \
+    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$MACHINE_IMAGE" >/dev/null
+booted() {
+    for _ in $(seq 60); do
+        case "$(docker exec "$DEV" systemctl is-system-running 2>/dev/null || true)" in running|degraded) return 0 ;; esac
+        sleep 1
+    done
+    echo "dev-1 did not start"; return 1
+}
+booted
+# What the people who look after the machine put on it: a repository to
+# work on, a secret kept the way a team keeps one (a file encrypted to the
+# machine's key), and the address of a PostgreSQL for development databases.
+docker exec -i "$DEV" sh -e <<SETUP
+git init -q --bare -b main /srv/git/app.git
+git clone -q /srv/git/app.git /tmp/seed 2>/dev/null
+cd /tmp/seed && echo "# app" > README.md && git add README.md
+git -c user.name=walk-through -c user.email=walk-through@example.invalid commit -q -m "first"
+git push -q origin HEAD:main && cd / && rm -rf /tmp/seed
+chmod -R a+rX /srv/git
+# A repository on the machine itself, read by people who do not own it:
+# git wants to be told that is intended. (One fetched over https or ssh
+# needs none of this.)
+git config --system --add safe.directory /srv/git/app.git
+mkdir -p /etc/pilottree/secrets
+age-keygen -o /etc/pilottree/age.key 2>/dev/null
+printf 'STRIPE_KEY: $SECRET_VALUE\n' > /tmp/plain.yaml
+sops encrypt --age "\$(age-keygen -y /etc/pilottree/age.key)" /tmp/plain.yaml > /etc/pilottree/secrets/app.enc.yaml
+rm /tmp/plain.yaml
+printf 'postgres://postgres:only-for-the-walk-through@$DEVDB/postgres' > /etc/pilottree/dev-postgres.url
+SETUP
+browser sessions-add
+# Installed with the very commands the console showed, on a machine with systemd.
+sed 's/^sudo //' e2e/out/install-dev-1.sh | docker exec -i -w /root "$DEV" sh -e
+# The machine's own configuration decides the rest: which runtimes it
+# offers (the stand-in here: no AI account in a walk-through), where the
+# development databases and the secrets are, and what a session may use.
+docker exec -i "$DEV" sh -e <<'CONFIGURE'
+conf=/etc/pilottree/agent.toml
+grep -q '^sessions = true' "$conf" && grep -q '^observe = false' "$conf"
+sed -i 's|^runtimes = .*|runtimes = ["claude-code", "shell", "fake"]|; s|^memory_max = ""|memory_max = "512M"|; s|^tasks_max = 0|tasks_max = 400|' "$conf"
+sed -i 's|^postgres_url_file = ""|postgres_url_file = "/etc/pilottree/dev-postgres.url"|; s|^dir = ""|dir = "/etc/pilottree/secrets"|; s|^age_key_file = ""|age_key_file = "/etc/pilottree/age.key"|' "$conf"
+# Readable by the agent's user and nobody else but root.
+chown -R root:pt-agent /etc/pilottree/secrets /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
+chmod 750 /etc/pilottree/secrets && chmod 640 /etc/pilottree/secrets/* /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
+systemctl restart pilottree-agent
+CONFIGURE
+docker exec "$DEV" sh -ec '
+    systemctl is-active --quiet pilottree-agent pilottree-agent-helper
+    systemctl is-enabled --quiet pilottree-agent pilottree-agent-helper
+    test "$(systemctl show -p User --value pilottree-agent)" = pt-agent
+    test -z "$(systemctl show -p User --value pilottree-agent-helper)"
+    # The helper is its own copy of the program, which only root can change.
+    test "$(stat -c %U:%a /opt/pilottree-agent-helper/pt-agent-helper)" = root:755
+    test "$(stat -c %U /opt/pilottree-agent-helper)" = root
+    # Only the agent can reach it.
+    test "$(stat -c %U:%G:%a /run/pilottree-agent-helper/helper.sock)" = root:pt-agent:660'
+echo "  ok  on dev-1 the agent runs as pt-agent under systemd, and the helper as root from its own copy of the program"
+browser sessions-run
+
+# Five people, five Linux users, and nothing of one within reach of another.
+docker exec -i "$DEV" sh -e <<CHECK
+users="pt-olivia pt-ned pt-oto pt-pam pt-quin"
+for user in \$users; do
+    id -nG "\$user" | grep -qw pt-sessions
+    test "\$(stat -c %a "/home/\$user")" = 700
+    # Its place in memory for what its sessions need: its own, and not on a disk.
+    test "\$(stat -c %U:%a "/run/pilottree-sessions/\$user")" = "\$user:700"
+    test "\$(stat -f -c %T /run/pilottree-sessions)" = tmpfs
+    test -f "/home/\$user/pilottree/sessions/"*/README.md
+    test "\$(cat /home/\$user/pilottree/sessions/*/.prepared)" = ready
+done
+as_olivia() { setpriv --reuid pt-olivia --regid pt-olivia --init-groups "\$@" >/dev/null 2>&1; }
+for other in pt-ned pt-oto; do
+    if as_olivia ls "/home/\$other"; then echo "pt-olivia can read /home/\$other"; exit 1; fi
+    if as_olivia sh -c "cat /run/pilottree-sessions/\$other/*/launch.json"; then echo "pt-olivia can read \$other's session environment"; exit 1; fi
+done
+# And she can read her own: the check above is not passing for want of a file.
+as_olivia sh -c "cat /run/pilottree-sessions/pt-olivia/*/launch.json"
+# No session user can ask the helper for anything.
+if as_olivia sh -c 'echo "{\"op\":\"hello\"}" | nc -N -U /run/pilottree-agent-helper/helper.sock | grep -q ok'; then
+    echo "a session user reached the helper"; exit 1
+fi
+# Each session is a service of its own, as its own user, within the machine's limits.
+units=\$(systemctl list-units --type=service --state=running --no-legend 'pt-session-*' | wc -l)
+test "\$units" = 5
+for unit in \$(systemctl list-units --type=service --state=running --no-legend 'pt-session-*' | awk '{print \$1}'); do
+    test "\$(systemctl show -p MemoryMax --value "\$unit")" = 536870912
+    systemctl show -p User --value "\$unit" | grep -q '^pt-'
+done
+# The secret is in the session's environment and nowhere a passer-by could read it.
+if grep -rqs "$SECRET_VALUE" /run/systemd /etc/systemd /var/lib/pilottree-agent; then echo "the secret is in a unit or in the agent's files"; exit 1; fi
+if ps -eo args | grep -v grep | grep -q "$SECRET_VALUE"; then echo "the secret is on a command line"; exit 1; fi
+grep -qs "$SECRET_VALUE" /run/pilottree-sessions/pt-ned/*/launch.json
+test "\$(stat -c %U:%a /run/pilottree-sessions/pt-ned/*/launch.json)" = pt-ned:600
+CHECK
+echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; five services with the machine's memory limit; the secret only where its session can read it"
+# Nor did it reach the server.
+leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
+[ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }
+echo "  ok  the server's records hold where the secret is kept, not what it is"
+
+step "the session machine restarts"
+docker restart "$DEV" >/dev/null
+booted
+browser sessions-back
+docker exec -i "$DEV" sh -e <<'CHECK'
+units=$(systemctl list-units --type=service --state=running --no-legend 'pt-session-*' | wc -l)
+test "$units" = 4
+# Ned removed his session's files; his branch, and the others' work, stay.
+test -z "$(ls /home/pt-ned/pilottree/sessions/ 2>/dev/null)"
+setpriv --reuid pt-ned --regid pt-ned --init-groups git -C "$(ls -d /home/pt-ned/pilottree/repos/*.git)" branch --list 'pt/ned/*' | grep -q pt/ned/
+test -f /home/pt-oto/pilottree/sessions/*/README.md
+CHECK
+echo "  ok  after the restart four sessions run again; the removed one's files are gone and its branch is kept"
+
+step "two machines that only report"
 browser agents-add
 docker build -q -f deploy/Dockerfile --target agent -t "$AGENT_IMAGE" . >/dev/null
 # One machine runs the agent as a container ...
@@ -120,18 +262,21 @@ running=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f
 [ "$running" = "$newer" ] || { echo "db-1 runs $running after a failed update"; exit 1; }
 echo "  ok  the program on db-1 is still $newer"
 
-step "a backup, and a restore on a clean host"
+step "a backup, copied to a bucket, and a restore from the bucket on a clean host"
+s3() { docker exec "$DB" curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_KEY:$S3_SECRET" "$@"; }
+s3 -X PUT "http://s3:7070/$BUCKET" >/dev/null
 browser backup
 name=$(cat e2e/out/backup-name.txt)
-docker cp "$(compose ps -q server):/backups/$name" "$OUT/$name"
-# It left the server as the server's own file; the restore runs as that user too.
-chmod 644 "$OUT/$name"
-head -c 21 "$OUT/$name" | grep -q '^age-encryption.org/v1' || { echo "the backup is not encrypted"; exit 1; }
-# The server and everything it kept are gone; the machines stay as they are.
+s3 "http://s3:7070/$BUCKET?list-type=2" | grep -q "<Key>walk-through/$name</Key>" || { echo "the backup is not in the bucket"; exit 1; }
+s3 -o /tmp/from-bucket "http://s3:7070/$BUCKET/walk-through/$name"
+docker exec "$DB" sh -c 'head -c 21 /tmp/from-bucket | grep -q "^age-encryption.org/v1"' || { echo "what is in the bucket is not encrypted"; exit 1; }
+echo "  ok  the backup is in the bucket, encrypted"
+# The server and everything it kept are gone — its backups directory too.
+# The bucket and the machines stay as they are.
 compose rm -sf server db >/dev/null
 docker volume rm "${PROJECT}_data" "${PROJECT}_db" "${PROJECT}_backups" >/dev/null
 compose up -d --wait db >/dev/null
-compose run --rm -T -v "$OUT:/restore:ro" server restore "/restore/$name" </dev/null
+compose run --rm -T server restore "s3:$name" </dev/null
 compose up -d --wait server >/dev/null
 browser restored
 

@@ -84,6 +84,34 @@ async function signIn(page, secret) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+/** A member's browser, as an earlier phase left it. */
+async function memberPage(browser, name) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", storageState: `out/state-${name}.json` });
+  return { page: await context.newPage(), save: () => context.storageState({ path: `out/state-${name}.json` }) };
+}
+
+/** The control of the form field labelled exactly `label` (a field's hint is part of its label too). */
+function field(scope, label) {
+  return scope
+    .locator("label.field")
+    .filter({ has: scope.page().locator(".field-label", { hasText: new RegExp(`^${label}$`) }) })
+    .locator("input, textarea, select");
+}
+
+/** Waits for a line of a terminal to hold `text`. */
+async function terminalShows(page, text, timeout = 60000) {
+  await page.locator(".xterm-rows > div", { hasText: text }).first().waitFor({ timeout });
+}
+
+async function typeIn(page, text) {
+  await page.getByTestId("terminal").click();
+  await page.keyboard.type(text);
+  await page.keyboard.press("Enter");
+}
+
+/** Everything a terminal shows now. */
+const terminalText = (page) => page.locator(".xterm-rows").innerText();
+
 /** The row of an agent on Administration → Agents. */
 async function agentRow(page, name) {
   await page.goto(`${base}/admin/agents`);
@@ -115,7 +143,10 @@ try {
     await owner.screenshot({ path: "out/02-enroll.png" });
     const ownerSecret = await enroll(owner);
 
-    console.log("the tree");
+    console.log("one's own page, then the tree");
+    await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    expect(await owner.getByText("Nothing is waiting for you.").isVisible(), "a new account lands on its own page, where nothing waits yet");
+    await owner.getByRole("link", { name: "Tree", exact: true }).click();
     await owner.getByRole("heading", { name: "Demo project" }).waitFor();
     await owner.getByPlaceholder("Name").fill("team");
     await owner.getByRole("button", { name: "Add", exact: true }).click();
@@ -154,6 +185,7 @@ try {
     await mia.getByLabel("Password").fill(PASSWORD);
     await mia.getByRole("button", { name: "Continue" }).click();
     await enroll(mia);
+    await mia.getByRole("link", { name: "Tree", exact: true }).click();
     await mia.getByRole("heading", { name: "Demo project" }).waitFor();
     expect(!(await mia.getByRole("link", { name: "Administration" }).isVisible()), "a member has no administration");
     expect(!(await mia.getByRole("link", { name: "Permissions" }).isVisible()), "a member does not see the permissions of a node");
@@ -211,7 +243,7 @@ try {
     const secret = readFileSync("out/owner-secret.txt", "utf8");
 
     console.log("confirming identity");
-    await owner.goto(base);
+    await owner.goto(`${base}/tree`);
     await owner.locator(".tree").getByText("team").click();
     await owner.getByRole("link", { name: "Permissions" }).click();
     await owner.getByRole("button", { name: "Ask first", exact: true }).click();
@@ -245,7 +277,7 @@ try {
   } else if (phase === "agents-add") {
     // Two machines get a place in the tree and a code to install an agent with.
     const { page: owner, secret, save } = await ownerPage(browser);
-    await owner.goto(base);
+    await owner.goto(`${base}/tree`);
     for (const machine of ["web-1", "db-1"]) {
       console.log(`a place for an agent on ${machine}`);
       await owner.locator(".tree").getByText("Demo project").click();
@@ -280,7 +312,7 @@ try {
   } else if (phase === "agents-online") {
     // Both machines now run an agent: they are in the tree with their live state.
     const { page: owner, save } = await ownerPage(browser);
-    await owner.goto(base);
+    await owner.goto(`${base}/tree`);
     for (const machine of ["web-1", "db-1"]) {
       await owner.locator(".tree a", { hasText: machine }).locator(".dot.agent-online").waitFor({ timeout: 60000 });
     }
@@ -305,7 +337,7 @@ try {
   } else if (phase === "agents-back") {
     // The server went away and came back; nobody did anything on the machines.
     const { page: owner, save } = await ownerPage(browser);
-    await owner.goto(base);
+    await owner.goto(`${base}/tree`);
     for (const machine of ["web-1", "db-1"]) {
       await owner.locator(".tree a", { hasText: machine }).locator(".dot.agent-online").waitFor({ timeout: 90000 });
     }
@@ -350,6 +382,217 @@ try {
     expect(text.includes("Online") && text.includes(process.env.NEWER), "and carries on with the version it had");
     await owner.screenshot({ path: "out/12-update-failed.png", fullPage: true });
     await save();
+  } else if (phase === "sessions-add") {
+    // A machine that will host sessions, a repository to work on, what its
+    // sessions are given, a secret — and four colleagues.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    await owner.goto(`${base}/tree`);
+    console.log("a place for an agent on dev-1, which will host sessions");
+    await owner.locator(".tree").getByText("Demo project").click();
+    let add = owner.locator("section.card", { hasText: "Add a node below" });
+    await add.locator("select").selectOption({ label: "Server" });
+    await add.getByPlaceholder("Name").fill("dev-1");
+    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await owner.getByRole("heading", { name: "dev-1" }).waitFor();
+    await owner.getByRole("link", { name: "Machine" }).click();
+    await owner.getByRole("button", { name: "Add an agent" }).click();
+    await owner.getByRole("button", { name: "Issue a code" }).click();
+    const issued = owner.getByRole("heading", { name: "Install the agent" });
+    await confirmIfAsked(owner, secret, issued);
+    const dialog = owner.locator("dialog[open]", { has: issued });
+    await dialog.getByLabel(/People's sessions run on this machine/).check();
+    const commands = await dialog.locator(".copyable code").nth(1).innerText();
+    expect(commands.includes("--sessions") && commands.includes("sha256sum -c"), "the commands install the agent to host sessions");
+    writeFileSync("out/install-dev-1.sh", `${commands}\n`);
+    await owner.screenshot({ path: "out/15-add-session-machine.png" });
+    await dialog.getByRole("button", { name: "Close" }).click();
+
+    console.log("a repository, and what its sessions are given");
+    await owner.locator(".tree").getByText("Demo project").click();
+    add = owner.locator("section.card", { hasText: "Add a node below" });
+    await add.locator("select").selectOption({ label: "Repository" });
+    await add.getByPlaceholder("Name").fill("app");
+    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await owner.getByRole("heading", { name: "app" }).waitFor();
+    await owner.getByRole("link", { name: "Sessions", exact: true }).click();
+    await owner.getByText("Nothing is defined: a session starts in an empty directory.").waitFor();
+    await owner.getByRole("button", { name: "Define" }).click();
+    const setup = owner.locator("dialog[open]");
+    await field(setup, "Repository").fill("file:///srv/git/app.git");
+    await field(setup, "Run first").fill("echo ready > .prepared");
+    await field(setup, "Variables").fill("APP_ENV=development");
+    await setup.getByLabel(/Give each session a development database/).check();
+    await setup.getByRole("button", { name: "Save" }).click();
+    await owner.getByText("Each session gets a development database of its own.").waitFor();
+    expect(true, "what sessions about the repository are given is defined on its node");
+
+    console.log("a secret: where it is kept, not what it is");
+    await owner.getByRole("link", { name: "Secrets", exact: true }).click();
+    await owner.getByRole("button", { name: "Add a secret" }).click();
+    const secretDialog = owner.locator("dialog[open]");
+    await field(secretDialog, "Name").fill("STRIPE_KEY");
+    await field(secretDialog, "Where").fill("app.enc.yaml#STRIPE_KEY");
+    await secretDialog.getByRole("button", { name: "Add", exact: true }).click();
+    const row = owner.locator("tr", { hasText: "STRIPE_KEY" });
+    await confirmIfAsked(owner, secret, row);
+    expect((await row.innerText()).includes("app.enc.yaml#STRIPE_KEY"), "the secret's place is recorded");
+
+    console.log("members may have sessions, and use the secret");
+    await owner.locator(".tree").getByText("Demo project").click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    for (const [capability, reason] of [
+      ["Have sessions of one's own — changes", "everyone works here"],
+      ["Have secrets given to own sessions — changes", "development secrets"],
+    ]) {
+      await owner.getByLabel("Who").selectOption({ label: "Member" });
+      await owner.getByLabel("Capability").selectOption({ label: capability });
+      await owner.getByLabel("Reason").fill(reason);
+      await owner.getByRole("button", { name: "Add a grant" }).click();
+      await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: reason }));
+    }
+    expect(true, "the member role is allowed sessions and the use of secrets, on the whole project");
+
+    console.log("four colleagues");
+    for (const name of ["ned", "oto", "pam", "quin"]) {
+      await owner.goto(`${base}/admin/invites`);
+      await owner.getByLabel("Member").check();
+      await owner.getByRole("button", { name: "Create the invitation" }).click();
+      const link = await owner.locator(".copyable code").innerText();
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
+      const page = await context.newPage();
+      await page.goto(link);
+      await page.getByLabel("Username").fill(name);
+      await page.getByLabel("Name", { exact: true }).fill(`${name[0].toUpperCase()}${name.slice(1)} Member`);
+      await page.getByLabel("Password").fill(PASSWORD);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await enroll(page);
+      await page.getByRole("heading", { name: "My page", exact: true }).waitFor();
+      await context.storageState({ path: `out/state-${name}.json` });
+      await context.close();
+    }
+    await save();
+  } else if (phase === "sessions-run") {
+    // Five people, one machine: each starts a session and works in it.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a", { hasText: "dev-1" }).locator(".dot.agent-online").waitFor({ timeout: 90000 });
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Machine" }).click();
+    await owner.getByText("Hosted, each account as a Linux user of its own.").waitFor({ timeout: 60000 });
+    expect(true, "the machine says it hosts sessions, each account as its own Linux user");
+    await owner.screenshot({ path: "out/16-session-machine.png", fullPage: true });
+
+    const people = [{ name: "olivia", page: owner, save }];
+    for (const name of ["ned", "oto", "pam", "quin"]) people.push({ name, ...(await memberPage(browser, name)) });
+    const ids = {};
+    const ports = [];
+    for (const { name, page } of people) {
+      console.log(`${name} starts a session`);
+      await page.goto(`${base}/tree`);
+      await page.locator(".tree a").filter({ hasText: /app$/ }).click();
+      await page.getByRole("link", { name: "Sessions", exact: true }).click();
+      await page.getByRole("button", { name: "New session" }).click();
+      const dialog = page.locator("dialog[open]");
+      await field(dialog, "Name").fill(`${name}'s work`);
+      await field(dialog, "AI runtime").selectOption({ label: "Stand-in runtime (no AI)" });
+      const given = await dialog.innerText();
+      if (name === "ned") {
+        expect(given.includes("file:///srv/git/app.git") && given.includes("your own Linux user") && given.includes("STRIPE_KEY") && given.includes("development database"),
+          "the dialog says what the session will be given: a branch of the repository, its own user, a database, the secret");
+        await page.screenshot({ path: "out/17-new-session.png" });
+      }
+      await dialog.getByRole("button", { name: "Start" }).click();
+      await page.waitForURL(/\/session\//, { timeout: 30000 });
+      ids[name] = page.url().split("/session/")[1];
+      await terminalShows(page, "stand-in runtime", 120000);
+      await page.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 30000 });
+      await typeIn(page, "env USER");
+      await terminalShows(page, `USER=pt-${name}`);
+      await typeIn(page, "env PORT");
+      await terminalShows(page, "PORT=4");
+      const port = (await terminalText(page)).match(/PORT=(\d+)/)[1];
+      ports.push(port);
+      await typeIn(page, "env APP_ENV");
+      await terminalShows(page, "APP_ENV=development");
+      await typeIn(page, "env PGDATABASE");
+      await terminalShows(page, "PGDATABASE=pt_s_");
+      // The secret reached the runtime; the screen does not show it.
+      await typeIn(page, "env STRIPE_KEY");
+      await terminalShows(page, "STRIPE_KEY=********");
+      expect(!(await terminalText(page)).includes("sk_test_"), `${name} runs as pt-${name}, on port ${port}, with a database — and the secret is not on the screen`);
+    }
+    expect(new Set(ports).size === 5, `five sessions, five sets of ports: ${ports.join(", ")}`);
+    writeFileSync("out/sessions.json", JSON.stringify(ids));
+
+    console.log("all five at once");
+    for (const { name, page } of people) await typeIn(page, `this is ${name} speaking`);
+    for (const { name, page } of people) {
+      await terminalShows(page, `you said: this is ${name} speaking`);
+      const text = await terminalText(page);
+      const others = people.filter((other) => other.name !== name && text.includes(`this is ${other.name} speaking`));
+      expect(others.length === 0, `${name}'s terminal shows ${name}'s session and nobody else's`);
+    }
+    await people[1].page.screenshot({ path: "out/18-session.png", fullPage: true });
+
+    console.log("watching, and one's own page");
+    const ned = people[1].page;
+    // The project's owner may watch; she cannot type into someone else's.
+    await owner.goto(`${base}/session/${ids.ned}`);
+    await owner.getByText("You are watching. Nothing you type reaches the session.").waitFor({ timeout: 30000 });
+    await terminalShows(owner, "you said: this is ned speaking");
+    await typeIn(owner, "typed by olivia");
+    await typeIn(ned, "ned again");
+    await terminalShows(owner, "you said: ned again");
+    expect(!(await terminalText(ned)).includes("olivia") && !(await terminalText(owner)).includes("typed by olivia"),
+      "the owner of the project sees ned's session and can type nothing into it");
+    await owner.screenshot({ path: "out/19-watching.png", fullPage: true });
+    // A member who was not given that capability cannot even look.
+    const oto = people[2].page;
+    await oto.goto(`${base}/session/${ids.ned}`);
+    await oto.getByText("You may not open this session's terminal.").waitFor({ timeout: 30000 });
+    expect(true, "a colleague without the capability to watch gets no terminal");
+    await ned.goto(base);
+    await ned.locator("section.card", { hasText: "Sessions waiting for me" }).getByRole("link", { name: "ned's work" }).waitFor({ timeout: 30000 });
+    expect(true, "ned's own page lists the session that waits for him");
+    await ned.screenshot({ path: "out/20-home.png", fullPage: true });
+    for (const person of people) await person.save();
+  } else if (phase === "sessions-back") {
+    // The machine was restarted. Nobody did anything in the console.
+    const { page: owner, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a", { hasText: "dev-1" }).locator(".dot.agent-online").waitFor({ timeout: 120000 });
+    for (const name of ["olivia", "ned", "oto", "pam", "quin"]) {
+      const { page, save: keep } = name === "olivia" ? { page: owner, save } : await memberPage(browser, name);
+      await page.goto(`${base}/session/${ids[name]}`);
+      await page.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
+      await terminalShows(page, "resumed with", 60000);
+      await terminalShows(page, `you: this is ${name} speaking`);
+      await typeIn(page, "env USER");
+      await terminalShows(page, `USER=pt-${name}`);
+      expect(true, `${name}'s session is back, with its conversation, as pt-${name}`);
+      await keep();
+    }
+    await owner.screenshot({ path: "out/21-session-back.png", fullPage: true });
+
+    console.log("stopping, archiving, removing");
+    const { page: ned } = await memberPage(browser, "ned");
+    await ned.goto(`${base}/session/${ids.ned}`);
+    await ned.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 60000 });
+    await ned.getByRole("button", { name: "Stop", exact: true }).click();
+    await ned.locator("dialog[open]").getByRole("button", { name: "Stop", exact: true }).click();
+    await ned.locator("h1 .badge", { hasText: "stopped" }).waitFor({ timeout: 30000 });
+    await ned.getByText("This session is stopped. Start it to open its terminal.").waitFor();
+    expect(true, "a stopped session has no terminal, and says how to get one");
+    await ned.getByRole("button", { name: "Archive", exact: true }).click();
+    await ned.locator("dialog[open]").getByRole("button", { name: "Archive", exact: true }).click();
+    await ned.locator("h1 .badge", { hasText: "archived" }).waitFor({ timeout: 30000 });
+    await ned.getByRole("button", { name: "Remove files" }).click();
+    ned.once("dialog", (asked) => asked.accept());
+    await ned.locator("dialog[open]").getByRole("button", { name: "Remove files" }).click();
+    await ned.getByRole("link", { name: "Back to my page" }).waitFor({ timeout: 60000 });
+    expect(true, "an archived session's files are removed, and the session with them");
+    await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/admin/backups`);
@@ -366,18 +609,28 @@ try {
     // A clean host, restored from the backup: nobody is signed in, and
     // everything else is as it was.
     const { page: owner, secret, save } = await ownerPage(browser);
-    await owner.goto(base);
+    await owner.goto(`${base}/tree`);
     await signIn(owner, secret);
     await owner.getByRole("heading", { name: "Demo project" }).waitFor();
     expect(true, "the owner signs in with the password and the authenticator app she had");
-    for (const machine of ["team", "web-1", "db-1"]) {
+    for (const machine of ["team", "web-1", "db-1", "dev-1", "app"]) {
       await owner.locator(".tree a", { hasText: machine }).waitFor();
     }
     expect(true, "the tree is as it was");
-    for (const machine of ["web-1", "db-1"]) {
+    for (const machine of ["web-1", "db-1", "dev-1"]) {
       await owner.locator(".tree a", { hasText: machine }).locator(".dot.agent-online").waitFor({ timeout: 90000 });
     }
-    expect(true, "both agents reconnected to the restored server without enrolling again");
+    expect(true, "the agents reconnected to the restored server without enrolling again");
+    // The session that was running when the backup was made is the restored
+    // server's too, and its terminal opens.
+    const sessions = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    await owner.goto(`${base}/session/${sessions.olivia}`);
+    await owner.locator(".badge", { hasText: /waiting for input|working/ }).waitFor({ timeout: 90000 });
+    await terminalShows(owner, "stand-in runtime");
+    await typeIn(owner, "after the restore");
+    await terminalShows(owner, "you said: after the restore");
+    expect(true, "a session that ran through the loss of the server is still its owner's, and its terminal opens");
+    await owner.goto(`${base}/tree`);
     await owner.locator(".tree").getByText("team").click();
     await owner.getByRole("link", { name: "Permissions" }).click();
     await owner.locator("tr", { hasText: "on call this week" }).waitFor();

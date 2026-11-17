@@ -17,9 +17,20 @@ services:
       PILOTTREE_DATABASE_URL_FILE: /run/secrets/database_url
       PILOTTREE_TRUST_FORWARDED_FOR: ${PILOTTREE_TRUST_FORWARDED_FOR:-false}
       PILOTTREE_BACKUP_PASSPHRASE_FILE: /run/secrets/backup_passphrase
+      # Optional: a bucket in S3-compatible storage that every backup is
+      # copied to. Naming the bucket switches it on; its secret access key
+      # goes in deploy/secrets/backup_s3_secret.
+      PILOTTREE_BACKUP_S3_BUCKET: ${PILOTTREE_BACKUP_S3_BUCKET:-}
+      PILOTTREE_BACKUP_S3_ENDPOINT: ${PILOTTREE_BACKUP_S3_ENDPOINT:-}
+      PILOTTREE_BACKUP_S3_REGION: ${PILOTTREE_BACKUP_S3_REGION:-}
+      PILOTTREE_BACKUP_S3_PREFIX: ${PILOTTREE_BACKUP_S3_PREFIX:-}
+      PILOTTREE_BACKUP_S3_ACCESS_KEY_ID: ${PILOTTREE_BACKUP_S3_ACCESS_KEY_ID:-}
+      PILOTTREE_BACKUP_S3_SECRET_ACCESS_KEY_FILE: /run/secrets/backup_s3_secret
+      PILOTTREE_BACKUP_S3_PATH_STYLE: ${PILOTTREE_BACKUP_S3_PATH_STYLE:-}
     secrets:
       - database_url
       - backup_passphrase
+      - backup_s3_secret
     volumes:
       - data:/data
       # Where backups are written. Point it at a directory that is copied
@@ -63,3 +74,5 @@ secrets:
     file: ./secrets/postgres_password
   backup_passphrase:
     file: ./secrets/backup_passphrase
+  backup_s3_secret:
+    file: ./secrets/backup_s3_secret

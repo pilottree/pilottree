@@ -14,8 +14,10 @@ Nothing is installed on the host and nothing will be: `make check`,
 `make test`, `make shell` run in the tools container
 (`deploy/dev/compose.yml`), capped at 4 CPUs and 6 GB because the machine also
 builds other projects. Deployment is Docker too. `make e2e` installs from
-scratch and walks through everything in a real browser, with two machines
-running agents; it takes about seven minutes.
+scratch and walks through everything in a real browser, with machines
+running agents — one of them a container with a real init, where five
+people's sessions run as five Linux users. It takes about a quarter of an
+hour, and starts a privileged container for that machine.
 
 ## Rules
 

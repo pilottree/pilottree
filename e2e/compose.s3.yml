@@ -1,0 +1,11 @@
+# For the walk-through only: a storage that speaks S3 beside the server,
+# so that backups are copied to a bucket and restored from it.
+services:
+  s3:
+    image: versity/versitygw@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    command: ["--access", "pilottree-e2e", "--secret", "only-for-the-walk-through", "posix", "/data"]
+    volumes:
+      - s3:/data
+
+volumes:
+  s3:

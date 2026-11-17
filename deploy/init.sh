@@ -34,4 +34,11 @@ if [ ! -e secrets/backup_passphrase ]; then
     echo "  and a copy kept only on this machine is lost with this machine."
 fi
 
+# Empty until a bucket for backups is configured; then the bucket's secret
+# access key goes here.
+if [ ! -e secrets/backup_s3_secret ]; then
+    : > secrets/backup_s3_secret
+    chmod 644 secrets/backup_s3_secret
+fi
+
 echo "deploy/secrets is ready. Keep it out of version control."
