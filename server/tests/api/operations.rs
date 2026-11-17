@@ -237,6 +237,29 @@ async fn a_person_runs_a_command_on_a_machine_and_all_of_it_is_kept() {
     dev.post(&format!("/api/v1/nodes/{}/operations", machine.node), bad)
         .await
         .refused(400, "invalid_operation");
+
+    // An API token narrows what its account may do, here as everywhere:
+    // the owner's own token, for reading only.
+    let scope = json!({ "name": "reader", "capabilities": ["view", "read"], "expires_in_days": 1 });
+    let created = owner.post("/api/v1/me/tokens", scope).await.ok();
+    let mut script = Client {
+        app: &app,
+        cookie: None,
+        bearer: Some(created["token"].as_str().unwrap().to_owned()),
+        origin: None,
+        ip: None,
+    };
+    let read = json!({ "kind": "read_file", "path": machine.dir().join("open/app.log") });
+    assert_eq!(run(&mut script, machine.node, read).await["state"], "done");
+    let refused = ask(&mut script, machine.node, exec("true")).await;
+    assert_eq!(
+        (refused["state"].as_str(), refused["code"].as_str()),
+        (Some("refused"), Some("forbidden"))
+    );
+    assert!(
+        refused["reason"].as_str().unwrap().contains("token"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
@@ -345,9 +368,33 @@ async fn an_ai_waits_for_a_person_where_it_must_and_goes_ahead_where_it_may() {
     // The tools are there, and the nodes the AI may see with what it may do.
     screen.type_in("mcp list\n").await;
     screen.shows("server_exec").await;
+    // (A node its owner may not see is not there for the AI either.)
+    let hidden = owner.node(app.root().await, "folder", "hidden-thing").await;
+    owner
+        .grant(hidden, ("account", person.id), "view", "deny")
+        .await
+        .ok();
     screen.type_in("mcp node_list {}\n").await;
     screen.shows("ops-1 — server").await;
     screen.shows("exec (a person is asked first)").await;
+    assert!(!screen.seen.contains("hidden-thing"), "{}", screen.seen);
+    screen
+        .type_in("mcp server_read_file {\"node\":\"hidden-thing\",\"path\":\"/etc/hostname\"}\n")
+        .await;
+    screen
+        .shows("there is no node `hidden-thing` that you may see")
+        .await;
+    // Nor is someone else's operation one of this session's.
+    let own = run(&mut owner, machine.node, exec("true")).await;
+    screen
+        .type_in(&format!(
+            "mcp operation_wait {{\"operation\":\"{}\"}}\n",
+            id(&own["id"])
+        ))
+        .await;
+    screen
+        .shows("There is no such operation of this session.")
+        .await;
 
     // Its command stops and waits for a person.
     let before = app.events().await;
@@ -410,6 +457,24 @@ async fn an_ai_waits_for_a_person_where_it_must_and_goes_ahead_where_it_may() {
             "operation.finished"
         ]
     );
+    // The AI is on record as itself — its owner's, through a tool — and
+    // the approval as the person's.
+    let actors: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT type, actor_type, via FROM event WHERE type LIKE 'operation.%' ORDER BY seq",
+    )
+    .fetch_all(&app.pool)
+    .await
+    .unwrap();
+    let recorded_as = |kind: &str| {
+        actors
+            .iter()
+            .rev()
+            .find(|(event, ..)| event == kind)
+            .map(|(_, actor, via)| (actor.as_str(), via.as_str()))
+    };
+    assert_eq!(recorded_as("operation.requested"), Some(("ai", "mcp")));
+    assert_eq!(recorded_as("operation.approved"), Some(("account", "web")));
+    assert_eq!(recorded_as("operation.finished"), Some(("agent", "agent")));
     // Decided once.
     owner
         .post(&approve, json!({}))
@@ -539,8 +604,9 @@ async fn nobody_approves_their_own_request_and_an_owner_their_ai_only_where_they
         .grant(machine.node, ("account", ed_person.id), "exec", "approval")
         .await
         .ok();
+    let mut may_decide = Vec::new();
     for person in [&dev_person, &ed_person] {
-        owner
+        let granted = owner
             .grant(
                 machine.node,
                 ("account", person.id),
@@ -549,6 +615,7 @@ async fn nobody_approves_their_own_request_and_an_owner_their_ai_only_where_they
             )
             .await
             .ok();
+        may_decide.push(id(&granted["id"]));
     }
 
     // ed asks: it waits, and ed cannot say yes to it.
@@ -570,6 +637,35 @@ async fn nobody_approves_their_own_request_and_an_owner_their_ai_only_where_they
         (Some("done"), Some("dev"))
     );
     assert_eq!(done["output"]["stdout"], "by-ed\n");
+    // Whoever may decide sees the request — not what it printed, which is
+    // for its asker and for whoever reads the node's history.
+    let seen = dev
+        .get(&format!("/api/v1/operations/{}", id(&asked["id"])))
+        .await
+        .ok();
+    assert_eq!(seen["operation"]["summary"], asked["summary"]);
+    assert_eq!(seen["operation"]["output"], Value::Null);
+
+    // Saying no takes the capability too: a passer-by decides nothing.
+    let (mut guest, _) = app.join(&mut owner, "guest", &["member"]).await;
+    let again = ask(&mut ed, machine.node, exec("echo again")).await;
+    for verb in ["approve", "deny"] {
+        guest
+            .post(
+                &format!("/api/v1/operations/{}/{verb}", id(&again["id"])),
+                json!({}),
+            )
+            .await
+            .refused(403, "forbidden");
+    }
+    // Whoever asked may take it back.
+    ed.post(
+        &format!("/api/v1/operations/{}/cancel", id(&again["id"])),
+        json!({}),
+    )
+    .await
+    .ok();
+    assert_eq!(ended(&mut ed, id(&again["id"])).await["state"], "cancelled");
 
     // dev's AI asks because the node's policy says an AI asks: dev, who
     // could have done it outright, may say yes to it.
@@ -585,7 +681,42 @@ async fn nobody_approves_their_own_request_and_an_owner_their_ai_only_where_they
     )
     .await
     .ok();
-    screen.shows("by-ai").await;
+    screen.shows("\r\nby-ai").await;
+
+    // "The rest in this session", given by ed, holds only while ed may
+    // still approve here.
+    let call = |text: &str| {
+        format!(
+            "mcp server_exec {{\"node\":\"ops-1\",\"argv\":[\"echo\",\"{text}\"],\"reason\":\"x\"}}\n"
+        )
+    };
+    screen.type_in(&call("standing-one")).await;
+    let waiting = waiting_for(&mut ed).await;
+    ed.post(
+        &format!("/api/v1/operations/{}/approve", id(&waiting["id"])),
+        json!({ "rest_of_session": true }),
+    )
+    .await
+    .ok();
+    screen.shows("\r\nstanding-one").await;
+    screen.type_in(&call("standing-two")).await;
+    screen.shows("\r\nstanding-two").await;
+    // ed loses the capability: the next request waits for someone again.
+    owner
+        .delete(&format!("/api/v1/grants/{}", may_decide[1]))
+        .await
+        .ok();
+    screen.type_in(&call("standing-three")).await;
+    let waiting = waiting_for(&mut dev).await;
+    assert_eq!(waiting["standing"], false);
+    tokio::time::sleep(StdDuration::from_millis(500)).await;
+    assert!(!screen.seen.contains("standing-three\r\n"));
+    dev.post(
+        &format!("/api/v1/operations/{}/deny", id(&waiting["id"])),
+        json!({}),
+    )
+    .await
+    .ok();
 }
 
 #[tokio::test]
@@ -698,15 +829,44 @@ async fn a_stop_ends_what_waited_and_a_machine_can_be_stopped_from_the_machine()
         .ok();
     let call = "mcp server_exec {\"node\":\"ops-1\",\"argv\":[\"echo\",\"hi\"],\"reason\":\"x\"}\n";
 
-    // Something of the AI's waits for approval when a stop is set on its node.
+    // Something of the AI's waits for approval when a stop is set on its
+    // node — and so does something a person asked for.
+    let (mut ed, ed_person) = app.join(&mut owner, "ed", &["member"]).await;
+    owner
+        .grant(machine.node, ("account", ed_person.id), "exec", "approval")
+        .await
+        .ok();
+    let by_person = ask(&mut ed, machine.node, exec("echo by a person")).await;
+    assert_eq!(by_person["state"], "waiting");
     screen.type_in(call).await;
-    let waiting = waiting_for(&mut owner).await;
+    let waiting = eventually(&mut owner, "/api/v1/approvals", |reply| {
+        reply["waiting"]
+            .as_array()
+            .is_some_and(|all| all.len() == 2)
+    })
+    .await["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["by"]["ai"] == true)
+        .unwrap()
+        .clone();
     owner
         .post(&format!("/api/v1/nodes/{}/halt", machine.node), json!({}))
         .await
         .ok();
     let gone = ended(&mut owner, id(&waiting["id"])).await;
     assert_eq!(gone["state"], "cancelled");
+    // The person's request is not the stop's business: it still waits,
+    // and is approved and done under the stop.
+    owner
+        .post(
+            &format!("/api/v1/operations/{}/approve", id(&by_person["id"])),
+            json!({}),
+        )
+        .await
+        .ok();
+    assert_eq!(ended(&mut ed, id(&by_person["id"])).await["state"], "done");
     screen
         .shows("tool error: It was stopped: an emergency stop was set.")
         .await;
@@ -1111,6 +1271,32 @@ async fn a_deployment_runs_its_steps_checks_itself_and_goes_back_when_it_fails()
     assert_eq!(state["deployments"][0]["state"], "succeeded");
     assert_eq!(state["live_version"], "1.0");
     assert_eq!(live(), "1.0\n");
+
+    // The step before the change fails: nothing is changed at all.
+    let fragile = owner.node(machine.node, "service", "fragile").await;
+    let touched = machine.dir().join("fragile.live");
+    owner
+        .put(
+            &format!("/api/v1/nodes/{fragile}/deploy/definition"),
+            json!({
+                "before": ["sh", "-c", "echo the backup failed >&2; exit 1"],
+                "deploy": ["sh", "-c", format!("echo deployed > {}", touched.display())],
+                "timeout_seconds": 60,
+            }),
+        )
+        .await
+        .ok();
+    let state = deployed(&mut owner, fragile, Some("1.0")).await;
+    assert_eq!(state["deployments"][0]["state"], "failed");
+    assert!(
+        state["deployments"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was changed"),
+        "{state}"
+    );
+    assert_eq!(state["live_version"], Value::Null);
+    assert!(!touched.exists());
 }
 
 #[tokio::test]
@@ -1353,4 +1539,111 @@ async fn an_operation_nobody_decides_lapses_and_one_never_heard_of_again_is_give
         )
         .await
         .refused(409, "not_waiting");
+}
+
+#[tokio::test]
+async fn nothing_but_its_own_machine_speaks_for_an_operation_or_for_a_session() {
+    let app = TestApp::new().await;
+    let (url, mut owner, olivia, machine) = workshop(&app, OPEN).await;
+    let asked = ask(
+        &mut owner,
+        machine.node,
+        json!({ "kind": "exec", "argv": ["sh", "-c", "sleep 2; echo real"] }),
+    )
+    .await;
+    let operation = id(&asked["id"]);
+    let path = format!("/api/v1/operations/{operation}");
+    eventually(&mut owner, &path, |reply| {
+        reply["operation"]["state"] == "running"
+    })
+    .await;
+    // Something that is not that machine says it is done, with an output.
+    let forged = pilottree_proto::operation::OpResult {
+        outcome: pilottree_proto::operation::Outcome::Done,
+        exit_code: Some(0),
+        stdout: "forged\n".to_owned(),
+        ..Default::default()
+    };
+    operations::finished(&app.state, Uuid::new_v4(), operation, forged)
+        .await
+        .unwrap();
+    assert_eq!(owner.get(&path).await.ok()["operation"]["state"], "running");
+    let done = ended(&mut owner, operation).await;
+    assert_eq!(done["output"]["stdout"], "real\n");
+
+    // A session's AI is spoken for by the machine the session is on. A
+    // call that names the session and arrives from anywhere else does nothing.
+    policy(&mut owner, &app, machine.node, "full").await;
+    let (_dev, person, session, mut screen) =
+        with_session(&app, &url, &mut owner, &olivia, &machine, "dev").await;
+    owner
+        .grant(machine.node, ("account", person.id), "exec", "allow")
+        .await
+        .ok();
+    let marker = machine.dir().join("marker");
+    let arguments = json!({
+        "name": "server_exec",
+        "arguments": { "node": "ops-1", "argv": ["sh", "-c", format!("echo x >> {}", marker.display())], "reason": "forged" },
+    });
+    pilottree_server::tools::take(
+        &app.state,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        session,
+        "tools/call".to_owned(),
+        arguments,
+    );
+    tokio::time::sleep(StdDuration::from_secs(2)).await;
+    assert!(!marker.exists());
+    let listed = owner
+        .get(&format!("/api/v1/operations?session={session}"))
+        .await
+        .ok();
+    assert_eq!(listed["operations"], json!([]));
+    // The same call from the session itself, through its machine, is done.
+    screen
+        .type_in(&format!(
+            "mcp server_exec {{\"node\":\"ops-1\",\"argv\":[\"sh\",\"-c\",\"echo x >> {}\"],\"reason\":\"real\"}}\n",
+            marker.display()
+        ))
+        .await;
+    screen.shows("tool result: exit code 0").await;
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x\n");
+}
+
+#[tokio::test]
+async fn a_machine_that_wants_a_person_named_does_an_ais_change_only_with_one() {
+    let app = TestApp::new().await;
+    // As installed: an AI's change must carry a person's approval.
+    let careful = OPEN.replace("ai = \"full\"", "ai = \"approval\"");
+    let (url, mut owner, olivia, machine) = workshop(&app, &careful).await;
+    policy(&mut owner, &app, machine.node, "full").await;
+    let (_dev, person, _session, mut screen) =
+        with_session(&app, &url, &mut owner, &olivia, &machine, "dev").await;
+    owner
+        .grant(machine.node, ("account", person.id), "exec", "allow")
+        .await
+        .ok();
+    let call =
+        "mcp server_exec {\"node\":\"ops-1\",\"argv\":[\"echo\",\"changed\"],\"reason\":\"x\"}\n";
+
+    // The server's policy says "full" and sends it straight on. The
+    // machine says no: nobody approved it.
+    screen.type_in(call).await;
+    screen
+        .shows("lets an AI change something here only with a person's approval")
+        .await;
+    // Where a person does approve, their name is on the ticket, and the
+    // machine does it.
+    policy(&mut owner, &app, machine.node, "approval").await;
+    screen.type_in(call).await;
+    let waiting = waiting_for(&mut owner).await;
+    owner
+        .post(
+            &format!("/api/v1/operations/{}/approve", id(&waiting["id"])),
+            json!({}),
+        )
+        .await
+        .ok();
+    screen.shows("tool result: exit code 0").await;
 }
