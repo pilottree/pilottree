@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use pilottree_proto::message::UpdateMode;
 use pilottree_server::backup::{self, BackupError, Kind, Lock, Unlock};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use time::Duration;
+use uuid::Uuid;
 
 use crate::agents::{connect, enrolled};
 use crate::harness::{BACKUP_PASSPHRASE, Client, TestApp};
@@ -312,4 +313,262 @@ async fn scheduled_backups_are_made_when_due_and_only_so_many_are_kept() {
             .unwrap();
     }
     assert_eq!(scheduled(), 2);
+}
+
+// ───────────────────────── a second place: a bucket ─────────────────────────
+
+/// A bucket of its own in the tests' S3-compatible storage — one that
+/// checks every request's signature.
+async fn bucket() -> Option<pilottree_server::s3::S3> {
+    let var = |name: &str| std::env::var(format!("PILOTTREE_TEST_S3_{name}")).ok();
+    let Some(endpoint) = var("ENDPOINT") else {
+        eprintln!(
+            "no S3 storage for the tests (PILOTTREE_TEST_S3_ENDPOINT): the bucket was not tried"
+        );
+        return None;
+    };
+    let config = pilottree_server::s3::S3Config {
+        endpoint,
+        bucket: format!("pt-test-{}", Uuid::new_v4().simple()),
+        region: "us-east-1".to_owned(),
+        prefix: "pilottree/backups".to_owned(),
+        access_key_id: var("ACCESS_KEY_ID").unwrap(),
+        secret_access_key: var("SECRET_ACCESS_KEY").unwrap(),
+        path_style: true,
+    };
+    let bucket = pilottree_server::s3::S3::new(config).unwrap();
+    bucket.create_bucket().await.unwrap();
+    Some(bucket)
+}
+
+#[tokio::test]
+async fn the_bucket_takes_a_file_gives_it_back_and_refuses_a_wrong_key() {
+    use pilottree_server::s3::{S3, S3Error};
+    let Some(bucket) = bucket().await else { return };
+    let dir = std::env::temp_dir().join(format!("pt-s3-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Larger than one read, and nothing like text.
+    let content: Vec<u8> = (0..700_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(dir.join("up"), &content).unwrap();
+
+    assert_eq!(bucket.list().await.unwrap(), []);
+    bucket
+        .put_file("one.tar.gz.age", &dir.join("up"))
+        .await
+        .unwrap();
+    bucket
+        .put_file("two with a space+plus.age", &dir.join("up"))
+        .await
+        .unwrap();
+    let mut listed = bucket.list().await.unwrap();
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<(&str, u64)> = listed
+        .iter()
+        .map(|object| (object.name.as_str(), object.size))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("one.tar.gz.age", 700_000),
+            ("two with a space+plus.age", 700_000)
+        ]
+    );
+
+    bucket
+        .get_file("two with a space+plus.age", &dir.join("down"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(dir.join("down")).unwrap(), content);
+    // What is not there is said to be not there, and leaves no file behind.
+    let missing = bucket
+        .get_file("three.age", &dir.join("nothing"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(missing, S3Error::Refused { status: 404, .. }),
+        "{missing}"
+    );
+    assert!(!dir.join("nothing").exists());
+
+    bucket.delete("one.tar.gz.age").await.unwrap();
+    // Deleting what is gone is not an error.
+    bucket.delete("one.tar.gz.age").await.unwrap();
+    assert_eq!(bucket.list().await.unwrap().len(), 1);
+
+    // The same bucket with the wrong secret: every request is refused. So
+    // the storage does check the signatures the tests above passed.
+    let mut wrong = bucket.config().clone();
+    wrong.secret_access_key = "not-the-secret".to_owned();
+    let wrong = S3::new(wrong).unwrap();
+    for refused in [
+        wrong.list().await.map(|_| ()),
+        // Refused as what it is, though the storage hangs up on a large
+        // upload it will not take rather than answer it.
+        wrong.put_file("x.age", &dir.join("up")).await,
+        wrong
+            .get_file("two with a space+plus.age", &dir.join("stolen"))
+            .await,
+        wrong.delete("two with a space+plus.age").await,
+    ] {
+        assert!(
+            matches!(refused, Err(S3Error::Refused { status: 403, .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(bucket.list().await.unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_backup_is_copied_to_the_bucket_and_can_be_restored_from_there_alone() {
+    let Some(bucket) = bucket().await else { return };
+    let app = TestApp::with_bucket(bucket.config().clone()).await;
+    let (mut owner, olivia) = app.set_up().await;
+    let root = app.root().await;
+    owner.node(root, "folder", "kept in the bucket").await;
+
+    owner.reauth(&olivia).await;
+    let before = app.events().await;
+    let made = owner.post("/api/v1/admin/backups", json!({})).await.ok();
+    assert_eq!(
+        (made["in_directory"].clone(), made["in_bucket"].clone()),
+        (json!(true), json!(true))
+    );
+    let name = made["name"].as_str().unwrap().to_owned();
+    assert_eq!(app.event_types_since(before).await, ["backup.created"]);
+    let copies = bucket.list().await.unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].name, name);
+    let listed = owner.get("/api/v1/admin/backups").await.ok();
+    assert_eq!(
+        listed["bucket"]["location"],
+        format!("s3://{}/pilottree/backups/", bucket.config().bucket)
+    );
+    assert_eq!(listed["bucket"]["error"], Value::Null);
+
+    // The server and its disk are lost: what the bucket has is enough.
+    let local = app.state.config.backup_dir.join(&name);
+    let size = std::fs::metadata(&local).unwrap().len();
+    assert_eq!(copies[0].size, size);
+    std::fs::remove_file(&local).unwrap();
+    let listed = owner.get("/api/v1/admin/backups").await.ok();
+    assert_eq!(listed["backups"][0]["name"], json!(name));
+    assert_eq!(
+        (
+            listed["backups"][0]["in_directory"].clone(),
+            listed["backups"][0]["in_bucket"].clone()
+        ),
+        (json!(false), json!(true))
+    );
+    let dir = std::env::temp_dir().join(format!("pt-s3-restore-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    bucket.get_file(&name, &dir.join(&name)).await.unwrap();
+    let restored = TestApp::restored(
+        &dir.join(&name),
+        Unlock::Passphrase(BACKUP_PASSPHRASE.to_owned()),
+    )
+    .await
+    .unwrap();
+    // The restored server's clock starts over; the authenticator's does not.
+    restored.advance(app.now() - restored.now() + Duration::minutes(1));
+    let mut again = Client::sign_in(&restored, &olivia).await;
+    let tree = again.get("/api/v1/tree").await.ok();
+    assert!(
+        tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["name"] == "kept in the bucket")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Deleting a backup deletes its copy.
+    owner.reauth(&olivia).await;
+    owner
+        .delete(&format!("/api/v1/admin/backups/{name}"))
+        .await
+        .ok();
+    assert_eq!(bucket.list().await.unwrap(), []);
+    owner
+        .delete(&format!("/api/v1/admin/backups/{name}"))
+        .await
+        .refused(404, "not_found");
+}
+
+#[tokio::test]
+async fn a_bucket_that_cannot_be_reached_does_not_cost_the_backup_and_is_said() {
+    let Some(bucket) = bucket().await else { return };
+    let mut unreachable = bucket.config().clone();
+    unreachable.secret_access_key = "not-the-secret".to_owned();
+    let app = TestApp::with_bucket(unreachable).await;
+    let (mut owner, olivia) = app.set_up().await;
+
+    owner.reauth(&olivia).await;
+    let before = app.events().await;
+    let made = owner.post("/api/v1/admin/backups", json!({})).await.ok();
+    // The backup is made, here ...
+    assert_eq!(made["in_directory"], true);
+    assert!(
+        app.state
+            .config
+            .backup_dir
+            .join(made["name"].as_str().unwrap())
+            .exists()
+    );
+    // ... and that its copy is not there is recorded, and told to the
+    // administrators.
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["backup.created", "backup.upload_failed"]
+    );
+    let told = owner.get("/api/v1/me/notifications").await.ok();
+    assert_eq!(
+        told["notifications"][0]["event"]["type"],
+        "backup.upload_failed"
+    );
+    let listed = owner.get("/api/v1/admin/backups").await.ok();
+    assert!(
+        listed["bucket"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("refused")
+    );
+    assert_eq!(listed["backups"][0]["in_bucket"], Value::Null);
+    assert_eq!(bucket.list().await.unwrap(), []);
+    // It is not deleted while nobody can tell whether a copy remains.
+    owner
+        .delete(&format!(
+            "/api/v1/admin/backups/{}",
+            made["name"].as_str().unwrap()
+        ))
+        .await
+        .refused(409, "bucket_unreachable");
+}
+
+#[tokio::test]
+async fn the_schedule_keeps_as_many_in_the_bucket_as_on_disk() {
+    let Some(bucket) = bucket().await else { return };
+    let app = TestApp::with_bucket(bucket.config().clone()).await;
+    let (_owner, _) = app.set_up().await;
+    app.setting("backup_interval_hours", 1).await;
+    app.setting("backup_keep", 2).await;
+    for _ in 0..4 {
+        pilottree_server::api::backups::scheduled(&app.state)
+            .await
+            .unwrap();
+        app.advance(Duration::minutes(61));
+    }
+    let on_disk = pilottree_server::backup::list(&app.state.config.backup_dir);
+    assert_eq!(on_disk.len(), 2);
+    let mut copies: Vec<String> = bucket
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|copy| copy.name)
+        .collect();
+    copies.sort();
+    let mut names: Vec<String> = on_disk.into_iter().map(|backup| backup.name).collect();
+    names.sort();
+    assert_eq!(copies, names);
 }

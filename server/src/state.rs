@@ -28,6 +28,8 @@ pub struct Inner {
     pub programs: Programs,
     /// Held while a backup is being made: one at a time.
     pub backup_lock: tokio::sync::Mutex<()>,
+    /// The bucket backups are copied to, where one is configured.
+    pub backup_s3: Option<crate::s3::S3>,
     /// For passkeys. `None` where a browser would refuse them anyway: the
     /// console must be reached over HTTPS (or on `localhost`), at a host name.
     pub webauthn: Option<webauthn_rs::Webauthn>,
@@ -59,6 +61,13 @@ impl AppState {
         let started_at = clock();
         let webauthn = relying_party(&config.public_origin);
         let programs = Programs::load(config.agent_dir.as_deref(), &keys.signing);
+        let backup_s3 = config.backup_s3.clone().and_then(|bucket| {
+            crate::s3::S3::new(bucket)
+                .inspect_err(
+                    |error| tracing::error!(%error, "backups cannot be copied to the bucket"),
+                )
+                .ok()
+        });
         Self(Arc::new(Inner {
             pool,
             config,
@@ -67,6 +76,7 @@ impl AppState {
             keys,
             agents: Hub::default(),
             backup_lock: tokio::sync::Mutex::new(()),
+            backup_s3,
             programs,
             webauthn,
             snapshots: SnapshotCache::default(),

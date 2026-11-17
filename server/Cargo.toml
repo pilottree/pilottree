@@ -44,6 +44,11 @@ age = "0.12"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 futures-util = { version = "0.3", default-features = false }
+# Backups to S3-compatible storage: an HTTP client, with the TLS the agent
+# already uses (ring, the web's roots). The signing is in src/s3.rs.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 # A real agent, run against the server in its tests.

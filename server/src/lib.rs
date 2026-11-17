@@ -13,6 +13,7 @@ pub mod events;
 pub mod http;
 pub mod keys;
 pub mod registry;
+pub mod s3;
 pub mod sessions;
 pub mod settings;
 pub mod state;

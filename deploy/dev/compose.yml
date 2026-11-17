@@ -20,9 +20,15 @@ services:
       CARGO_TERM_COLOR: always
       # The tests create and drop their own databases on this server.
       PILOTTREE_TEST_DATABASE_URL: postgres://postgres:only-for-tests@db/postgres
+      # And their own buckets in this storage.
+      PILOTTREE_TEST_S3_ENDPOINT: http://s3:7070
+      PILOTTREE_TEST_S3_ACCESS_KEY_ID: pilottree-tests
+      PILOTTREE_TEST_S3_SECRET_ACCESS_KEY: only-for-tests
     depends_on:
       db:
         condition: service_healthy
+      s3:
+        condition: service_started
 
   # Node, for the web console.
   web:
@@ -54,6 +60,17 @@ services:
       retries: 30
     cpus: 2
     mem_limit: 1g
+
+  # A throwaway S3-compatible storage for the tests of backups to a bucket:
+  # one that checks request signatures, as the real ones do. Nothing in it
+  # is kept. (Versity S3 Gateway 1.11.0, Apache-2.0, pinned by digest.)
+  s3:
+    image: versity/versitygw@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    command: ["--access", "pilottree-tests", "--secret", "only-for-tests", "posix", "/data"]
+    tmpfs:
+      - /data
+    cpus: 1
+    mem_limit: 256m
 
 volumes:
   cache:

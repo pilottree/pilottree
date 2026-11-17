@@ -24,9 +24,10 @@ pt — PilotTree
   pt server          run the server
   pt admin recover   print a one-time setup code for a new administrator
                      (when nobody can sign in any more)
-  pt backup          make a backup now, in the backup directory
+  pt backup          make a backup now, in the backup directory (and the bucket, if one is configured)
   pt restore FILE [--passphrase-file FILE | --identity-file FILE]
-                     restore a backup into an empty database and data directory
+                     restore a backup into an empty database and data directory;
+                     FILE may be s3:NAME, a backup in the configured bucket
   pt doctor          check this installation
   pt healthcheck     exit 0 if the server on this host answers (for containers)
   pt version         print the version
@@ -213,6 +214,16 @@ async fn backup() -> Result<(), Failure> {
         file.display(),
         manifest.tables.len()
     );
+    if let Some(bucket) = config.backup_s3.clone() {
+        let bucket = crate::s3::S3::new(bucket).map_err(|error| error.to_string())?;
+        let name = name.unwrap_or_default();
+        // The backup is made; a copy that did not arrive is still a failure
+        // of what was asked.
+        bucket.put_file(&name, &file).await.map_err(|error| {
+            format!("the backup was made, but not copied to the bucket: {error}")
+        })?;
+        println!("copied to {}", bucket.location(&name));
+    }
     Ok(())
 }
 
@@ -241,9 +252,31 @@ async fn restore(file: &str, options: &[&str]) -> Result<(), Failure> {
             );
         }
     };
+    // From the bucket: fetched first, into the backup directory.
+    let fetched;
+    let file = match file.strip_prefix("s3:") {
+        Some(name) => {
+            if crate::backup::parse_name(name).is_none() {
+                return Err(format!("`{name}` is not a backup's name").into());
+            }
+            let bucket = config
+                .backup_s3
+                .clone()
+                .ok_or("no bucket is configured (PILOTTREE_BACKUP_S3_BUCKET)")?;
+            let bucket = crate::s3::S3::new(bucket).map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(&config.backup_dir)?;
+            fetched = config.backup_dir.join(name);
+            bucket
+                .get_file(name, &fetched)
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("fetched {} to {}", bucket.location(name), fetched.display());
+            fetched.as_path()
+        }
+        None => std::path::Path::new(file),
+    };
     let pool = connect(&config).await?;
-    let restored =
-        crate::backup::restore(&pool, &config, std::path::Path::new(file), unlock).await?;
+    let restored = crate::backup::restore(&pool, &config, file, unlock).await?;
     let now = system_clock()();
     // The built-in definitions of this version, as at every start.
     crate::prepare(&pool, now)
@@ -339,6 +372,17 @@ async fn doctor() -> Result<i32, Failure> {
         ),
     };
     report("backups", Ok(backup_note));
+    if let Some(bucket) = config.backup_s3.clone() {
+        let asked = match crate::s3::S3::new(bucket) {
+            Ok(bucket) => bucket
+                .list()
+                .await
+                .map(|copies| format!("{} backups in {}", copies.len(), bucket.location("")))
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        report("backup bucket", asked);
+    }
     let pool = match connect(&config).await {
         Ok(pool) => {
             report("database", Ok("connected".to_owned()));

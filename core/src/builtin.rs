@@ -180,6 +180,8 @@ pub mod event {
 
     pub const BACKUP_CREATED: &str = "backup.created";
     pub const BACKUP_FAILED: &str = "backup.failed";
+    /// The backup was made; its copy did not reach the bucket.
+    pub const BACKUP_UPLOAD_FAILED: &str = "backup.upload_failed";
     pub const BACKUP_DELETED: &str = "backup.deleted";
     pub const BACKUP_RESTORED: &str = "backup.restored";
 
@@ -262,6 +264,7 @@ pub mod event {
         AGENT_UPDATE_CANCELLED,
         BACKUP_CREATED,
         BACKUP_FAILED,
+        BACKUP_UPLOAD_FAILED,
         BACKUP_DELETED,
         BACKUP_RESTORED,
         SESSION_CREATED,

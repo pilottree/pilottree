@@ -38,6 +38,12 @@ pub struct Config {
     /// Migrate even when no backup can be made first.
     /// `PILOTTREE_MIGRATE_WITHOUT_BACKUP`.
     pub migrate_without_backup: bool,
+    /// A bucket in S3-compatible storage that every backup is copied to.
+    /// `PILOTTREE_BACKUP_S3_BUCKET` switches it on; with it go
+    /// `…_ENDPOINT`, `…_ACCESS_KEY_ID`, `…_SECRET_ACCESS_KEY_FILE`, and
+    /// optionally `…_REGION` (default `us-east-1`), `…_PREFIX` and
+    /// `…_PATH_STYLE` (default true).
+    pub backup_s3: Option<crate::s3::S3Config>,
     /// How often an open terminal checks that the person may still have it
     /// open. `PILOTTREE_TERMINAL_RECHECK_SECONDS`, default 20.
     pub terminal_recheck_seconds: u64,
@@ -138,6 +144,51 @@ impl Config {
             .unwrap_or_default();
         let migrate_without_backup =
             matches!(var("MIGRATE_WITHOUT_BACKUP").as_deref(), Some("true" | "1"));
+        let backup_s3 = var("BACKUP_S3_BUCKET").and_then(|bucket| {
+            let mut need = |name: &str| {
+                let value = var(name);
+                if value.is_none() {
+                    problems.push(format!(
+                        "{PREFIX}{name} is required when {PREFIX}BACKUP_S3_BUCKET is set"
+                    ));
+                }
+                value
+            };
+            let endpoint = need("BACKUP_S3_ENDPOINT");
+            let access_key_id = need("BACKUP_S3_ACCESS_KEY_ID");
+            let secret_file = need("BACKUP_S3_SECRET_ACCESS_KEY_FILE");
+            let endpoint = endpoint?;
+            if origin_of(&endpoint).is_none() {
+                problems.push(format!(
+                    "{PREFIX}BACKUP_S3_ENDPOINT: `{endpoint}` is not an address like https://s3.example.com"
+                ));
+            }
+            let secret_file = secret_file?;
+            let secret_access_key = match std::fs::read_to_string(&secret_file) {
+                Ok(text) if !text.trim().is_empty() => text.trim().to_owned(),
+                Ok(_) => {
+                    problems.push(format!(
+                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: {secret_file} is empty"
+                    ));
+                    String::new()
+                }
+                Err(error) => {
+                    problems.push(format!(
+                        "{PREFIX}BACKUP_S3_SECRET_ACCESS_KEY_FILE: cannot read {secret_file}: {error}"
+                    ));
+                    String::new()
+                }
+            };
+            Some(crate::s3::S3Config {
+                endpoint: endpoint.trim().trim_end_matches('/').to_owned(),
+                bucket: bucket.trim().to_owned(),
+                region: var("BACKUP_S3_REGION").map_or_else(|| "us-east-1".to_owned(), |r| r.trim().to_owned()),
+                prefix: var("BACKUP_S3_PREFIX").map(|p| p.trim().trim_matches('/').to_owned()).unwrap_or_default(),
+                access_key_id: access_key_id?.trim().to_owned(),
+                secret_access_key,
+                path_style: !matches!(var("BACKUP_S3_PATH_STYLE").as_deref(), Some("false" | "0")),
+            })
+        });
         let terminal_recheck_seconds = match var("TERMINAL_RECHECK_SECONDS") {
             None => 20,
             Some(text) => match text.trim().parse::<u64>() {
@@ -162,6 +213,7 @@ impl Config {
                 backup_passphrase,
                 backup_recipients,
                 migrate_without_backup,
+                backup_s3,
                 terminal_recheck_seconds,
                 listen,
                 public_origin,
