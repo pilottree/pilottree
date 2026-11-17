@@ -205,8 +205,11 @@ try {
     await owner.getByRole("link", { name: "Simulate" }).click();
     await owner.locator("section.card select").first().selectOption({ label: "Mia Member (mia)" });
     const exec = owner.locator("tr", { hasText: "Run commands" });
+    // Not just "allow": the page shows the owner's own answer, which is
+    // also "allow", until Mia's has arrived.
+    await exec.filter({ hasText: "granted to Mia Member (mia) on team" }).waitFor();
     await exec.locator(".badge", { hasText: "allow" }).waitFor();
-    expect((await exec.innerText()).includes("granted to Mia Member (mia) on team"), "the simulation names the grant that decided");
+    expect(true, "the simulation names the grant that decided");
     await owner.getByRole("button", { name: "Their AI" }).click();
     await exec.locator(".badge", { hasText: "deny" }).waitFor();
     expect((await exec.innerText()).includes("AI policy “Read only” on team"), "and the AI policy that stops her AI");
