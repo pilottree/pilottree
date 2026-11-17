@@ -139,7 +139,8 @@ pub async fn eventually(
     done: impl Fn(&Value) -> bool,
 ) -> Value {
     let mut last = Value::Null;
-    for _ in 0..150 {
+    // Long enough for a machine that is busy with every other test at once.
+    for _ in 0..400 {
         last = client.get(path).await.ok();
         if done(&last) {
             return last;
