@@ -84,6 +84,10 @@ pub struct SessionSpec {
     pub branch: String,
     pub setup: Setup,
     pub secrets: Vec<SecretRef>,
+    /// What the session's AI may do on this machine. Absent from a server
+    /// that does not say: the AI is then not restricted by PilotTree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::operation::SessionPolicy>,
 }
 
 /// What a machine says about one session.

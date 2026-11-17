@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::inventory::{Host, Inventory, Load};
+use crate::operation::{ExecLimits, OpResult};
 use crate::session::{SecretRef, SessionLimits, SessionSpec, SessionStatus, Size};
 use crate::update::Manifest;
 
@@ -37,6 +38,9 @@ pub struct Limits {
     /// What the machine allows of sessions, when that module is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<SessionLimits>,
+    /// What the machine allows of operations, when that module is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec: Option<ExecLimits>,
 }
 
 /// The first message of an agent.
@@ -134,6 +138,37 @@ pub enum Up {
         #[serde(default)]
         error: String,
     },
+    /// An operation was accepted and has begun.
+    OpStarted {
+        id: Uuid,
+    },
+    /// How an operation ended. Sent again after every reconnection until
+    /// the server says it has it ([`Down::OpAck`]).
+    OpResult {
+        id: Uuid,
+        result: Box<OpResult>,
+    },
+    /// Whether every AI on this machine has been stopped from the machine
+    /// itself, with its own command. Said on connecting and on any change.
+    LocalHalt {
+        halted: bool,
+        #[serde(default)]
+        reason: String,
+    },
+    /// The AI of a session uses one of PilotTree's tools: `method` is
+    /// `tools/list` or `tools/call`, `params` what the runtime sent with
+    /// it. The machine vouches for which session it is.
+    ToolCall {
+        call: Uuid,
+        session: Uuid,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    /// The runtime no longer waits for the answer to a tool call.
+    ToolCancel {
+        call: Uuid,
+    },
     /// The agent is stopping on purpose.
     Bye {
         #[serde(default)]
@@ -160,6 +195,10 @@ pub struct Welcome {
     /// configuration names the keys it trusts instead).
     #[serde(default)]
     pub update_key: String,
+    /// The key the server signs operation tickets with. A machine keeps
+    /// the first one it is told and acts on no ticket signed by another.
+    #[serde(default)]
+    pub ticket_key: String,
 }
 
 /// Why the server will not talk, in a form a program can act on.
@@ -185,6 +224,14 @@ pub enum RejectCode {
 pub struct Reject {
     pub code: RejectCode,
     #[serde(default)]
+    pub message: String,
+}
+
+/// Why a tool call could not be answered: not the tool failing (that is a
+/// result that says so), but the call itself being wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolError {
+    pub code: i64,
     pub message: String,
 }
 
@@ -267,6 +314,31 @@ pub enum Down {
         request: Uuid,
         secret: SecretRef,
     },
+    /// Do something on the machine. `ticket` is the text of a
+    /// [`crate::operation::Ticket`], `signature` the server's over it.
+    Operation {
+        ticket: String,
+        signature: String,
+    },
+    /// Stop an operation that is running.
+    OpCancel {
+        id: Uuid,
+        #[serde(default)]
+        reason: String,
+    },
+    /// The result of this operation is kept: it need not be sent again.
+    OpAck {
+        id: Uuid,
+    },
+    /// The answer to [`Up::ToolCall`]: what the runtime is to be told, as
+    /// its protocol writes a result, or an error.
+    ToolResult {
+        call: Uuid,
+        #[serde(default)]
+        result: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ToolError>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -312,6 +384,7 @@ mod tests {
                 modules: ["inventory".to_owned()].into(),
                 updates: UpdateMode::Off,
                 sessions: None,
+                exec: None,
             },
             started_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -360,8 +433,54 @@ mod tests {
                 code: RejectCode::Revoked,
                 message: String::new(),
             }),
+            Down::Operation {
+                ticket: "{}".to_owned(),
+                signature: "sig".to_owned(),
+            },
+            Down::OpCancel {
+                id: Uuid::nil(),
+                reason: "emergency stop".to_owned(),
+            },
+            Down::ToolResult {
+                call: Uuid::nil(),
+                result: json!({ "content": [] }),
+                error: None,
+            },
+            Down::ToolResult {
+                call: Uuid::nil(),
+                result: Value::Null,
+                error: Some(ToolError {
+                    code: -32602,
+                    message: "no such tool".to_owned(),
+                }),
+            },
         ] {
             assert_eq!(Down::decode(&message.encode()).unwrap(), message);
+        }
+        for message in [
+            Up::OpStarted { id: Uuid::nil() },
+            Up::OpResult {
+                id: Uuid::nil(),
+                result: Box::new(OpResult {
+                    outcome: crate::operation::Outcome::Done,
+                    exit_code: Some(0),
+                    stdout: "ok\n".to_owned(),
+                    ..OpResult::default()
+                }),
+            },
+            Up::LocalHalt {
+                halted: true,
+                reason: "on call".to_owned(),
+            },
+            Up::ToolCall {
+                call: Uuid::nil(),
+                session: Uuid::nil(),
+                method: "tools/call".to_owned(),
+                params: json!({ "name": "server_exec" }),
+            },
+            Up::ToolCancel { call: Uuid::nil() },
+        ] {
+            assert_eq!(Up::decode(&message.encode()).unwrap(), message);
         }
     }
 

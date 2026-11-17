@@ -13,6 +13,7 @@ pub mod channel;
 pub mod enrollment;
 pub mod inventory;
 pub mod message;
+pub mod operation;
 pub mod session;
 pub mod update;
 
