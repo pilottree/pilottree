@@ -1,12 +1,13 @@
 # 0009 — M1: the agent, its protocol, updates, backup
 
-2026-11-17 · made while building M1 · **for the owner to confirm**
+2026-11-17 · made while building M1 · confirmed by the owner the same day
+(answers to the M1 report; what each answer settled is marked **Owner:**)
 
 SPEC §13 gives M1 one line: enrolment, connection, heartbeat, inventory,
 observe mode, local limits, agent updates, backup and restore. SPEC §22 names
 the server–agent protocol as one of the three things a person must look at,
 because it is hard to change once someone has installed an agent. This is
-what was decided, and why.
+what was decided, and why. **Owner:** the protocol stands as written here.
 
 ## The pieces
 
@@ -88,13 +89,15 @@ goes back to the old version; production may need a person's approval.
   most the server could ever ask of a machine, and observe mode means it can
   ask nothing. The installer takes `--updates auto`; the console's "add an
   agent" dialog offers it as a choice and writes the command accordingly.
+  **Owner:** yes, off by default.
 - **Who signs.** By default the server's own signing key
   (`keys/signing.key`, created at first start), which the agent learns when
   it enrols. Then a server that is taken over can also update the agents
   that allow updates. A machine that should survive that names the keys it
   trusts in `updates.trusted_keys` — an offline release key — and the
-  server's key is then not enough. **The owner should decide whether the
-  project's release key becomes the default once releases are signed (M9).**
+  server's key is then not enough. **Owner:** once releases are signed (M9)
+  the project's release key becomes the default, and the server's own key
+  the thing a machine has to choose.
 - **Only forward.** An agent refuses a version that is not newer than its
   own, signed or not: a correctly signed old program is how a fixed flaw
   would be brought back.
@@ -136,7 +139,7 @@ goes back to the old version; production may need a person's approval.
 - **Scheduled**: an interval and how many to keep, to a directory. Sending
   to S3-compatible storage is **not in M1** (it needs an HTTP client and
   request signing the server does not otherwise have); the directory can be
-  a mounted bucket in the meantime.
+  a mounted bucket in the meantime. **Owner:** it is part of M2.
 
 ## Advisories accepted with a reason
 
@@ -144,14 +147,15 @@ goes back to the old version; production may need a person's approval.
 authors still call beta): an unmaintained crate used only while compiling,
 and timing leaks in P-256 code that backups never call. Both are ignored in
 `deny.toml` with the reason beside them, as RUSTSEC-2023-0071 is for the
-WebAuthn library (decision 0008). **For the owner**: the alternative is to
-write the two kinds of age recipient PilotTree uses (passphrase, X25519)
-directly — about three hundred lines, checked against the `age` program —
-and drop the crate. Not done here because format code for encryption is not
-something to write in passing.
+WebAuthn library (decision 0008). The alternative is to write the two kinds
+of age recipient PilotTree uses (passphrase, X25519) directly — about three
+hundred lines, checked against the `age` program — and drop the crate. Not
+done here because format code for encryption is not something to write in
+passing. **Owner:** the three stay accepted, the crate stays.
 
 ## Moved
 
 - **The Linux user of an account** (decision 0004 said "the agent creates it
   in M1") moves to M2 with sessions: it needs the privileged helper that M1's
-  observe-only agent deliberately does not have.
+  observe-only agent deliberately does not have. **Owner:** agreed.
+- **Backups to S3-compatible storage** are added to M2 (above).
