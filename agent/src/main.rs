@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use pilottree_agent::agent::{Agent, Exit, VERSION};
 use pilottree_agent::config::{Config, Mode, Paths};
 use pilottree_agent::identity::{Identity, IdentityError};
-use pilottree_agent::{install, inventory, update};
+use pilottree_agent::sessions::launch;
+use pilottree_agent::{helper, install, inventory, update};
 
 const USAGE: &str = "\
 pt-agent — PilotTree's agent
@@ -16,8 +17,11 @@ pt-agent — PilotTree's agent
   pt-agent enroll --server URL --code CODE Join a server with an enrolment code
   pt-agent status                          Who this agent is and what it allows
   pt-agent inventory                       Print what would be reported, and stop
-  pt-agent install [--server URL --code CODE] [--updates auto|off] [--containers]
-                                           Install as a service (root)
+  pt-agent install [--server URL --code CODE] [--updates auto|off] [--containers] [--sessions]
+                                           Install as a service (root). --sessions:
+                                           people's sessions run on this machine
+  pt-agent helper --socket PATH            The privileged helper sessions need (root;
+                                           started by its own service)
   pt-agent uninstall [--purge]             Remove the service and the program (root)
   pt-agent version
 
@@ -175,6 +179,7 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
             let options = install::Options {
                 updates,
                 containers: flag(args, "--containers"),
+                sessions: flag(args, "--sessions"),
                 root: option(args, "--root").map(PathBuf::from),
             };
             let staged = options.root.is_some();
@@ -200,6 +205,18 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Some("helper") => {
+            let defaults = pilottree_agent::config::Sessions::default();
+            let options = helper::Options {
+                socket: option(args, "--socket").map_or(defaults.helper_socket, PathBuf::from),
+                agent_user: option(args, "--agent-user")
+                    .unwrap_or_else(|| install::USER.to_owned()),
+                runtime_dir: option(args, "--runtime-dir")
+                    .map_or(defaults.runtime_dir, PathBuf::from),
+            };
+            helper::serve(options).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some("uninstall") => {
             let root = option(args, "--root").map(PathBuf::from);
             for line in install::uninstall(flag(args, "--purge"), root.as_deref())? {
@@ -219,11 +236,40 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+/// What runs inside a session, as the session's user: none of it needs
+/// the agent's configuration, its identity or a runtime.
+fn inside_a_session(args: &[String]) -> Option<ExitCode> {
+    match args.first().map(String::as_str) {
+        Some("launch") => {
+            let Some(dir) = args.get(1) else {
+                eprintln!("pt-agent: launch needs the session's directory");
+                return Some(ExitCode::FAILURE);
+            };
+            // Returns only when nothing could be started.
+            let reason = launch::launch(std::path::Path::new(dir), flag(args, "--shell"));
+            eprintln!("pt-agent: {reason}");
+            Some(ExitCode::FAILURE)
+        }
+        Some("hook") => {
+            launch::hook(args.get(1).map_or("", String::as_str));
+            Some(ExitCode::SUCCESS)
+        }
+        Some("fake-runtime") => {
+            launch::fake_runtime(args.get(1).map_or("conversation", String::as_str));
+            Some(ExitCode::SUCCESS)
+        }
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = inside_a_session(&args) {
+        return code;
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

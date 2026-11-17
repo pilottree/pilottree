@@ -13,6 +13,7 @@ pub mod channel;
 pub mod enrollment;
 pub mod inventory;
 pub mod message;
+pub mod session;
 pub mod update;
 
 /// The version of the protocol this code speaks.

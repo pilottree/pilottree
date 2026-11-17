@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::inventory::{Host, Inventory, Load};
+use crate::session::{SecretRef, SessionLimits, SessionSpec, SessionStatus, Size};
 use crate::update::Manifest;
 
 /// Whether the server may replace the agent's program.
@@ -30,9 +31,12 @@ pub enum UpdateMode {
 pub struct Limits {
     /// Report only; act on nothing.
     pub observe: bool,
-    /// The modules switched on: `inventory`, and later `exec`, `logs`, …
+    /// The modules switched on: `inventory`, `sessions`, and later `exec`, `logs`, …
     pub modules: BTreeSet<String>,
     pub updates: UpdateMode,
+    /// What the machine allows of sessions, when that module is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<SessionLimits>,
 }
 
 /// The first message of an agent.
@@ -81,6 +85,8 @@ pub struct AgentEvent {
 }
 
 /// What an agent sends.
+// A greeting is the largest by far and is sent once a connection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Up {
@@ -96,6 +102,37 @@ pub enum Up {
     },
     Pong {
         id: u64,
+    },
+    /// How every session on the machine is, each time anything changes.
+    SessionReport {
+        sessions: Vec<SessionStatus>,
+    },
+    /// The answer to [`Down::SessionPurge`].
+    SessionPurged {
+        id: Uuid,
+        /// Why it could not be done; empty when it was.
+        #[serde(default)]
+        error: String,
+    },
+    /// What a terminal shows, base64. Secrets given to the session are
+    /// already replaced: they do not leave the machine this way.
+    TermOutput {
+        term: Uuid,
+        data: String,
+    },
+    /// The terminal is gone; nothing more will come for it.
+    TermClosed {
+        term: Uuid,
+        #[serde(default)]
+        reason: String,
+    },
+    /// The answer to [`Down::SecretReveal`].
+    SecretRevealed {
+        request: Uuid,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        error: String,
     },
     /// The agent is stopping on purpose.
     Bye {
@@ -184,6 +221,52 @@ pub enum Down {
     Ping {
         id: u64,
     },
+    /// Every session that should exist on this machine. One that is not
+    /// listed is stopped; its files stay.
+    Sessions {
+        sessions: Vec<SessionSpec>,
+    },
+    /// Remove what a session left on the machine: its working directory
+    /// and its development database. Its branch is kept. The only message
+    /// that deletes anything of a session.
+    SessionPurge {
+        session: Box<SessionSpec>,
+    },
+    /// An account was disabled: stop everything of this Linux user and do
+    /// not start anything as it.
+    UserLock {
+        user: String,
+    },
+    /// Attach a terminal to a session. Without `write`, it only looks.
+    TermOpen {
+        term: Uuid,
+        session: Uuid,
+        size: Size,
+        #[serde(default)]
+        write: bool,
+    },
+    /// What was typed, base64.
+    TermInput {
+        term: Uuid,
+        data: String,
+    },
+    TermResize {
+        term: Uuid,
+        size: Size,
+    },
+    TermClose {
+        term: Uuid,
+    },
+    /// This much of the terminal's output has been passed on: send more.
+    TermAck {
+        term: Uuid,
+        bytes: u64,
+    },
+    /// Read a secret and say what it is, for someone allowed to see it.
+    SecretReveal {
+        request: Uuid,
+        secret: SecretRef,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -228,6 +311,7 @@ mod tests {
                 observe: true,
                 modules: ["inventory".to_owned()].into(),
                 updates: UpdateMode::Off,
+                sessions: None,
             },
             started_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -242,6 +326,18 @@ mod tests {
                 load: Load::default(),
             }),
             Up::Pong { id: 3 },
+            Up::TermOutput {
+                term: Uuid::nil(),
+                data: "aGk=".to_owned(),
+            },
+            Up::SessionReport {
+                sessions: vec![SessionStatus {
+                    state: "idle".to_owned(),
+                    port_base: 42000,
+                    port_count: 10,
+                    ..SessionStatus::default()
+                }],
+            },
             Up::Bye {
                 reason: "stopping".to_owned(),
             },
@@ -251,6 +347,15 @@ mod tests {
         for message in [
             Down::RefreshInventory,
             Down::Ack { seq: 9 },
+            Down::Sessions {
+                sessions: vec![SessionSpec::default()],
+            },
+            Down::TermOpen {
+                term: Uuid::nil(),
+                session: Uuid::nil(),
+                size: Size { cols: 80, rows: 24 },
+                write: true,
+            },
             Down::Reject(Reject {
                 code: RejectCode::Revoked,
                 message: String::new(),
@@ -285,6 +390,35 @@ mod tests {
             serde_json::from_slice::<Value>(&Down::Ack { seq: 4 }.encode()).unwrap(),
             json!({ "t": "ack", "seq": 4 })
         );
+        let open = Down::TermOpen {
+            term: Uuid::nil(),
+            session: Uuid::nil(),
+            size: Size { cols: 80, rows: 24 },
+            write: false,
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&open.encode()).unwrap(),
+            json!({
+                "t": "term_open",
+                "term": "00000000-0000-0000-0000-000000000000",
+                "session": "00000000-0000-0000-0000-000000000000",
+                "size": { "cols": 80, "rows": 24 },
+                "write": false,
+            })
+        );
+    }
+
+    /// An agent older than sessions is not broken by a server that has them.
+    #[test]
+    fn a_terminal_without_write_only_looks() {
+        let open: Down = serde_json::from_value(json!({
+            "t": "term_open",
+            "term": "00000000-0000-0000-0000-000000000000",
+            "session": "00000000-0000-0000-0000-000000000000",
+            "size": { "cols": 80, "rows": 24 },
+        }))
+        .unwrap();
+        assert!(matches!(open, Down::TermOpen { write: false, .. }));
     }
 
     #[test]

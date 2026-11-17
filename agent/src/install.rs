@@ -10,11 +10,15 @@ use crate::config::{self, Mode};
 
 pub const USER: &str = "pt-agent";
 pub const UNIT: &str = "pilottree-agent.service";
+pub const HELPER_UNIT: &str = "pilottree-agent-helper.service";
 
 pub struct Options {
     pub updates: Mode,
     /// Let the agent's user read the container runtime's socket.
     pub containers: bool,
+    /// People's sessions run on this machine: install the privileged
+    /// helper too, and switch the module on in a new configuration.
+    pub sessions: bool,
     /// Everything is placed under this directory instead of `/`, and the
     /// service is not registered. For packaging and for tests.
     pub root: Option<PathBuf>,
@@ -28,6 +32,11 @@ pub struct Layout {
     pub config: PathBuf,
     pub state: PathBuf,
     pub unit: PathBuf,
+    /// The helper's own copy of the program. Root's, whatever the agent's
+    /// is: a program the agent's user could replace must never run as root.
+    pub helper_dir: PathBuf,
+    pub helper: PathBuf,
+    pub helper_unit: PathBuf,
 }
 
 impl Layout {
@@ -44,6 +53,9 @@ impl Layout {
             config: at(config::DEFAULT_CONFIG),
             state: at(config::DEFAULT_STATE),
             unit: at("/etc/systemd/system").join(UNIT),
+            helper_dir: at("/opt/pilottree-agent-helper"),
+            helper: at("/opt/pilottree-agent-helper/pt-agent-helper"),
+            helper_unit: at("/etc/systemd/system").join(HELPER_UNIT),
         }
     }
 }
@@ -77,7 +89,7 @@ fn io(what: &str, path: &Path) -> impl Fn(std::io::Error) -> String {
 /// The service definition. The agent runs as its own user, sees the system
 /// read-only, and can write only where it keeps its own files.
 #[must_use]
-pub fn unit(layout: &Layout, updates: Mode, containers: bool) -> String {
+pub fn unit(layout: &Layout, updates: Mode, containers: bool, sessions: bool) -> String {
     let mut writable = layout.state.display().to_string();
     if updates == Mode::Auto {
         writable.push(' ');
@@ -88,16 +100,27 @@ pub fn unit(layout: &Layout, updates: Mode, containers: bool) -> String {
     } else {
         ""
     };
+    // With sessions: the helper first, and a place in /run where sessions
+    // tell the agent what they are doing.
+    let (after, runtime) = if sessions {
+        (
+            format!(" {HELPER_UNIT}\nWants={HELPER_UNIT}"),
+            "RuntimeDirectory=pilottree-agent\nRuntimeDirectoryMode=0755\n",
+        )
+    } else {
+        (String::new(), "")
+    };
     format!(
         "[Unit]\n\
          Description=PilotTree agent\n\
-         After=network-online.target\n\
+         After=network-online.target{after}\n\
          Wants=network-online.target\n\
          \n\
          [Service]\n\
          User={USER}\n\
          Group={USER}\n\
          {groups}\
+         {runtime}\
          ExecStart={program} run\n\
          Restart=always\n\
          RestartSec=5\n\
@@ -116,6 +139,33 @@ pub fn unit(layout: &Layout, updates: Mode, containers: bool) -> String {
          [Install]\n\
          WantedBy=multi-user.target\n",
         program = layout.program.display(),
+    )
+}
+
+/// The helper's service. It runs as root — that is what it is for — from a
+/// copy of the program that only root can change. Stopping it ends the
+/// terminals that pass through it, never a session: each session is a
+/// service of its own.
+#[must_use]
+pub fn helper_unit(layout: &Layout) -> String {
+    let sessions = config::Sessions::default();
+    format!(
+        "[Unit]\n\
+         Description=PilotTree agent's privileged helper (session users and what runs as them)\n\
+         \n\
+         [Service]\n\
+         ExecStart={program} helper --socket {socket} --agent-user {USER} --runtime-dir {runtime}\n\
+         RuntimeDirectory=pilottree-agent-helper\n\
+         RuntimeDirectoryMode=0755\n\
+         Restart=always\n\
+         RestartSec=2\n\
+         KillMode=process\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        program = layout.helper.display(),
+        socket = sessions.helper_socket.display(),
+        runtime = sessions.runtime_dir.display(),
     )
 }
 
@@ -159,6 +209,17 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
     for dir in [&layout.program_dir, &layout.state] {
         std::fs::create_dir_all(dir).map_err(io("cannot create", dir))?;
     }
+    if options.sessions {
+        for program in ["tmux", "git", "setpriv"] {
+            if !succeeds("sh", &["-c", &format!("command -v {program}")]) {
+                return Err(format!(
+                    "sessions need `{program}` on this machine: install it and run this again"
+                ));
+            }
+        }
+        std::fs::create_dir_all(&layout.helper_dir)
+            .map_err(io("cannot create", &layout.helper_dir))?;
+    }
     for dir in [
         layout.config.parent(),
         layout.link.parent(),
@@ -183,6 +244,22 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
             .map_err(io("cannot write", &layout.program))?;
     }
     done.push(format!("installed {}", layout.program.display()));
+    if options.sessions {
+        let staging = layout.helper.with_extension("installing");
+        std::fs::copy(&current, &staging).map_err(io("cannot write", &staging))?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))
+            .and_then(|()| std::fs::rename(&staging, &layout.helper))
+            .map_err(io("cannot write", &layout.helper))?;
+        let helper_dir = layout.helper_dir.display().to_string();
+        run("chown", &["-R", "root:root", &helper_dir])?;
+        std::fs::write(&layout.helper_unit, helper_unit(&Layout::under(None)))
+            .map_err(io("cannot write", &layout.helper_unit))?;
+        done.push(format!(
+            "installed {} and {} — the one part that runs as root",
+            layout.helper.display(),
+            layout.helper_unit.display()
+        ));
+    }
     let _ = std::fs::remove_file(&layout.link);
     if std::os::unix::fs::symlink("/opt/pilottree-agent/pt-agent", &layout.link).is_ok() {
         done.push(format!("linked {}", layout.link.display()));
@@ -192,9 +269,22 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
         done.push(format!("kept the existing {}", layout.config.display()));
     } else {
         let socket = options.containers.then_some("/var/run/docker.sock");
-        std::fs::write(&layout.config, config::template(options.updates, socket))
-            .map_err(io("cannot write", &layout.config))?;
+        std::fs::write(
+            &layout.config,
+            config::template(options.updates, socket, options.sessions),
+        )
+        .map_err(io("cannot write", &layout.config))?;
         done.push(format!("wrote {}", layout.config.display()));
+    }
+    // Whether sessions run here is what the configuration says, which may
+    // have been there before this run.
+    let hosts_sessions =
+        config::Config::load(&layout.config).is_ok_and(|config| config.hosts_sessions());
+    if options.sessions && !hosts_sessions {
+        done.push(format!(
+            "{} does not switch sessions on: set `observe = false` and `[modules] sessions = true` there",
+            layout.config.display()
+        ));
     }
 
     // The agent's own files are its user's. The program directory too, but
@@ -211,13 +301,22 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
 
     std::fs::write(
         &layout.unit,
-        unit(&Layout::under(None), options.updates, options.containers),
+        unit(
+            &Layout::under(None),
+            options.updates,
+            options.containers,
+            options.sessions || hosts_sessions,
+        ),
     )
     .map_err(io("cannot write", &layout.unit))?;
     done.push(format!("wrote {}", layout.unit.display()));
 
     if !staged && Path::new("/run/systemd/system").exists() {
         run("systemctl", &["daemon-reload"])?;
+        if options.sessions {
+            run("systemctl", &["enable", HELPER_UNIT])?;
+            done.push(format!("enabled {HELPER_UNIT}"));
+        }
         run("systemctl", &["enable", UNIT])?;
         done.push(format!("enabled {UNIT}"));
     } else {
@@ -230,6 +329,9 @@ pub fn install(options: &Options) -> Result<Vec<String>, String> {
 pub fn start() -> Result<bool, String> {
     if !Path::new("/run/systemd/system").exists() {
         return Ok(false);
+    }
+    if Path::new("/etc/systemd/system").join(HELPER_UNIT).exists() {
+        run("systemctl", &["restart", HELPER_UNIT])?;
     }
     run("systemctl", &["restart", UNIT])?;
     Ok(true)
@@ -246,6 +348,16 @@ pub fn uninstall(purge: bool, root: Option<&Path>) -> Result<Vec<String>, String
     if root.is_none() && Path::new("/run/systemd/system").exists() {
         let _ = run("systemctl", &["disable", "--now", UNIT]);
         done.push(format!("stopped and disabled {UNIT}"));
+        if layout.helper_unit.exists() {
+            let _ = run("systemctl", &["disable", "--now", HELPER_UNIT]);
+            done.push(format!("stopped and disabled {HELPER_UNIT}"));
+        }
+    }
+    if std::fs::remove_file(&layout.helper_unit).is_ok() {
+        done.push(format!("removed {}", layout.helper_unit.display()));
+    }
+    if std::fs::remove_dir_all(&layout.helper_dir).is_ok() {
+        done.push(format!("removed {}", layout.helper_dir.display()));
     }
     if std::fs::remove_file(&layout.unit).is_ok() {
         done.push(format!("removed {}", layout.unit.display()));
@@ -288,6 +400,21 @@ pub fn uninstall(purge: bool, root: Option<&Path>) -> Result<Vec<String>, String
             done.push(format!("  the user {USER}"));
         }
     }
+    // People's work is never removed by a program: not even with --purge.
+    let session_users: Vec<String> = std::fs::read_to_string("/etc/group")
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.split(':').next() == Some(crate::exec::SESSIONS_GROUP))
+        .flat_map(|line| line.rsplit(':').next().unwrap_or("").split(','))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if root.is_none() && !session_users.is_empty() {
+        done.push(format!(
+            "the session users and their homes are left as they are: {}",
+            session_users.join(", ")
+        ));
+    }
     Ok(done)
 }
 
@@ -298,19 +425,40 @@ mod tests {
     #[test]
     fn the_service_can_write_only_where_it_must() {
         let layout = Layout::under(None);
-        let fixed = unit(&layout, Mode::Off, false);
+        let fixed = unit(&layout, Mode::Off, false, false);
         assert!(fixed.contains("User=pt-agent\n"));
         assert!(fixed.contains("ExecStart=/opt/pilottree-agent/pt-agent run\n"));
         assert!(fixed.contains("ProtectSystem=strict\n"));
         assert!(fixed.contains("ReadWritePaths=/var/lib/pilottree-agent\n"));
         assert!(!fixed.contains("docker"));
+        assert!(!fixed.contains("helper"));
 
         // A program the server may replace has to be replaceable.
-        let updatable = unit(&layout, Mode::Auto, true);
+        let updatable = unit(&layout, Mode::Auto, true, false);
         assert!(
             updatable.contains("ReadWritePaths=/var/lib/pilottree-agent /opt/pilottree-agent\n")
         );
         assert!(updatable.contains("SupplementaryGroups=docker\n"));
+    }
+
+    #[test]
+    fn with_sessions_the_agent_stays_unprivileged_and_the_helper_is_roots() {
+        let layout = Layout::under(None);
+        let agent = unit(&layout, Mode::Auto, false, true);
+        // Still its own user, still unable to gain privileges.
+        assert!(agent.contains("User=pt-agent\n"));
+        assert!(agent.contains("NoNewPrivileges=yes\n"));
+        assert!(agent.contains("After=network-online.target pilottree-agent-helper.service\n"));
+        assert!(agent.contains("RuntimeDirectory=pilottree-agent\n"));
+
+        let helper = helper_unit(&layout);
+        assert!(!helper.contains("User="));
+        // Its program is not the one the agent's user may replace.
+        assert!(helper.contains("ExecStart=/opt/pilottree-agent-helper/pt-agent-helper helper "));
+        assert!(!layout.helper.starts_with(&layout.program_dir));
+        assert!(helper.contains("--agent-user pt-agent"));
+        // Stopping it must not take the sessions with it.
+        assert!(helper.contains("KillMode=process\n"));
     }
 
     #[test]
@@ -322,6 +470,8 @@ mod tests {
             &layout.config,
             &layout.state,
             &layout.unit,
+            &layout.helper,
+            &layout.helper_unit,
         ] {
             assert!(path.starts_with("/tmp/stage"), "{}", path.display());
         }

@@ -8,9 +8,14 @@
 
 pub mod agent;
 pub mod config;
+pub mod exec;
+pub mod helper;
 pub mod identity;
 pub mod install;
 pub mod inventory;
 pub mod link;
+pub mod pty;
+pub mod secrets;
+pub mod sessions;
 pub mod spool;
 pub mod update;

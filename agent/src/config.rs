@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pilottree_proto::message::{Limits, UpdateMode};
+use pilottree_proto::session::{Runtime, SessionLimits};
 use serde::Deserialize;
 
 pub const DEFAULT_CONFIG: &str = "/etc/pilottree/agent.toml";
@@ -24,12 +25,74 @@ pub struct Config {
     pub inventory: InventoryConfig,
     pub updates: Updates,
     pub connection: Connection,
+    pub sessions: Sessions,
+    pub secrets: Secrets,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Modules {
     pub inventory: bool,
+    /// People's sessions run on this machine. Needs `observe = false`.
+    pub sessions: bool,
+}
+
+/// How the accounts that have sessions on a machine are kept apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Isolation {
+    /// Each account its own Linux user, made by the privileged helper.
+    #[default]
+    Users,
+    /// Every session runs as the agent's own user: for a machine one
+    /// person uses. Nothing keeps two accounts apart.
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sessions {
+    pub isolation: Isolation,
+    /// Where the privileged helper listens (`isolation = "users"`).
+    pub helper_socket: PathBuf,
+    /// Where what a running session needs is kept, in memory only.
+    pub runtime_dir: PathBuf,
+    /// With `isolation = "none"`: the directory sessions have as their
+    /// home. Empty: the home of the agent's own user.
+    pub home: String,
+    /// Where a session tells the agent what it is doing.
+    pub hook_socket: PathBuf,
+    /// The kinds of AI runtime offered here: `claude-code`, `shell`.
+    pub runtimes: Vec<String>,
+    /// The ports sessions are given, `first-last`.
+    pub ports: String,
+    /// How many of them each session gets.
+    pub ports_each: u16,
+    /// Limits on each session, as systemd writes them: `4G`, `200%`.
+    /// Empty: none. In force only where systemd starts the sessions.
+    pub memory_max: String,
+    pub cpu_max: String,
+    pub tasks_max: u32,
+    /// A file holding the address of a PostgreSQL in which the agent may
+    /// create a database for each session. Empty: sessions get none.
+    pub postgres_url_file: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Secrets {
+    pub sops: Sops,
+}
+
+/// Secrets kept as files encrypted with SOPS, which this machine can read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sops {
+    /// The directory the files are in. Empty: this backend is off.
+    pub dir: String,
+    /// The age key that opens them.
+    pub age_key_file: String,
+    pub program: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -80,13 +143,58 @@ impl Default for Config {
             inventory: InventoryConfig::default(),
             updates: Updates::default(),
             connection: Connection::default(),
+            sessions: Sessions::default(),
+            secrets: Secrets::default(),
         }
     }
 }
 
 impl Default for Modules {
     fn default() -> Self {
-        Self { inventory: true }
+        Self {
+            inventory: true,
+            sessions: false,
+        }
+    }
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            isolation: Isolation::Users,
+            helper_socket: PathBuf::from("/run/pilottree-agent-helper/helper.sock"),
+            runtime_dir: PathBuf::from("/run/pilottree-sessions"),
+            home: String::new(),
+            hook_socket: PathBuf::from("/run/pilottree-agent/hook.sock"),
+            runtimes: vec!["claude-code".to_owned(), "shell".to_owned()],
+            ports: "42000-42999".to_owned(),
+            ports_each: 10,
+            memory_max: String::new(),
+            cpu_max: String::new(),
+            tasks_max: 0,
+            postgres_url_file: String::new(),
+        }
+    }
+}
+
+impl Default for Sops {
+    fn default() -> Self {
+        Self {
+            dir: String::new(),
+            age_key_file: String::new(),
+            program: "sops".to_owned(),
+        }
+    }
+}
+
+impl Sessions {
+    /// The first and last port sessions may be given.
+    #[must_use]
+    pub fn port_range(&self) -> Option<(u16, u16)> {
+        let (first, last) = self.ports.split_once('-')?;
+        let first: u16 = first.trim().parse().ok()?;
+        let last: u16 = last.trim().parse().ok()?;
+        (first >= 1024 && first <= last).then_some((first, last))
     }
 }
 
@@ -128,7 +236,47 @@ impl Config {
                 return Err(format!("updates.trusted_keys: `{key}` is not a public key"));
             }
         }
+        let sessions = &config.sessions;
+        if sessions.port_range().is_none() {
+            return Err(format!(
+                "sessions.ports: `{}` is not a range of ports above 1023, like 42000-42999",
+                sessions.ports
+            ));
+        }
+        if sessions.ports_each == 0 {
+            return Err("sessions.ports_each: a session needs at least one port".to_owned());
+        }
+        for key in &sessions.runtimes {
+            if crate::sessions::runtime::adapter(key).is_none() {
+                return Err(format!(
+                    "sessions.runtimes: `{key}` is not a kind of runtime this agent knows"
+                ));
+            }
+        }
+        for (name, value) in [
+            ("memory_max", &sessions.memory_max),
+            ("cpu_max", &sessions.cpu_max),
+        ] {
+            if !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '%' || c == '.')
+            {
+                return Err(format!("sessions.{name}: `{value}` is not a limit"));
+            }
+        }
+        if config.modules.sessions && config.observe {
+            return Err(
+                "modules.sessions needs `observe = false`: a machine that only reports runs nothing"
+                    .to_owned(),
+            );
+        }
         Ok(config)
+    }
+
+    /// Whether people's sessions run here.
+    #[must_use]
+    pub fn hosts_sessions(&self) -> bool {
+        self.modules.sessions && !self.observe
     }
 
     /// What the server is told this machine allows.
@@ -138,6 +286,33 @@ impl Config {
         if self.modules.inventory {
             modules.insert("inventory".to_owned());
         }
+        let sessions = self.hosts_sessions().then(|| {
+            modules.insert("sessions".to_owned());
+            let users = self.sessions.isolation == Isolation::Users;
+            let any_limit = !self.sessions.memory_max.is_empty()
+                || !self.sessions.cpu_max.is_empty()
+                || self.sessions.tasks_max > 0;
+            SessionLimits {
+                isolation: if users { "users" } else { "none" }.to_owned(),
+                runtimes: self
+                    .sessions
+                    .runtimes
+                    .iter()
+                    .filter_map(|key| crate::sessions::runtime::adapter(key))
+                    .map(|adapter| Runtime {
+                        key: adapter.key().to_owned(),
+                        name: adapter.name().to_owned(),
+                    })
+                    .collect(),
+                database: !self.sessions.postgres_url_file.is_empty(),
+                secret_backends: if self.secrets.sops.dir.is_empty() {
+                    Vec::new()
+                } else {
+                    vec!["sops".to_owned()]
+                },
+                limited: users && any_limit && crate::exec::has_systemd(),
+            }
+        });
         Limits {
             observe: self.observe,
             modules,
@@ -145,6 +320,7 @@ impl Config {
                 Mode::Auto if can_replace_itself => UpdateMode::Auto,
                 _ => UpdateMode::Off,
             },
+            sessions,
         }
     }
 }
@@ -173,21 +349,25 @@ impl Paths {
 
 /// What the installer writes when there is no configuration yet.
 #[must_use]
-pub fn template(updates: Mode, container_socket: Option<&str>) -> String {
+pub fn template(updates: Mode, container_socket: Option<&str>, sessions: bool) -> String {
     let mode = match updates {
         Mode::Off => "off",
         Mode::Auto => "auto",
     };
     let socket = container_socket.unwrap_or("");
+    let observe = !sessions;
     format!(
         r#"# PilotTree agent: what this machine allows, whatever the server asks.
 # Only someone on this machine can change it; the server is told what it says.
 
-# Report only; act on nothing.
-observe = true
+# Report only; act on nothing. Sessions need this to be false.
+observe = {observe}
 
 [modules]
 inventory = true
+# People's sessions run on this machine, each account as a Linux user of
+# its own (pt-<name>) made by the privileged helper.
+sessions = {sessions}
 
 [inventory]
 # The container runtime's API socket (Docker's, or Podman's
@@ -202,6 +382,29 @@ mode = "{mode}"
 # Public keys trusted to sign an agent program. Empty: the key of the server
 # this agent enrolled with.
 trusted_keys = []
+
+[sessions]
+# "users": each account its own Linux user. "none": every session runs as
+# the agent's own user, for a machine one person uses.
+isolation = "users"
+# The kinds of AI runtime offered here.
+runtimes = ["claude-code", "shell"]
+# The ports sessions are given, and how many each.
+ports = "42000-42999"
+ports_each = 10
+# Limits on each session, as systemd writes them ("4G", "200%"). Empty: none.
+memory_max = ""
+cpu_max = ""
+tasks_max = 0
+# A file holding the address of a PostgreSQL in which the agent may create
+# a database for each session (postgres://user:password@host/postgres).
+postgres_url_file = ""
+
+[secrets.sops]
+# A directory of files encrypted with SOPS that this machine can open, and
+# the age key that opens them. Empty: sessions here get no secrets.
+dir = ""
+age_key_file = ""
 "#
     )
 }
@@ -226,13 +429,23 @@ mod tests {
 
     #[test]
     fn what_the_installer_writes_is_read_back() {
-        let config = Config::parse(&template(Mode::Auto, Some("/run/podman/podman.sock"))).unwrap();
+        let config = Config::parse(&template(
+            Mode::Auto,
+            Some("/run/podman/podman.sock"),
+            false,
+        ))
+        .unwrap();
         assert_eq!(config.updates.mode, Mode::Auto);
         assert_eq!(config.inventory.container_socket, "/run/podman/podman.sock");
         assert!(config.observe);
-        let config = Config::parse(&template(Mode::Off, None)).unwrap();
+        let config = Config::parse(&template(Mode::Off, None, false)).unwrap();
         assert_eq!(config.updates.mode, Mode::Off);
         assert_eq!(config.inventory.container_socket, "");
+        assert!(!config.hosts_sessions());
+        let config = Config::parse(&template(Mode::Off, None, true)).unwrap();
+        assert!(!config.observe);
+        assert!(config.hosts_sessions());
+        assert_eq!(config.sessions, Sessions::default());
     }
 
     #[test]
@@ -244,9 +457,35 @@ mod tests {
             "[updates]\ntrusted_keys = [\"not a key\"]",
             "[inventory]\ndocker = true",
             "observe = \"no\"",
+            "[sessions]\nisolation = \"containers\"",
+            "[sessions]\nports = \"80-90\"",
+            "[sessions]\nports = \"43000-42000\"",
+            "[sessions]\nruntimes = [\"hal-9000\"]",
+            "[sessions]\nmemory_max = \"4G; reboot\"",
+            // Sessions on a machine that only reports: one of the two is a mistake.
+            "[modules]\nsessions = true",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sessions_are_reported_only_where_the_machine_hosts_them() {
+        let limits = Config::parse("").unwrap().limits(true);
+        assert!(limits.sessions.is_none());
+        assert!(!limits.modules.contains("sessions"));
+
+        let text = "observe = false\n[modules]\nsessions = true\n[sessions]\nisolation = \"none\"\nruntimes = [\"shell\"]\n[secrets.sops]\ndir = \"/etc/pilottree/secrets\"";
+        let limits = Config::parse(text).unwrap().limits(true);
+        assert!(limits.modules.contains("sessions"));
+        let sessions = limits.sessions.unwrap();
+        assert_eq!(sessions.isolation, "none");
+        assert_eq!(sessions.runtimes.len(), 1);
+        assert_eq!(sessions.runtimes[0].key, "shell");
+        assert!(!sessions.database);
+        assert_eq!(sessions.secret_backends, ["sops"]);
+        // Limits are only claimed where something enforces them.
+        assert!(!sessions.limited);
     }
 
     #[test]

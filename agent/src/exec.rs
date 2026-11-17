@@ -1,0 +1,497 @@
+//! Running programs for sessions, as the Linux user of an account.
+//!
+//! A program is always given as a list of arguments, never as a line for a
+//! shell to take apart. Changing user is left to `setpriv` and, where the
+//! machine has systemd, to `systemd-run`: this code never does it itself.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The group every session user is in. A user outside it is never run as.
+pub const SESSIONS_GROUP: &str = "pt-sessions";
+/// The agent's own user: never a session's.
+pub const AGENT_USER: &str = "pt-agent";
+/// The most that is kept of what a program prints.
+const MAX_OUTPUT: usize = 256 * 1024;
+
+/// Whether a name is one a session user may have: `pt-` and then lower-case
+/// letters, digits and hyphens. The agent's own user and the group's name
+/// are not.
+#[must_use]
+pub fn valid_user(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("pt-") else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    first_ok
+        && rest.len() <= 29
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name != AGENT_USER
+        && name != SESSIONS_GROUP
+}
+
+pub use pilottree_proto::session::valid_env_name;
+
+/// A unit name the helper will start or stop: `pt-session-` and hex.
+#[must_use]
+pub fn valid_unit(name: &str) -> bool {
+    name.strip_prefix("pt-session-")
+        .is_some_and(|id| id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+#[must_use]
+pub fn has_systemd() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+}
+
+/// A Linux user, as `/etc/passwd` has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+}
+
+/// Finds a user in the text of `/etc/passwd`.
+#[must_use]
+pub fn find_user(passwd: &str, name: &str) -> Option<UserInfo> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() >= 6 && fields[0] == name).then(|| {
+            Some(UserInfo {
+                name: name.to_owned(),
+                uid: fields[2].parse().ok()?,
+                gid: fields[3].parse().ok()?,
+                home: PathBuf::from(fields[5]),
+            })
+        })?
+    })
+}
+
+/// Whether the text of `/etc/group` puts a user in a group.
+#[must_use]
+pub fn in_group(groups: &str, group: &str, user: &UserInfo) -> bool {
+    groups.lines().any(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        fields.len() >= 4
+            && fields[0] == group
+            && (fields[2].parse() == Ok(user.gid) || fields[3].split(',').any(|m| m == user.name))
+    })
+}
+
+/// The user this process runs as, for a machine without separate users.
+#[must_use]
+pub fn myself() -> UserInfo {
+    let uid = rustix::process::getuid().as_raw();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let known = passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() >= 6 && fields[2].parse() == Ok(uid)).then(|| fields[0].to_owned())
+    });
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            known
+                .as_deref()
+                .and_then(|name| find_user(&passwd, name))
+                .map(|user| user.home)
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    UserInfo {
+        name: known.unwrap_or_else(|| format!("uid-{uid}")),
+        uid,
+        gid: rustix::process::getgid().as_raw(),
+        home,
+    }
+}
+
+/// Limits systemd keeps a session within.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Unit {
+    pub name: String,
+    pub memory_max: String,
+    pub cpu_max: String,
+    pub tasks_max: u32,
+}
+
+/// A program to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cmd {
+    pub argv: Vec<String>,
+    pub cwd: Option<String>,
+    /// Added to the few variables every program of a session user gets.
+    pub env: BTreeMap<String, String>,
+    pub stdin: Option<String>,
+    /// 0: thirty seconds.
+    pub timeout_seconds: u64,
+    /// Start it as a service of its own that outlives this call, within
+    /// these limits. Only where the machine has systemd and the caller is root.
+    pub unit: Option<Unit>,
+}
+
+impl Cmd {
+    #[must_use]
+    pub fn new<I, S>(argv: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            argv: argv.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn cwd(mut self, dir: &Path) -> Self {
+        self.cwd = Some(dir.to_string_lossy().into_owned());
+        self
+    }
+
+    #[must_use]
+    pub fn env(mut self, name: &str, value: &str) -> Self {
+        self.env.insert(name.to_owned(), value.to_owned());
+        self
+    }
+
+    #[must_use]
+    pub fn stdin(mut self, text: String) -> Self {
+        self.stdin = Some(text);
+        self
+    }
+
+    #[must_use]
+    pub fn timeout(mut self, seconds: u64) -> Self {
+        self.timeout_seconds = seconds;
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Output {
+    /// The exit status; -1 when it was killed or ran out of time.
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.status == 0
+    }
+
+    /// What went wrong, in one line.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        let text = if self.stderr.trim().is_empty() {
+            self.stdout.trim()
+        } else {
+            self.stderr.trim()
+        };
+        let line = text.lines().last().unwrap_or("").trim();
+        if line.is_empty() {
+            format!("exit status {}", self.status)
+        } else {
+            line.chars().take(300).collect()
+        }
+    }
+}
+
+/// Who a program runs as.
+#[derive(Clone, Copy, Debug)]
+pub enum As<'a> {
+    /// This process's own user.
+    Me,
+    /// Another user: this process must be root.
+    User(&'a UserInfo),
+}
+
+/// What every program of a user starts with: nothing of the agent's own
+/// environment is passed on.
+#[must_use]
+pub fn base_env(user: &UserInfo) -> BTreeMap<String, String> {
+    let home = user.home.to_string_lossy().into_owned();
+    let path =
+        format!("{home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    let lang = std::env::var("LANG")
+        .ok()
+        .filter(|lang| !lang.is_empty())
+        .unwrap_or_else(|| "C.UTF-8".to_owned());
+    [
+        ("HOME", home),
+        ("USER", user.name.clone()),
+        ("LOGNAME", user.name.clone()),
+        ("SHELL", "/bin/bash".to_owned()),
+        ("PATH", path),
+        ("LANG", lang),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
+}
+
+/// The program and arguments that run `cmd` as `who`, and its environment.
+#[must_use]
+pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
+    let me = myself();
+    let user = match who {
+        As::Me => &me,
+        As::User(user) => user,
+    };
+    let mut env = base_env(user);
+    env.extend(cmd.env.clone());
+    let mut argv = Vec::new();
+    match (who, cmd.unit.as_ref().filter(|_| has_systemd())) {
+        (As::User(user), Some(unit)) => {
+            argv.extend(
+                [
+                    "systemd-run",
+                    "--quiet",
+                    "--collect",
+                    "--service-type=forking",
+                ]
+                .map(str::to_owned),
+            );
+            argv.push(format!("--unit={}", unit.name));
+            argv.push(format!("--uid={}", user.uid));
+            argv.push(format!("--gid={}", user.gid));
+            if !unit.memory_max.is_empty() {
+                argv.push(format!("--property=MemoryMax={}", unit.memory_max));
+            }
+            if !unit.cpu_max.is_empty() {
+                argv.push(format!("--property=CPUQuota={}", unit.cpu_max));
+            }
+            if unit.tasks_max > 0 {
+                argv.push(format!("--property=TasksMax={}", unit.tasks_max));
+            }
+            if let Some(cwd) = &cmd.cwd {
+                argv.push(format!("--working-directory={cwd}"));
+            }
+            // The service starts from nothing: it is given what a program
+            // of this user would have. Never a secret: these are visible
+            // in the unit's description.
+            for (name, value) in &env {
+                argv.push(format!("--setenv={name}={value}"));
+            }
+            argv.push("--".to_owned());
+        }
+        (As::User(user), None) => {
+            argv.extend(["setpriv".to_owned(), format!("--reuid={}", user.uid)]);
+            argv.push(format!("--regid={}", user.gid));
+            argv.extend(["--init-groups", "--"].map(str::to_owned));
+        }
+        (As::Me, _) => {}
+    }
+    argv.extend(cmd.argv.iter().cloned());
+    (argv, env)
+}
+
+async fn read_bounded(mut pipe: impl tokio::io::AsyncRead + Unpin) -> String {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 8192];
+    // Read to the end even past what is kept, so that the program is never
+    // blocked on a full pipe.
+    while let Ok(n) = pipe.read(&mut buffer).await {
+        if n == 0 {
+            break;
+        }
+        let room = MAX_OUTPUT.saturating_sub(kept.len());
+        kept.extend_from_slice(&buffer[..n.min(room)]);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// Runs a program to its end and returns what it printed.
+pub async fn run(who: As<'_>, cmd: &Cmd) -> std::io::Result<Output> {
+    if cmd.argv.is_empty() {
+        return Err(std::io::Error::other("no program to run"));
+    }
+    let (argv, env) = plan(who, cmd);
+    let mut command = tokio::process::Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .env_clear()
+        .envs(&env)
+        .stdin(if cmd.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Under systemd-run the directory is the service's, not this call's.
+    let wrapped = cmd.unit.is_some() && matches!(who, As::User(_)) && has_systemd();
+    if let Some(cwd) = cmd.cwd.as_ref().filter(|_| !wrapped) {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn()?;
+    if let (Some(text), Some(mut stdin)) = (&cmd.stdin, child.stdin.take()) {
+        let text = text.clone();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
+    let stdout = tokio::spawn(read_bounded(child.stdout.take().expect("piped")));
+    let stderr = tokio::spawn(read_bounded(child.stderr.take().expect("piped")));
+    let limit = Duration::from_secs(if cmd.timeout_seconds == 0 {
+        30
+    } else {
+        cmd.timeout_seconds
+    });
+    let status = match tokio::time::timeout(limit, child.wait()).await {
+        Ok(status) => status?.code().unwrap_or(-1),
+        Err(_) => {
+            let _ = child.kill().await;
+            return Ok(Output {
+                status: -1,
+                stdout: String::new(),
+                stderr: format!("did not finish within {} seconds", limit.as_secs()),
+            });
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.await.unwrap_or_default(),
+        stderr: stderr.await.unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+        pt-agent:x:998:998::/var/lib/pilottree-agent:/usr/sbin/nologin\n\
+        pt-alice:x:1001:1001::/home/pt-alice:/bin/bash\n\
+        pt-bob:x:1002:1002::/home/pt-bob:/bin/bash\n\
+        broken:x:abc\n";
+    const GROUPS: &str = "root:x:0:\npt-sessions:x:990:pt-alice\npt-bob:x:1002:\n";
+
+    #[test]
+    fn only_a_session_user_has_a_session_users_name() {
+        for good in ["pt-alice", "pt-a", "pt-0day", "pt-mary-ann-2"] {
+            assert!(valid_user(good), "{good}");
+        }
+        for bad in [
+            "root",
+            "alice",
+            "pt-",
+            "pt--x",
+            "pt-Alice",
+            "pt-agent",
+            "pt-sessions",
+            "pt-a b",
+            "pt-a/../root",
+            "pt-a;id",
+            "pt-abcdefghijklmnopqrstuvwxyz0123456789",
+            "",
+        ] {
+            assert!(!valid_user(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_user_is_found_and_its_group_checked() {
+        let alice = find_user(PASSWD, "pt-alice").unwrap();
+        assert_eq!((alice.uid, alice.gid), (1001, 1001));
+        assert_eq!(alice.home, PathBuf::from("/home/pt-alice"));
+        assert!(find_user(PASSWD, "pt-carol").is_none());
+        assert!(find_user(PASSWD, "broken").is_none());
+        // A prefix of a name is not the name.
+        assert!(find_user(PASSWD, "pt-ali").is_none());
+
+        assert!(in_group(GROUPS, SESSIONS_GROUP, &alice));
+        // Made by someone else, with a name that fits: not one of ours.
+        let bob = find_user(PASSWD, "pt-bob").unwrap();
+        assert!(!in_group(GROUPS, SESSIONS_GROUP, &bob));
+    }
+
+    #[test]
+    fn another_user_is_reached_through_setpriv_with_its_own_environment() {
+        let alice = find_user(PASSWD, "pt-alice").unwrap();
+        let cmd = Cmd::new(["tmux", "ls"]).env("TERM", "xterm");
+        let (argv, env) = plan(As::User(&alice), &cmd);
+        assert_eq!(
+            argv,
+            [
+                "setpriv",
+                "--reuid=1001",
+                "--regid=1001",
+                "--init-groups",
+                "--",
+                "tmux",
+                "ls"
+            ]
+        );
+        assert_eq!(env["HOME"], "/home/pt-alice");
+        assert_eq!(env["USER"], "pt-alice");
+        assert_eq!(env["TERM"], "xterm");
+        assert!(env["PATH"].starts_with("/home/pt-alice/.local/bin:"));
+        // Nothing of this process's own environment comes along.
+        assert!(!env.contains_key("CARGO_HOME"));
+
+        let (argv, _) = plan(As::Me, &cmd);
+        assert_eq!(argv, ["tmux", "ls"]);
+    }
+
+    #[test]
+    fn names_are_what_they_must_be() {
+        assert!(valid_env_name("DATABASE_URL"));
+        assert!(valid_env_name("_x1"));
+        for bad in ["", "1X", "A B", "A=B", "A-B", "A\nB"] {
+            assert!(!valid_env_name(bad), "{bad:?}");
+        }
+        assert!(valid_unit("pt-session-0123456789abcdef0123456789abcdef"));
+        for bad in [
+            "pt-session-",
+            "ssh.service",
+            "pt-session-xyz",
+            "pt-session-0123456789abcdef0123456789abcdef.x",
+        ] {
+            assert!(!valid_unit(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_runs_with_its_arguments_as_given() {
+        let out = run(As::Me, &Cmd::new(["printf", "%s|", "a b", "$HOME", ";id"]))
+            .await
+            .unwrap();
+        assert!(out.ok());
+        // No shell took the arguments apart or expanded anything.
+        assert_eq!(out.stdout, "a b|$HOME|;id|");
+
+        let out = run(As::Me, &Cmd::new(["cat"]).stdin("from stdin".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "from stdin");
+
+        let out = run(As::Me, &Cmd::new(["sh", "-c", "echo no >&2; exit 3"]))
+            .await
+            .unwrap();
+        assert_eq!(out.status, 3);
+        assert_eq!(out.reason(), "no");
+
+        let out = run(As::Me, &Cmd::new(["sleep", "30"]).timeout(1))
+            .await
+            .unwrap();
+        assert_eq!(out.status, -1);
+        assert!(out.reason().contains("did not finish"));
+    }
+}

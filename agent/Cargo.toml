@@ -22,16 +22,23 @@ path = "src/main.rs"
 pilottree-proto = { path = "../proto" }
 data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-rustix = { version = "1", features = ["fs", "process"] }
+hmac = "0.13"
+pty-process = { version = "0.5", features = ["async"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror.workspace = true
 time = { workspace = true, features = ["serde", "formatting", "parsing"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "signal", "process", "io-util", "fs"] }
+tokio-postgres = "0.7"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 uuid = { workspace = true, features = ["serde", "v4"] }
 webpki-roots = "1"
+
+[dev-dependencies]
+proptest.workspace = true

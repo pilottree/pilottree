@@ -13,6 +13,7 @@ use crate::config::{Config, Paths};
 use crate::identity::Identity;
 use crate::inventory::Collector;
 use crate::link::{Link, LinkError};
+use crate::sessions::{self, Command};
 use crate::spool::Spool;
 use crate::update::{self, Download, Marker, Progress};
 
@@ -48,6 +49,20 @@ pub struct Agent {
     started_at: OffsetDateTime,
     /// Since when the server has been out of reach, having been reached before.
     lost_at: Option<OffsetDateTime>,
+    /// The sessions on this machine, where it hosts any. They are looked
+    /// after whether or not the server can be reached.
+    sessions: Option<sessions::Handle>,
+}
+
+/// The next thing the sessions have to say, if this machine has sessions.
+async fn said(sessions: &mut Option<sessions::Handle>) -> Up {
+    match sessions {
+        Some(handle) => match handle.outbound.recv().await {
+            Some(message) => message,
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
 }
 
 /// Waits longer after each failure, up to a minute, never in step with
@@ -84,6 +99,14 @@ impl Agent {
             updates,
             started_at: OffsetDateTime::now_utc(),
             lost_at: None,
+            sessions: None,
+        }
+    }
+
+    /// Hands a message of the server's to the sessions.
+    async fn tell(&self, command: Command) {
+        if let Some(handle) = &self.sessions {
+            let _ = handle.commands.send(command).await;
         }
     }
 
@@ -153,6 +176,8 @@ impl Agent {
             None => {}
         }
 
+        // From here on the sessions are looked after, connected or not.
+        self.sessions = sessions::start(&self.config, &self.paths, &self.identity, &self.exe);
         let boot = self.collector.host().boot_id;
         self.spool.push(
             "started",
@@ -253,9 +278,11 @@ impl Agent {
                 .push("connection_lost", json!({ "seconds": seconds }), now);
         }
 
+        self.tell(Command::Connected).await;
         let ended = self
             .converse(&mut link, &welcome, terminate, interrupt)
             .await;
+        self.tell(Command::Disconnected).await;
         if matches!(ended, Ended::Lost(_)) {
             self.lost_at = Some(OffsetDateTime::now_utc());
         }
@@ -306,6 +333,7 @@ impl Agent {
                     let report = self.collector.collect().await;
                     send!(Up::Inventory(Box::new(report)));
                 }
+                message = said(&mut self.sessions) => send!(message),
                 message = link.receive() => {
                     let message = match message {
                         Ok(message) => message,
@@ -386,6 +414,33 @@ impl Agent {
                                     OffsetDateTime::now_utc(),
                                 );
                                 send!(Up::Event(event));
+                            }
+                        }
+                        Down::Sessions { sessions } => self.tell(Command::Sessions(sessions)).await,
+                        Down::SessionPurge { session } => self.tell(Command::Purge(session)).await,
+                        Down::UserLock { user } => self.tell(Command::UserLock(user)).await,
+                        Down::TermOpen { term, session, size, write } => {
+                            if self.sessions.is_some() {
+                                self.tell(Command::TermOpen { term, session, size, write }).await;
+                            } else {
+                                let reason = "this machine hosts no sessions".to_owned();
+                                send!(Up::TermClosed { term, reason });
+                            }
+                        }
+                        Down::TermInput { term, data } => {
+                            if let Ok(data) = data_encoding::BASE64.decode(data.as_bytes()) {
+                                self.tell(Command::TermInput { term, data }).await;
+                            }
+                        }
+                        Down::TermResize { term, size } => self.tell(Command::TermResize { term, size }).await,
+                        Down::TermClose { term } => self.tell(Command::TermClose { term }).await,
+                        Down::TermAck { term, bytes } => self.tell(Command::TermAck { term, bytes }).await,
+                        Down::SecretReveal { request, secret } => {
+                            if self.sessions.is_some() {
+                                self.tell(Command::Reveal { request, secret }).await;
+                            } else {
+                                let error = "this machine reads no secrets".to_owned();
+                                send!(Up::SecretRevealed { request, value: None, error });
                             }
                         }
                         Down::Welcome(_) | Down::Reject(_) | Down::Unknown => {}
