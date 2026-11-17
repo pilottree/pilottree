@@ -27,6 +27,7 @@ async fn an_extension_adds_a_kind_of_node_and_a_capability() {
             icon: Some("chip".to_owned()),
             root: false,
             allowed_parents: Some(vec!["server".to_owned()]),
+            hosts_agent: true,
         }],
         edge_types: vec![EdgeTypeDef {
             key: "ext.serial.wired_to".to_owned(),
@@ -109,6 +110,19 @@ async fn an_extension_adds_a_kind_of_node_and_a_capability() {
             .await,
         "approval"
     );
+
+    // The new kind says a node of it is a machine; no built-in name is asked.
+    owner.reauth(&olivia).await;
+    let prepared = owner
+        .post(&format!("/api/v1/nodes/{sensor}/agent"), json!({}))
+        .await
+        .ok();
+    assert!(prepared["code"].as_str().unwrap().starts_with("pte1."));
+    let folder = owner.node(root, "folder", "papers").await;
+    owner
+        .post(&format!("/api/v1/nodes/{folder}/agent"), json!({}))
+        .await
+        .refused(409, "not_a_machine");
 
     // And an edge of the new kind.
     owner

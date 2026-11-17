@@ -1,0 +1,244 @@
+//! `pt-agent`: PilotTree's agent.
+
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use pilottree_agent::agent::{Agent, Exit, VERSION};
+use pilottree_agent::config::{Config, Mode, Paths};
+use pilottree_agent::identity::{Identity, IdentityError};
+use pilottree_agent::{install, inventory, update};
+
+const USAGE: &str = "\
+pt-agent — PilotTree's agent
+
+  pt-agent run                             Report to the server until stopped
+  pt-agent enroll --server URL --code CODE Join a server with an enrolment code
+  pt-agent status                          Who this agent is and what it allows
+  pt-agent inventory                       Print what would be reported, and stop
+  pt-agent install [--server URL --code CODE] [--updates auto|off] [--containers]
+                                           Install as a service (root)
+  pt-agent uninstall [--purge]             Remove the service and the program (root)
+  pt-agent version
+
+The machine's configuration is /etc/pilottree/agent.toml (PILOTTREE_AGENT_CONFIG);
+the agent's own files are in /var/lib/pilottree-agent (PILOTTREE_AGENT_STATE).
+";
+
+/// The value after `--name`, if the flag is there.
+fn option(args: &[String], name: &str) -> Option<String> {
+    let position = args.iter().position(|arg| arg == name)?;
+    args.get(position + 1).cloned()
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| arg == name)
+}
+
+fn load(paths: &Paths) -> Result<(Config, Identity), String> {
+    let config = Config::load(&paths.config).map_err(|error| error.to_string())?;
+    let identity = Identity::load(&paths.state).map_err(|error| error.to_string())?;
+    Ok((config, identity))
+}
+
+fn exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))
+}
+
+/// The identity to run with. A machine started with a server address and an
+/// enrolment code in its environment (a container) enrols on its first start.
+fn identity_for_run(paths: &Paths) -> Result<Identity, String> {
+    match Identity::load(&paths.state) {
+        Ok(identity) => Ok(identity),
+        Err(IdentityError::Missing) => {
+            let var = |name: &str| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            };
+            match (var("PILOTTREE_AGENT_SERVER"), var("PILOTTREE_AGENT_CODE")) {
+                (Some(server), Some(code)) => {
+                    let identity =
+                        Identity::new(&server, &code).map_err(|error| error.to_string())?;
+                    identity
+                        .save(&paths.state)
+                        .map_err(|error| error.to_string())?;
+                    Ok(identity)
+                }
+                _ => Err(IdentityError::Missing.to_string()),
+            }
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+async fn enroll(paths: &Paths, server: &str, code: &str) -> Result<String, String> {
+    let config = Config::load(&paths.config).map_err(|error| error.to_string())?;
+    let identity = Identity::new(server, code).map_err(|error| error.to_string())?;
+    // Kept before it is used: if the answer is lost on the way back, the
+    // same key asks again and is recognised.
+    identity
+        .save(&paths.state)
+        .map_err(|error| error.to_string())?;
+    let mut agent = Agent::new(config, paths.clone(), identity, exe()?);
+    let welcome = agent
+        .check_in(false)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "enrolled as \"{}\" with the server (version {})",
+        welcome.name, welcome.server_version
+    ))
+}
+
+async fn command(args: &[String]) -> Result<ExitCode, String> {
+    let paths = Paths::from_env();
+    match args.first().map(String::as_str) {
+        Some("run") => {
+            let config = Config::load(&paths.config).map_err(|error| error.to_string())?;
+            let identity = identity_for_run(&paths)?;
+            tracing::info!(
+                version = VERSION,
+                observe = config.observe,
+                "the agent is starting"
+            );
+            let agent = Agent::new(config, paths, identity, exe()?);
+            match agent.run().await.map_err(|error| error.to_string())? {
+                Exit::Stopped => Ok(ExitCode::SUCCESS),
+                Exit::Replace(program) => {
+                    tracing::info!(program = %program.display(), "making way for another version");
+                    let error = std::process::Command::new(&program).args(args).exec();
+                    Err(format!(
+                        "{} could not be started: {error}",
+                        program.display()
+                    ))
+                }
+            }
+        }
+        Some("enroll") => {
+            let (Some(server), Some(code)) = (option(args, "--server"), option(args, "--code"))
+            else {
+                return Err("enroll needs --server URL and --code CODE".to_owned());
+            };
+            println!("{}", enroll(&paths, &server, &code).await?);
+            Ok(ExitCode::SUCCESS)
+        }
+        // A new program checking, before it takes the old one's place, that
+        // it can do the one thing that matters.
+        Some("self-test") => {
+            let (config, identity) = load(&paths)?;
+            let mut agent = Agent::new(config, paths, identity, exe()?);
+            agent
+                .check_in(true)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("status") => {
+            let config = Config::load(&paths.config).map_err(|error| error.to_string())?;
+            let limits = config.limits(update::can_replace(&exe()?));
+            println!("version:   {VERSION} ({})", pilottree_proto::target());
+            println!("observe:   {}", limits.observe);
+            println!(
+                "modules:   {}",
+                limits.modules.into_iter().collect::<Vec<_>>().join(", ")
+            );
+            println!("updates:   {:?}", limits.updates);
+            match Identity::load(&paths.state) {
+                Ok(identity) => {
+                    println!("server:    {}", identity.server_url);
+                    println!("this key:  {}", identity.public_key);
+                    match identity.agent_id {
+                        Some(id) => println!("enrolled:  yes ({id})"),
+                        None => println!("enrolled:  not yet accepted by the server"),
+                    }
+                }
+                Err(error) => println!("enrolled:  no — {error}"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("inventory") => {
+            let config = Config::load(&paths.config).map_err(|error| error.to_string())?;
+            let report = inventory::Collector::new(&config).collect().await;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("install") => {
+            let updates = match option(args, "--updates").as_deref() {
+                None | Some("off") => Mode::Off,
+                Some("auto") => Mode::Auto,
+                Some(other) => return Err(format!("--updates is auto or off, not `{other}`")),
+            };
+            let options = install::Options {
+                updates,
+                containers: flag(args, "--containers"),
+                root: option(args, "--root").map(PathBuf::from),
+            };
+            let staged = options.root.is_some();
+            for line in install::install(&options)? {
+                println!("{line}");
+            }
+            if let (Some(server), Some(code)) = (option(args, "--server"), option(args, "--code")) {
+                let layout = install::Layout::under(options.root.as_deref());
+                let installed = Paths {
+                    config: layout.config.clone(),
+                    state: layout.state.clone(),
+                };
+                println!("{}", enroll(&installed, &server, &code).await?);
+                // Enrolled as root; the identity is the agent's.
+                let state = layout.state.display().to_string();
+                let owner = format!("{0}:{0}", install::USER);
+                let _ = std::process::Command::new("chown")
+                    .args(["-R", &owner, &state])
+                    .status();
+            }
+            if !staged && install::start()? {
+                println!("started {}", install::UNIT);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("uninstall") => {
+            let root = option(args, "--root").map(PathBuf::from);
+            for line in install::uninstall(flag(args, "--purge"), root.as_deref())? {
+                println!("{line}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("version" | "--version" | "-V") => {
+            println!("pt-agent {VERSION} ({})", pilottree_proto::target());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("help" | "--help" | "-h") | None => {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(other) => Err(format!("`{other}` is not a command; see `pt-agent help`")),
+    }
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("pt-agent: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(command(&args)) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("pt-agent: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}

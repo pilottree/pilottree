@@ -24,6 +24,8 @@ pub enum Via {
     Api,
     Cli,
     System,
+    /// Reported by an agent over its own channel.
+    Agent,
 }
 
 impl Via {
@@ -34,6 +36,7 @@ impl Via {
             Via::Api => "api",
             Via::Cli => "cli",
             Via::System => "system",
+            Via::Agent => "agent",
         }
     }
 }
@@ -43,6 +46,8 @@ impl Via {
 pub struct Origin {
     /// `None` for the system itself and for someone not signed in yet.
     pub actor: Option<Uuid>,
+    /// The agent that reported it, when it was not a person.
+    pub agent: Option<Uuid>,
     pub via: Via,
     pub request_id: Option<Uuid>,
     pub ip: Option<String>,
@@ -68,9 +73,26 @@ impl Permit {
         Self {
             origin: Origin {
                 actor: None,
+                agent: None,
                 via,
                 request_id: None,
                 ip: None,
+            },
+        }
+    }
+
+    /// For what an agent reports about its own machine, once the channel
+    /// has proved which agent it is. It permits recording that, on the
+    /// agent's node — nothing an agent says changes anything else.
+    #[must_use]
+    pub fn agent(agent: Uuid, ip: Option<String>) -> Self {
+        Self {
+            origin: Origin {
+                actor: None,
+                agent: Some(agent),
+                via: Via::Agent,
+                request_id: None,
+                ip,
             },
         }
     }
@@ -82,6 +104,7 @@ impl Permit {
         Self {
             origin: Origin {
                 actor,
+                agent: None,
                 via: Via::Web,
                 request_id: Some(request_id),
                 ip,

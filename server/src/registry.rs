@@ -38,17 +38,21 @@ pub async fn apply(
     }
     for def in &registration.node_types {
         changed += sqlx::query(
-            "INSERT INTO node_type (key, source, icon, root, allowed_parents) VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO node_type (key, source, icon, root, allowed_parents, hosts_agent)
+             VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (key) DO UPDATE SET source = EXCLUDED.source, icon = EXCLUDED.icon,
-                 root = EXCLUDED.root, allowed_parents = EXCLUDED.allowed_parents
-             WHERE (node_type.source, node_type.icon, node_type.root, node_type.allowed_parents)
-                 IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.icon, EXCLUDED.root, EXCLUDED.allowed_parents)",
+                 root = EXCLUDED.root, allowed_parents = EXCLUDED.allowed_parents,
+                 hosts_agent = EXCLUDED.hosts_agent
+             WHERE (node_type.source, node_type.icon, node_type.root, node_type.allowed_parents, node_type.hosts_agent)
+                 IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.icon, EXCLUDED.root, EXCLUDED.allowed_parents,
+                                   EXCLUDED.hosts_agent)",
         )
         .bind(&def.key)
         .bind(source)
         .bind(&def.icon)
         .bind(def.root)
         .bind(&def.allowed_parents)
+        .bind(def.hosts_agent)
         .execute(&mut *conn)
         .await?
         .rows_affected();

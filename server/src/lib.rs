@@ -1,6 +1,7 @@
 //! PilotTree's server.
 
 pub mod accounts;
+pub mod agents;
 pub mod api;
 pub mod authz;
 pub mod cli;
@@ -9,6 +10,7 @@ pub mod crypto;
 pub mod error;
 pub mod events;
 pub mod http;
+pub mod keys;
 pub mod registry;
 pub mod settings;
 pub mod state;

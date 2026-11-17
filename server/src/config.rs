@@ -23,6 +23,21 @@ pub struct Config {
     /// Whether to take the client address from `X-Forwarded-For`: only behind
     /// a reverse proxy that sets it. `PILOTTREE_TRUST_FORWARDED_FOR`.
     pub trust_forwarded_for: bool,
+    /// Where the agent programs to hand out are: `<dir>/<target>/pt-agent`
+    /// with a `version` file beside it. `PILOTTREE_AGENT_DIR`, optional.
+    pub agent_dir: Option<PathBuf>,
+    /// Where backups are written. `PILOTTREE_BACKUP_DIR`, default
+    /// `backups` under the data directory.
+    pub backup_dir: PathBuf,
+    /// What backups are encrypted with: a passphrase
+    /// (`PILOTTREE_BACKUP_PASSPHRASE_FILE`) or age public keys
+    /// (`PILOTTREE_BACKUP_RECIPIENTS`, separated by commas). Neither: no
+    /// backup can be made.
+    pub backup_passphrase: Option<String>,
+    pub backup_recipients: Vec<String>,
+    /// Migrate even when no backup can be made first.
+    /// `PILOTTREE_MIGRATE_WITHOUT_BACKUP`.
+    pub migrate_without_backup: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,10 +109,44 @@ impl Config {
             }
         };
 
+        let backup_passphrase = match var("BACKUP_PASSPHRASE_FILE") {
+            Some(path) => match std::fs::read_to_string(&path) {
+                Ok(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+                Ok(_) => {
+                    problems.push(format!("{PREFIX}BACKUP_PASSPHRASE_FILE: {path} is empty"));
+                    None
+                }
+                Err(error) => {
+                    problems.push(format!(
+                        "{PREFIX}BACKUP_PASSPHRASE_FILE: cannot read {path}: {error}"
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        let backup_recipients: Vec<String> = var("BACKUP_RECIPIENTS")
+            .map(|list| {
+                list.split(',')
+                    .map(|key| key.trim().to_owned())
+                    .filter(|key| !key.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let migrate_without_backup =
+            matches!(var("MIGRATE_WITHOUT_BACKUP").as_deref(), Some("true" | "1"));
+        let data_dir = var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from);
+
         if problems.is_empty() {
             Ok(Self {
                 database_url,
-                data_dir: var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from),
+                backup_dir: var("BACKUP_DIR")
+                    .map_or_else(|| data_dir.join("backups"), PathBuf::from),
+                data_dir,
+                agent_dir: var("AGENT_DIR").map(PathBuf::from),
+                backup_passphrase,
+                backup_recipients,
+                migrate_without_backup,
                 listen,
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),

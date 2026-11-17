@@ -11,6 +11,7 @@ use sqlx::postgres::PgPoolOptions;
 use crate::authz::{Permit, Via};
 use crate::config::Config;
 use crate::crypto::{MasterKey, Passwords};
+use crate::keys::ServerKeys;
 use crate::state::{AppState, system_clock};
 use crate::{accounts, events};
 
@@ -73,6 +74,7 @@ fn print_setup_code(config: &Config, code: &str, purpose: &str) {
 async fn server() -> Result<(), Failure> {
     let config = Config::from_env()?;
     let master_key = MasterKey::load_or_create(&config.data_dir)?;
+    let keys = ServerKeys::load_or_create(&config.data_dir)?;
     let pool = connect(&config).await?;
     let clock = system_clock();
     crate::prepare(&pool, clock())
@@ -85,7 +87,8 @@ async fn server() -> Result<(), Failure> {
         print_setup_code(&config, &code, "PilotTree has no administrator yet.");
     }
     let listen = config.listen;
-    let state = AppState::new(pool, config, master_key, Passwords::default(), clock);
+    let state = AppState::new(pool, config, master_key, keys, Passwords::default(), clock);
+    tokio::spawn(crate::agents::background(state.clone()));
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(%listen, "listening");
     axum::serve(

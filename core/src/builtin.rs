@@ -55,12 +55,25 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
 /// What the built-in member role is allowed on the root.
 pub const MEMBER_CAPABILITIES: &[&str] = &[cap::VIEW, cap::TRANSCRIPT_READ, cap::MEMORY_READ];
 
+/// The kind of node that stands for a machine an agent can be installed on.
+const MACHINE_NODE_TYPE: &str = "server";
+
 /// key, icon, may only be the root, kinds it may hang under.
 const NODE_TYPES: &[(&str, &str, bool, Option<&[&str]>)] = &[
     (ROOT_NODE_TYPE, "project", true, None),
     ("folder", "folder", false, None),
-    ("server", "server", false, Some(&[ROOT_NODE_TYPE, "folder"])),
-    ("service", "service", false, Some(&["server", "folder"])),
+    (
+        MACHINE_NODE_TYPE,
+        "server",
+        false,
+        Some(&[ROOT_NODE_TYPE, "folder"]),
+    ),
+    (
+        "service",
+        "service",
+        false,
+        Some(&[MACHINE_NODE_TYPE, "folder"]),
+    ),
     ("site", "site", false, Some(&["service", "folder"])),
     (
         "third_party",
@@ -140,6 +153,27 @@ pub mod event {
     pub const ROLE_MEMBER_ADDED: &str = "role.member_added";
     pub const ROLE_MEMBER_REMOVED: &str = "role.member_removed";
 
+    pub const AGENT_ENROLLMENT_CREATED: &str = "agent.enrollment_created";
+    pub const AGENT_ENROLLED: &str = "agent.enrolled";
+    pub const AGENT_REVOKED: &str = "agent.revoked";
+    pub const AGENT_CONNECTED: &str = "agent.connected";
+    pub const AGENT_DISCONNECTED: &str = "agent.disconnected";
+    pub const AGENT_OFFLINE: &str = "agent.offline";
+    /// Reported by the agent itself, possibly long after the fact.
+    pub const AGENT_STARTED: &str = "agent.started";
+    pub const AGENT_CONNECTION_LOST: &str = "agent.connection_lost";
+    pub const AGENT_UPDATE_REQUESTED: &str = "agent.update_requested";
+    pub const AGENT_UPDATE_OFFERED: &str = "agent.update_offered";
+    pub const AGENT_UPDATE_APPLIED: &str = "agent.update_applied";
+    pub const AGENT_UPDATE_FAILED: &str = "agent.update_failed";
+    pub const AGENT_UPDATE_REFUSED: &str = "agent.update_refused";
+    pub const AGENT_UPDATE_CANCELLED: &str = "agent.update_cancelled";
+
+    pub const BACKUP_CREATED: &str = "backup.created";
+    pub const BACKUP_FAILED: &str = "backup.failed";
+    pub const BACKUP_DELETED: &str = "backup.deleted";
+    pub const BACKUP_RESTORED: &str = "backup.restored";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -183,6 +217,24 @@ pub mod event {
         ROLE_DELETED,
         ROLE_MEMBER_ADDED,
         ROLE_MEMBER_REMOVED,
+        AGENT_ENROLLMENT_CREATED,
+        AGENT_ENROLLED,
+        AGENT_REVOKED,
+        AGENT_CONNECTED,
+        AGENT_DISCONNECTED,
+        AGENT_OFFLINE,
+        AGENT_STARTED,
+        AGENT_CONNECTION_LOST,
+        AGENT_UPDATE_REQUESTED,
+        AGENT_UPDATE_OFFERED,
+        AGENT_UPDATE_APPLIED,
+        AGENT_UPDATE_FAILED,
+        AGENT_UPDATE_REFUSED,
+        AGENT_UPDATE_CANCELLED,
+        BACKUP_CREATED,
+        BACKUP_FAILED,
+        BACKUP_DELETED,
+        BACKUP_RESTORED,
     ];
 }
 
@@ -198,6 +250,7 @@ pub fn registration() -> Registration {
                 icon: Some(icon.to_owned()),
                 root,
                 allowed_parents: parents.map(|keys| keys.iter().map(|&k| k.to_owned()).collect()),
+                hosts_agent: key == MACHINE_NODE_TYPE,
             })
             .collect(),
         edge_types: EDGE_TYPES

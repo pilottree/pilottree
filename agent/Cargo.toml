@@ -1,0 +1,37 @@
+[package]
+name = "pilottree-agent"
+description = "PilotTree's agent: reports what is on a machine to the server it enrolled with"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "pilottree_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pt-agent"
+path = "src/main.rs"
+
+[dependencies]
+pilottree-proto = { path = "../proto" }
+data-encoding = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+rustix = { version = "1", features = ["fs", "process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror.workspace = true
+time = { workspace = true, features = ["serde", "formatting", "parsing"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "signal", "process", "io-util", "fs"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { workspace = true, features = ["serde", "v4"] }
+webpki-roots = "1"

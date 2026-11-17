@@ -8,8 +8,10 @@ use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use pilottree_server::agents::Programs;
 use pilottree_server::config::Config;
 use pilottree_server::crypto::{MasterKey, Passwords, totp};
+use pilottree_server::keys::ServerKeys;
 use pilottree_server::state::AppState;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
@@ -84,6 +86,12 @@ pub struct TestApp {
 
 impl TestApp {
     pub async fn new() -> Self {
+        Self::with_programs(|_| Programs::default()).await
+    }
+
+    /// A server that holds agent programs to offer. They are signed with
+    /// the server's key, which is handed to `make`.
+    pub async fn with_programs(make: impl FnOnce(&[u8; 32]) -> Programs) -> Self {
         let template = template().await;
         let name = format!("pt_test_{}", Uuid::new_v4().simple());
         let mut admin = PgConnection::connect(&admin_url()).await.unwrap();
@@ -103,21 +111,27 @@ impl TestApp {
         let start = OffsetDateTime::now_utc();
         let offset = Arc::clone(&offset_seconds);
         let clock = Arc::new(move || start + Duration::seconds(offset.load(Ordering::SeqCst)));
-        let config = Config::from_lookup(|name| match name {
-            "PILOTTREE_DATABASE_URL" => Some("unused".to_owned()),
+        let data_dir = std::env::temp_dir().join(format!("{name}-data"));
+        let config = Config::from_lookup(|variable| match variable {
+            "PILOTTREE_DATABASE_URL" => Some(url_for(&name)),
+            "PILOTTREE_DATA_DIR" => Some(data_dir.display().to_string()),
             "PILOTTREE_PUBLIC_URL" => Some(ORIGIN.to_owned()),
             // So that a test can be several addresses.
             "PILOTTREE_TRUST_FORWARDED_FOR" => Some("true".to_owned()),
             _ => None,
         })
         .unwrap();
+        let keys = ServerKeys::ephemeral();
+        let programs = make(&keys.signing);
         let state = AppState::new(
             pool.clone(),
             config,
             MasterKey::ephemeral(),
+            keys,
             Passwords::cheap(),
             clock,
-        );
+        )
+        .with_programs(programs);
         let router = pilottree_server::router(state.clone());
         Self {
             state,
@@ -125,6 +139,32 @@ impl TestApp {
             router,
             offset_seconds,
         }
+    }
+
+    /// Puts the server on a real port, for what cannot be driven without a
+    /// network: an agent's connection. Returns the address to reach it at.
+    pub async fn listen(&self) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = self
+            .router
+            .clone()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    /// Changes a setting without going through the console.
+    pub async fn setting(&self, key: &str, value: i64) {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(key)
+        .bind(sqlx::types::Json(value))
+        .execute(&self.pool)
+        .await
+        .unwrap();
     }
 
     /// Moves the server's clock forward.

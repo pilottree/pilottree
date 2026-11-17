@@ -26,6 +26,9 @@ pub struct NodeTypeDef {
     pub root: bool,
     /// The kinds this one may hang under; `None` for any.
     pub allowed_parents: Option<Vec<String>>,
+    /// Whether a node of this kind stands for a machine an agent can be
+    /// installed on.
+    pub hosts_agent: bool,
 }
 
 /// A kind of connection between two nodes.

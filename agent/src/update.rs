@@ -1,0 +1,456 @@
+//! Replacing this program with a newer one the server offers — only where
+//! the machine's configuration allows it, only a signed one, only a newer
+//! one, and only after the new one has shown it can reach the server. If it
+//! then does not, it puts the old one back.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use pilottree_proto::message::UpdateMode;
+use pilottree_proto::update::{self, Manifest};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::config::{CONFIG_ENV, Config, Paths, STATE_ENV};
+use crate::identity::{Identity, write_private};
+
+/// No agent program is anywhere near this size; more is refused unread.
+const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
+/// A new program that has not reached the server after this many starts,
+/// or this long, gives way to the old one.
+pub const MAX_STARTS: u32 = 3;
+pub const PROBATION: time::Duration = time::Duration::minutes(3);
+const SELF_TEST: Duration = Duration::from_secs(90);
+
+/// Whether this program's own file can be replaced by the user it runs as.
+#[must_use]
+pub fn can_replace(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let probe = dir.join(format!(".pt-agent-write-test-{}", std::process::id()));
+    let writable = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    writable
+}
+
+/// Decides whether an offer may be taken at all. The reason for a refusal
+/// is reported to the server.
+pub fn consider(
+    config: &Config,
+    identity: &Identity,
+    updates: UpdateMode,
+    own_version: &str,
+    manifest: &Manifest,
+    signature: &str,
+) -> Result<(), String> {
+    if updates != UpdateMode::Auto {
+        return Err("updates from the server are off on this machine".to_owned());
+    }
+    // The machine's own list of signers, when it has one, is the only one.
+    let trusted: Vec<[u8; 32]> = if config.updates.trusted_keys.is_empty() {
+        identity
+            .update_key
+            .as_deref()
+            .and_then(pilottree_proto::decode_key)
+            .into_iter()
+            .collect()
+    } else {
+        config
+            .updates
+            .trusted_keys
+            .iter()
+            .filter_map(|key| pilottree_proto::decode_key(key))
+            .collect()
+    };
+    if !trusted
+        .iter()
+        .any(|key| update::verify(key, manifest, signature))
+    {
+        return Err("the program is not signed by a key this machine trusts".to_owned());
+    }
+    if manifest.target != pilottree_proto::target() {
+        return Err(format!(
+            "the program is for {}, not for this machine",
+            manifest.target
+        ));
+    }
+    if !update::is_newer(&manifest.version, own_version) {
+        return Err(format!(
+            "version {} is not newer than {own_version}",
+            manifest.version
+        ));
+    }
+    if manifest.size == 0 || manifest.size > MAX_PROGRAM {
+        return Err("the program's size is not plausible".to_owned());
+    }
+    Ok(())
+}
+
+/// A program on its way in, piece by piece.
+pub struct Download {
+    pub manifest: Manifest,
+    pub path: PathBuf,
+    file: std::fs::File,
+    received: u64,
+}
+
+pub enum Progress {
+    /// Ask for the piece at this offset next.
+    More(u64),
+    /// Everything has arrived and is what the signed manifest describes.
+    Complete,
+}
+
+impl Download {
+    /// Starts beside the running program, so that taking its place later is
+    /// one rename.
+    pub fn start(exe: &Path, manifest: Manifest) -> Result<Self, String> {
+        let path = exe.with_extension("new");
+        let file = std::fs::File::create(&path)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        Ok(Self {
+            manifest,
+            path,
+            file,
+            received: 0,
+        })
+    }
+
+    pub fn accept(
+        &mut self,
+        version: &str,
+        offset: u64,
+        data: &str,
+        last: bool,
+    ) -> Result<Progress, String> {
+        if version != self.manifest.version || offset != self.received {
+            return Err("a piece arrived that was not asked for".to_owned());
+        }
+        let bytes = data_encoding::BASE64
+            .decode(data.as_bytes())
+            .map_err(|_| "a piece is not base64".to_owned())?;
+        self.received += bytes.len() as u64;
+        if self.received > self.manifest.size || (bytes.is_empty() && !last) {
+            return Err("the program is not the size that was signed".to_owned());
+        }
+        self.file
+            .write_all(&bytes)
+            .map_err(|error| format!("cannot write the new program: {error}"))?;
+        if !last {
+            return Ok(Progress::More(self.received));
+        }
+        self.file
+            .sync_all()
+            .map_err(|error| format!("cannot write the new program: {error}"))?;
+        let program = std::fs::read(&self.path)
+            .map_err(|error| format!("cannot read the new program: {error}"))?;
+        if !self.manifest.matches(&program) {
+            return Err("the program is not the one that was signed".to_owned());
+        }
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("cannot make the new program runnable: {error}"))?;
+        Ok(Progress::Complete)
+    }
+
+    pub fn discard(self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Runs the new program's own check: it must start, read this machine's
+/// configuration and reach the server with this agent's identity.
+pub async fn self_test(program: &Path, paths: &Paths) -> Result<(), String> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("self-test")
+        .env(CONFIG_ENV, &paths.config)
+        .env(STATE_ENV, &paths.state)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|error| format!("the new program does not start: {error}"))?;
+    match tokio::time::timeout(SELF_TEST, child.wait_with_output()).await {
+        Ok(Ok(output)) if output.status.success() => Ok(()),
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let last = stderr.lines().last().unwrap_or("no reason given");
+            Err(format!("the new program failed its own check: {last}"))
+        }
+        Ok(Err(error)) => Err(format!("the new program does not run: {error}")),
+        Err(_) => Err("the new program's own check did not finish".to_owned()),
+    }
+}
+
+/// What is remembered while a new program is on probation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    pub from: String,
+    pub to: String,
+    pub starts: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+}
+
+fn marker_path(state: &Path) -> PathBuf {
+    state.join("update.json")
+}
+
+pub fn previous_path(exe: &Path) -> PathBuf {
+    exe.with_extension("previous")
+}
+
+impl Marker {
+    #[must_use]
+    pub fn load(state: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(marker_path(state)).ok()?).ok()
+    }
+
+    pub fn save(&self, state: &Path) -> std::io::Result<()> {
+        write_private(
+            &marker_path(state),
+            &serde_json::to_vec(self).expect("serialisable"),
+        )
+    }
+
+    pub fn clear(state: &Path) {
+        let _ = std::fs::remove_file(marker_path(state));
+    }
+
+    /// Whether the new program has had its chance.
+    #[must_use]
+    pub fn expired(&self, now: OffsetDateTime) -> bool {
+        self.starts > MAX_STARTS || now - self.since > PROBATION
+    }
+}
+
+/// Puts the new program in the old one's place, keeping the old one beside
+/// it, and notes that the new one is on probation.
+pub fn swap(exe: &Path, new: &Path, state: &Path, from: &str, to: &str) -> Result<(), String> {
+    let previous = previous_path(exe);
+    std::fs::copy(exe, &previous)
+        .map_err(|error| format!("cannot keep the old program: {error}"))?;
+    let marker = Marker {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        starts: 0,
+        since: OffsetDateTime::now_utc(),
+    };
+    marker
+        .save(state)
+        .map_err(|error| format!("cannot note the update: {error}"))?;
+    if let Err(error) = std::fs::rename(new, exe) {
+        Marker::clear(state);
+        return Err(format!("cannot put the new program in place: {error}"));
+    }
+    Ok(())
+}
+
+/// Puts the old program back.
+pub fn roll_back(exe: &Path) -> Result<(), String> {
+    let previous = previous_path(exe);
+    let staged = exe.with_extension("rollback");
+    std::fs::copy(&previous, &staged)
+        .map_err(|error| format!("the old program is gone: {error}"))?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+        .and_then(|()| std::fs::rename(&staged, exe))
+        .map_err(|error| format!("cannot put the old program back: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Mode;
+    use pilottree_proto::enrollment::EnrollmentCode;
+
+    const SERVER_SECRET: [u8; 32] = [5; 32];
+    const RELEASE_SECRET: [u8; 32] = [6; 32];
+
+    fn identity() -> Identity {
+        let code = EnrollmentCode {
+            server_key: [9; 32],
+            secret: "abcdefghijklmnopqrstuvwx".to_owned(),
+        };
+        let mut identity = Identity::new("https://tree.example.com", &code.to_string()).unwrap();
+        identity.update_key = Some(pilottree_proto::encode_key(&update::public_key(
+            &SERVER_SECRET,
+        )));
+        identity
+    }
+
+    fn offer(version: &str, secret: &[u8; 32]) -> (Manifest, String) {
+        let manifest = Manifest::of(version, &pilottree_proto::target(), b"a newer program");
+        let signature = update::sign(secret, &manifest);
+        (manifest, signature)
+    }
+
+    fn auto() -> Config {
+        let mut config = Config::default();
+        config.updates.mode = Mode::Auto;
+        config
+    }
+
+    #[test]
+    fn an_offer_is_taken_only_when_everything_about_it_is_right() {
+        let (manifest, signature) = offer("1.1.0", &SERVER_SECRET);
+        let ok = |config: &Config, mode, manifest: &Manifest, signature: &str| {
+            consider(config, &identity(), mode, "1.0.0", manifest, signature)
+        };
+        assert_eq!(ok(&auto(), UpdateMode::Auto, &manifest, &signature), Ok(()));
+
+        // The machine has not allowed it.
+        assert!(ok(&Config::default(), UpdateMode::Off, &manifest, &signature).is_err());
+        // Signed by someone else, or not what was signed.
+        let (_, forged) = offer("1.1.0", &[7; 32]);
+        assert!(ok(&auto(), UpdateMode::Auto, &manifest, &forged).is_err());
+        let mut altered = manifest.clone();
+        altered.sha256 = Manifest::of("", "", b"something else").sha256;
+        assert!(ok(&auto(), UpdateMode::Auto, &altered, &signature).is_err());
+        // Not newer: the same version, or an older one, however well signed.
+        for version in ["1.0.0", "0.9.0"] {
+            let (manifest, signature) = offer(version, &SERVER_SECRET);
+            assert!(
+                ok(&auto(), UpdateMode::Auto, &manifest, &signature).is_err(),
+                "{version}"
+            );
+        }
+        // For another kind of machine.
+        let mut manifest = Manifest::of("1.1.0", "sparc-plan9", b"a newer program");
+        let signature = update::sign(&SERVER_SECRET, &manifest);
+        assert!(ok(&auto(), UpdateMode::Auto, &manifest, &signature).is_err());
+        // Implausibly large.
+        manifest.target = pilottree_proto::target();
+        manifest.size = MAX_PROGRAM + 1;
+        let signature = update::sign(&SERVER_SECRET, &manifest);
+        assert!(ok(&auto(), UpdateMode::Auto, &manifest, &signature).is_err());
+    }
+
+    #[test]
+    fn a_machine_that_names_its_signers_does_not_take_the_servers_word() {
+        let mut config = auto();
+        config.updates.trusted_keys = vec![pilottree_proto::encode_key(&update::public_key(
+            &RELEASE_SECRET,
+        ))];
+        let (manifest, by_server) = offer("1.1.0", &SERVER_SECRET);
+        let (_, by_release) = offer("1.1.0", &RELEASE_SECRET);
+        let check = |signature: &str| {
+            consider(
+                &config,
+                &identity(),
+                UpdateMode::Auto,
+                "1.0.0",
+                &manifest,
+                signature,
+            )
+        };
+        assert!(check(&by_server).is_err());
+        assert_eq!(check(&by_release), Ok(()));
+    }
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pt-agent-update-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_download_must_be_exactly_what_was_signed() {
+        let dir = scratch();
+        let exe = dir.join("pt-agent");
+        let program = b"a newer program";
+        let manifest = Manifest::of("1.1.0", &pilottree_proto::target(), program);
+        let piece = |bytes: &[u8]| data_encoding::BASE64.encode(bytes);
+
+        let mut download = Download::start(&exe, manifest.clone()).unwrap();
+        assert!(matches!(
+            download.accept("1.1.0", 0, &piece(&program[..7]), false),
+            Ok(Progress::More(7))
+        ));
+        // A piece out of order, or of another version.
+        assert!(
+            download
+                .accept("1.1.0", 0, &piece(&program[..7]), false)
+                .is_err()
+        );
+        assert!(
+            download
+                .accept("1.2.0", 7, &piece(&program[7..]), true)
+                .is_err()
+        );
+        assert!(matches!(
+            download.accept("1.1.0", 7, &piece(&program[7..]), true),
+            Ok(Progress::Complete)
+        ));
+        let mode = std::fs::metadata(&download.path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
+        assert_eq!(std::fs::read(&download.path).unwrap(), program);
+
+        // The right size, the wrong content.
+        let mut download = Download::start(&exe, manifest.clone()).unwrap();
+        assert!(
+            download
+                .accept("1.1.0", 0, &piece(b"a newer progran"), true)
+                .is_err()
+        );
+        // Too much, too little, never ending.
+        let mut download = Download::start(&exe, manifest.clone()).unwrap();
+        assert!(
+            download
+                .accept("1.1.0", 0, &piece(b"a newer program and more"), true)
+                .is_err()
+        );
+        let mut download = Download::start(&exe, manifest.clone()).unwrap();
+        assert!(
+            download
+                .accept("1.1.0", 0, &piece(&program[..7]), true)
+                .is_err()
+        );
+        let mut download = Download::start(&exe, manifest).unwrap();
+        assert!(download.accept("1.1.0", 0, "", false).is_err());
+        download.discard();
+        assert!(!exe.with_extension("new").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_old_program_is_kept_and_can_be_put_back() {
+        let dir = scratch();
+        let exe = dir.join("pt-agent");
+        let new = dir.join("pt-agent.new");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&new, b"new").unwrap();
+
+        swap(&exe, &new, &dir, "1.0.0", "1.1.0").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(previous_path(&exe)).unwrap(), b"old");
+        let mut marker = Marker::load(&dir).unwrap();
+        assert_eq!(
+            (marker.from.as_str(), marker.to.as_str(), marker.starts),
+            ("1.0.0", "1.1.0", 0)
+        );
+
+        // On probation until it has started too often or taken too long.
+        let now = marker.since;
+        assert!(!marker.expired(now + time::Duration::minutes(2)));
+        assert!(marker.expired(now + time::Duration::minutes(4)));
+        marker.starts = MAX_STARTS;
+        assert!(!marker.expired(now));
+        marker.starts = MAX_STARTS + 1;
+        assert!(marker.expired(now));
+
+        roll_back(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        Marker::clear(&dir);
+        assert_eq!(Marker::load(&dir), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

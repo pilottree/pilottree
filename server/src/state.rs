@@ -5,10 +5,12 @@ use std::sync::Arc;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
+use crate::agents::{Hub, Programs};
 use crate::authz::SnapshotCache;
 use crate::config::Config;
 use crate::crypto::{MasterKey, Passwords};
 use crate::error::ApiResult;
+use crate::keys::ServerKeys;
 
 /// Where the time comes from; a test supplies its own.
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
@@ -18,6 +20,12 @@ pub struct Inner {
     pub config: Config,
     pub master_key: MasterKey,
     pub passwords: Passwords,
+    /// The key agents know the server by, and the one it signs with.
+    pub keys: ServerKeys,
+    /// The agents connected to this process.
+    pub agents: Hub,
+    /// The agent programs this server can hand out.
+    pub programs: Programs,
     /// For passkeys. `None` where a browser would refuse them anyway: the
     /// console must be reached over HTTPS (or on `localhost`), at a host name.
     pub webauthn: Option<webauthn_rs::Webauthn>,
@@ -42,16 +50,21 @@ impl AppState {
         pool: PgPool,
         config: Config,
         master_key: MasterKey,
+        keys: ServerKeys,
         passwords: Passwords,
         clock: Clock,
     ) -> Self {
         let started_at = clock();
         let webauthn = relying_party(&config.public_origin);
+        let programs = Programs::load(config.agent_dir.as_deref(), &keys.signing);
         Self(Arc::new(Inner {
             pool,
             config,
             master_key,
             passwords,
+            keys,
+            agents: Hub::default(),
+            programs,
             webauthn,
             snapshots: SnapshotCache::default(),
             clock,
@@ -66,6 +79,14 @@ impl AppState {
         let now = (self.clock)();
         now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
             .expect("a valid nanosecond")
+    }
+
+    /// The same server, holding other agent programs. For tests of updating.
+    #[must_use]
+    pub fn with_programs(self, programs: Programs) -> Self {
+        let inner =
+            Arc::try_unwrap(self.0).unwrap_or_else(|_| panic!("the state is shared already"));
+        Self(Arc::new(Inner { programs, ..inner }))
     }
 
     /// The snapshot to decide read requests against.

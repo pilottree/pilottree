@@ -29,6 +29,18 @@ pub struct Settings {
     /// `review`: a shared-memory entry waits for a person. `auto`: it takes
     /// effect at once and can be revoked. (Used from M5.)
     pub memory_approval: String,
+    /// How often an agent says it is there, and reports its machine.
+    pub agent_heartbeat_seconds: i64,
+    pub agent_inventory_seconds: i64,
+    /// How long an agent may be away before the node's managers are told.
+    pub agent_offline_minutes: i64,
+    /// How long an updated agent must stay connected before the next one
+    /// is updated.
+    pub agent_update_confirm_seconds: i64,
+    /// A backup every so many hours; 0 for none.
+    pub backup_interval_hours: i64,
+    /// How many scheduled backups are kept.
+    pub backup_keep: i64,
 }
 
 impl Default for Settings {
@@ -42,6 +54,12 @@ impl Default for Settings {
             password_min_length: 12,
             invite_hours: 72,
             memory_approval: "review".to_owned(),
+            agent_heartbeat_seconds: 15,
+            agent_inventory_seconds: 60,
+            agent_offline_minutes: 2,
+            agent_update_confirm_seconds: 60,
+            backup_interval_hours: 0,
+            backup_keep: 7,
         }
     }
 }
@@ -80,6 +98,27 @@ impl Settings {
         range("lockout_minutes", self.lockout_minutes, 1, 24 * 60)?;
         range("password_min_length", self.password_min_length, 12, 128)?;
         range("invite_hours", self.invite_hours, 1, 30 * 24)?;
+        range(
+            "agent_heartbeat_seconds",
+            self.agent_heartbeat_seconds,
+            1,
+            300,
+        )?;
+        range(
+            "agent_inventory_seconds",
+            self.agent_inventory_seconds,
+            5,
+            3600,
+        )?;
+        range("agent_offline_minutes", self.agent_offline_minutes, 1, 1440)?;
+        range(
+            "agent_update_confirm_seconds",
+            self.agent_update_confirm_seconds,
+            0,
+            3600,
+        )?;
+        range("backup_interval_hours", self.backup_interval_hours, 0, 720)?;
+        range("backup_keep", self.backup_keep, 1, 365)?;
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {
             return Err(ApiError::bad_request(
                 "invalid_setting",

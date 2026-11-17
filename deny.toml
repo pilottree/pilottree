@@ -19,6 +19,12 @@ allow = [
     "BSD-3-Clause",
     "Unicode-3.0",
     "Zlib",
+    # As permissive as MIT: the TLS library the agent connects with (ring,
+    # rustls-webpki).
+    "ISC",
+    # A permissive licence for data: the list of certificate authorities
+    # built into the agent (webpki-roots).
+    "CDLA-Permissive-2.0",
     # File-level copyleft: changes to an MPL file stay MPL, the program using
     # it does not. Accepted by the owner for the WebAuthn library (decision 0008).
     "MPL-2.0",

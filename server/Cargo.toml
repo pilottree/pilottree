@@ -16,8 +16,9 @@ path = "src/main.rs"
 
 [dependencies]
 pilottree-core = { path = "../core" }
+pilottree-proto = { path = "../proto" }
 argon2 = "0.6"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 chacha20poly1305 = "0.11"
 data-encoding = "2"
 getrandom = "0.4"
@@ -39,6 +40,8 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 
 [dev-dependencies]
+# A real agent, run against the server in its tests.
+pilottree-agent = { path = "../agent" }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 # A passkey in software, to sign in with in the tests.

@@ -445,6 +445,18 @@ pub async fn delete_node(
             "delete or move the nodes below it first",
         ));
     }
+    // A machine with an agent on it is not removed from under the agent.
+    let agents: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent WHERE node_id = $1 AND status <> 'revoked'")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if agents > 0 {
+        return Err(ApiError::conflict(
+            "has_agent",
+            "revoke the agent on this node first",
+        ));
+    }
     let grants: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM node_grant WHERE node_id = $1 AND revoked_at IS NULL",
     )
@@ -695,10 +707,11 @@ pub async fn delete_environment(
 /// What kinds of node, edge, capability and event exist.
 pub async fn registry(State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
     let pool = &state.pool;
-    let node_types =
-        sqlx::query("SELECT key, source, icon, root, allowed_parents FROM node_type ORDER BY key")
-            .fetch_all(pool)
-            .await?;
+    let node_types = sqlx::query(
+        "SELECT key, source, icon, root, allowed_parents, hosts_agent FROM node_type ORDER BY key",
+    )
+    .fetch_all(pool)
+    .await?;
     let edge_types = sqlx::query("SELECT key, source, color FROM edge_type ORDER BY key")
         .fetch_all(pool)
         .await?;
@@ -716,6 +729,7 @@ pub async fn registry(State(state): State<AppState>) -> ApiResult<axum::Json<Val
             "icon": row.get::<Option<String>, _>("icon"),
             "root": row.get::<bool, _>("root"),
             "allowed_parents": row.get::<Option<Vec<String>>, _>("allowed_parents"),
+            "hosts_agent": row.get::<bool, _>("hosts_agent"),
         })).collect::<Vec<_>>(),
         "edge_types": edge_types.iter().map(|row| json!({
             "key": row.get::<String, _>("key"),

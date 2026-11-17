@@ -3,6 +3,7 @@
 mod harness;
 
 mod admin;
+mod agents;
 mod extensions;
 mod grants;
 mod passkeys;

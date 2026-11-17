@@ -1,6 +1,7 @@
 //! The API: every route, with the policy that says who may call it.
 
 pub mod admin;
+pub mod agents;
 pub mod audit;
 pub mod auth;
 pub mod grants;
@@ -107,6 +108,18 @@ pub fn api() -> Api {
         .route("DELETE", "/api/v1/roles/{id}",                      SignedIn, REAUTH, "Delete a project role (project owner)", grants::delete_role)
         .route("POST",   "/api/v1/roles/{id}/members",              SignedIn, REAUTH, "Add someone to a project role (project owner)", grants::add_role_member)
         .route("DELETE", "/api/v1/roles/{id}/members/{account}",    SignedIn, REAUTH, "Remove someone from a project role (project owner)", grants::remove_role_member)
+        // Agents
+        .route("GET",    "/agent/v1",                               Public,   NO, "Where an agent connects (a WebSocket; the agent's key is checked inside)", agents::connect)
+        .route("GET",    "/agent/v1/programs",                      Public,   NO, "The agent programs this server hands out", agents::programs)
+        .route("GET",    "/agent/v1/programs/{target}",             Public,   NO, "Download the agent program for a kind of machine", agents::download)
+        .route("GET",    "/api/v1/agents",                          SignedIn, NO, "The agents on nodes the caller may see", agents::list)
+        .route("GET",    "/api/v1/nodes/{id}/agent",                SignedIn, NO, "A node's agent and what it last reported (view)", agents::of_node)
+        .route("POST",   "/api/v1/nodes/{id}/agent",                SignedIn, REAUTH, "Prepare a place for an agent and issue an enrolment code (node.manage)", agents::enroll)
+        .route("DELETE", "/api/v1/agents/{id}",                     SignedIn, REAUTH, "Revoke an agent (node.manage)", agents::revoke)
+        .route("POST",   "/api/v1/agents/{id}/refresh",             SignedIn, NO, "Ask an agent for its inventory now (view)", agents::refresh)
+        .route("GET",    "/api/v1/admin/agents",                    Platform, NO, "Every agent, and the programs the server can offer", agents::admin_list)
+        .route("POST",   "/api/v1/admin/agents/update",             Platform, REAUTH, "Start bringing agents to the newest version", agents::start_rollout)
+        .route("POST",   "/api/v1/admin/agents/update/cancel",      Platform, NO, "Take back updates not offered yet", agents::cancel_rollout)
         // Audit
         .route("GET",    "/api/v1/events",                          SignedIn, NO, "The history of a node and below (audit.read)", audit::events)
 }

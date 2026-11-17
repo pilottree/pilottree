@@ -1,0 +1,16 @@
+//! PilotTree's agent: the program on each managed machine. It reports what
+//! is on the machine to the server it enrolled with, over a channel in
+//! which each proves its key to the other, and does nothing the machine's
+//! own configuration does not allow.
+//!
+//! The program is `pt-agent` (`main.rs`); this library is the same code,
+//! so that the server's tests can run a real agent against a real server.
+
+pub mod agent;
+pub mod config;
+pub mod identity;
+pub mod install;
+pub mod inventory;
+pub mod link;
+pub mod spool;
+pub mod update;

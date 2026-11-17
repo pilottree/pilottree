@@ -67,12 +67,18 @@ pub async fn append(
     let origin = permit.origin();
     let id = Uuid::new_v4();
     let via = origin.via.as_str();
+    // An agent is an actor of its own kind; the two are never both set.
+    let (actor_type, actor) = match (origin.agent, origin.actor) {
+        (Some(agent), _) => ("agent", Some(agent)),
+        (None, Some(account)) => ("account", Some(account)),
+        (None, None) => ("system", None),
+    };
     let hash = chain_hash(
         seq,
         id,
         at,
         kind,
-        origin.actor,
+        actor,
         via,
         node,
         &payload,
@@ -89,8 +95,8 @@ pub async fn append(
     .bind(id)
     .bind(at)
     .bind(kind)
-    .bind(if origin.actor.is_some() { "account" } else { "system" })
-    .bind(origin.actor)
+    .bind(actor_type)
+    .bind(actor)
     .bind(via)
     .bind(node)
     .bind(sqlx::types::Json(&payload))
