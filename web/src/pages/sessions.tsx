@@ -11,6 +11,7 @@ import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select,
 import { bytes } from "./agent";
 import { LinkToWork } from "./delivery";
 import { ApprovalsBrief } from "./operations";
+import { HandOver, type Handover, type HomeKnowledge, HomeKnowledgeCards, HandoverPage } from "./memory";
 import { type SessionExtras, SessionWork } from "./timeline";
 
 export interface Session {
@@ -44,7 +45,10 @@ export interface Session {
   archived_at: string | null;
   purging: boolean;
   purge_error: string | null;
-  can: { attach: boolean; watch: boolean; start: boolean; stop: boolean; archive: boolean; purge: boolean; configure: boolean; deliver?: boolean; preview?: boolean };
+  can: { attach: boolean; watch: boolean; start: boolean; stop: boolean; archive: boolean; purge: boolean; configure: boolean; deliver?: boolean; preview?: boolean; hand_over?: boolean };
+  /** Its work handed to someone, and the work it carries on. */
+  handover?: { id: string; state: string; to: string | null; taken_by: string | null; error: string } | null;
+  carries_on?: { id: string; from: string; session_name: string } | null;
 }
 
 interface Setup {
@@ -92,7 +96,7 @@ export function StateBadge({ session }: { session: Pick<Session, "state" | "mach
 
 // ── one's own page ──────────────────────────────────────────────────────
 
-interface Home {
+interface Home extends HomeKnowledge {
   sessions: {
     id: string;
     name: string;
@@ -210,6 +214,7 @@ export function HomePage() {
           </table>
         )}
       </section>
+      <HomeKnowledgeCards home={home.data} />
       {home.data.deliveries_for_me.length > 0 && (
         <section className="card request" data-testid="deliveries-for-me">
           <h2>{t("home.deliveriesForMe")}</h2>
@@ -335,13 +340,20 @@ export function SessionsTab({ node, canManage }: { node: { id: string; name?: st
   );
 }
 
-function NewSession(props: { node: { id: string; name?: string }; options: Options; onClose: () => void; onStarted: (session: Session) => void }) {
+function NewSession(props: {
+  node: { id: string; name?: string };
+  options: Options;
+  /** The work it carries on: it begins at that branch. */
+  handover?: Handover;
+  onClose: () => void;
+  onStarted: (session: Session) => void;
+}) {
   const { t } = useI18n();
   const { options } = props;
   const [agent, setAgent] = useState(options.machines.find((machine) => machine.online)?.agent_id ?? options.machines[0]?.agent_id ?? "");
   const machine = options.machines.find((candidate) => candidate.agent_id === agent);
   const [runtime, setRuntime] = useState(machine?.runtimes[0]?.key ?? "");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(props.handover?.session.name ?? "");
   const [base, setBase] = useState("");
   const { run, busy, error } = useAction();
   const setup = options.setup?.definition;
@@ -351,7 +363,7 @@ function NewSession(props: { node: { id: string; name?: string }; options: Optio
     if (!runtimes.some((candidate) => candidate.key === runtime)) setRuntime(runtimes[0]?.key ?? "");
   };
   return (
-    <Dialog title={t("session.new")} onClose={props.onClose} wide>
+    <Dialog title={props.handover ? t("handover.take") : t("session.new")} onClose={props.onClose} wide>
       {options.machines.length === 0 ? (
         <>
           <p>{t("session.noMachine")}</p>
@@ -364,7 +376,7 @@ function NewSession(props: { node: { id: string; name?: string }; options: Optio
           onSubmit={async (event) => {
             event.preventDefault();
             let started: Session | undefined;
-            const body = { node_id: props.node.id, agent_id: agent, name, runtime, base };
+            const body = { node_id: props.node.id, agent_id: agent, name, runtime, base, handover: props.handover?.id ?? null };
             if (await run(async () => (started = await post<Session>("/api/v1/sessions", body))) && started) props.onStarted(started);
           }}
         >
@@ -384,7 +396,8 @@ function NewSession(props: { node: { id: string; name?: string }; options: Optio
           <Field label={t("session.runtime")}>
             <Select value={runtime} onChange={setRuntime} options={(machine?.runtimes ?? []).map((candidate) => ({ value: candidate.key, label: candidate.name }))} />
           </Field>
-          {setup?.repository_url && (
+          {props.handover && <p className="hint">{t("handover.startsAt", { branch: props.handover.branch, name: props.handover.from.name })}</p>}
+          {setup?.repository_url && !props.handover && (
             <Field label={t("session.base")} hint={t("session.baseHint", { branch: setup.default_branch || t("session.defaultBranch") })}>
               <TextInput value={base} onChange={setBase} />
             </Field>
@@ -663,6 +676,7 @@ export function SessionPage({ id }: { id: string }) {
           {shown.name} <StateBadge session={shown} />
         </h1>
         <div className="actions wrap">
+          {shown.can.hand_over && <HandOver session={shown} state={shown.handover ?? null} onChanged={session.reload} />}
           {shown.mine && <LinkToWork kind="session" id={shown.id} onLinked={session.reload} />}
           {shown.can.configure && <Button onClick={() => setRenaming(true)}>{t("session.settings")}</Button>}
           <SessionActions session={shown} onChanged={session.reload} />
@@ -689,6 +703,16 @@ export function SessionPage({ id }: { id: string }) {
         {shown.disk_bytes !== null && <> · {bytes(shown.disk_bytes)}</>}
         {!shown.mine && mode === "watch" && <> · {t("session.watching")}</>}
       </p>
+      {shown.carries_on && (
+        <p className="hint" data-testid="carries-on">
+          {t("handover.carriesOn", { name: shown.carries_on.from, session: shown.carries_on.session_name })} <Link to={`/handover/${shown.carries_on.id}`}>{t("handover.whereItStood")}</Link>
+        </p>
+      )}
+      {!shown.can.hand_over && shown.handover && ["sending", "ready", "failed"].includes(shown.handover.state) && (
+        <p className="hint">
+          <Link to={`/handover/${shown.handover.id}`}>{label(t, "handover.state", shown.handover.state)}</Link>
+        </p>
+      )}
       {shown.detail && <p className={shown.state === "failed" ? "error" : "hint"}>{shown.detail}</p>}
       {mode ? (
         <TerminalView key={`${shown.id}-${mode}`} session={shown.id} mode={mode} />
@@ -701,6 +725,17 @@ export function SessionPage({ id }: { id: string }) {
       {renaming && <SessionSettings session={shown} onClose={() => setRenaming(false)} onSaved={session.reload} />}
     </div>
   );
+}
+
+/** A handover, and — for whoever takes it — the session that carries it on. */
+export function TakeHandoverPage({ id }: { id: string }) {
+  return <HandoverPage id={id} take={(handover, onClose) => <TakeHandover handover={handover} onClose={onClose} />} />;
+}
+
+function TakeHandover({ handover, onClose }: { handover: Handover; onClose: () => void }) {
+  const options = useLoad(() => get<Options>(`/api/v1/sessions/options?node=${handover.node.id}`), [handover.node.id]);
+  if (!options.data) return <Loading of={options} />;
+  return <NewSession node={handover.node} options={options.data} handover={handover} onClose={onClose} onStarted={(session) => navigate(`/session/${session.id}`)} />;
 }
 
 function terminalAbsent(t: Translate, session: Session): string {

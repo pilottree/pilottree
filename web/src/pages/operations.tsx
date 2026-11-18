@@ -65,6 +65,7 @@ export interface Operation {
   exit_code: number | null;
   refused_by: "machine" | "server" | null;
   truncated: boolean;
+  output_expired_at?: string | null;
   deployment_id: string | null;
   step: string | null;
   can: { decide: boolean; cancel: boolean };
@@ -178,6 +179,11 @@ function Output({ op }: { op: Operation }) {
         </>
       )}
       {op.truncated && <p className="hint">{t("op.truncated")}</p>}
+      {op.output_expired_at && (
+        <p className="hint">
+          {t("op.outputExpired")} <Time at={op.output_expired_at} />
+        </p>
+      )}
       {!stdout && !stderr && content == null && !OPEN.includes(op.state) && <p className="muted">{t("op.noOutput")}</p>}
     </>
   );

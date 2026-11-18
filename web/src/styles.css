@@ -981,3 +981,37 @@ textarea.rules {
   white-space: pre;
   overflow-x: auto;
 }
+
+/* The shared memory, manuals, handovers */
+pre.prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  margin: 0.5rem 0;
+  max-width: 80ch;
+}
+
+.badge.memory-proposed,
+.badge.handover-ready,
+.badge.handover-sending,
+.badge.warn {
+  background: var(--approval-bg);
+  color: var(--warn);
+}
+
+.badge.memory-revoked,
+.badge.memory-stale,
+.badge.handover-withdrawn,
+.badge.handover-failed {
+  color: var(--muted);
+}
+
+.badge.memory-active,
+.badge.handover-taken {
+  background: var(--allow-bg);
+  color: var(--ok);
+}
+
+code.path {
+  margin-right: 0.4rem;
+}

@@ -6,6 +6,7 @@ import { type Subjects, type Tree, del, get, patch, post, put } from "../api";
 import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { OutcomeBadge, Patch, RiskTags, Timeline, VerifiedBadge, turnTitle } from "./timeline";
+import { ReleaseNotes } from "./memory";
 
 interface DeliveryRow {
   id: string;
@@ -47,6 +48,7 @@ interface Delivery extends DeliveryRow {
   file_list: { path: string; status: string; added: number; removed: number; binary: boolean }[];
   patch?: string;
   patch_truncated: boolean;
+  content_expired_at?: string | null;
   turns: { id: string; number: number; title: string; category: string; outcome: "done" | "failed" | "interrupted"; reverted: boolean; files: number; added: number; removed: number; risk: string[]; verified: "passed" | "failed" | "none"; ended_at: string }[];
   work_items: { id: string; title: string }[];
 }
@@ -329,7 +331,15 @@ export function DeliveryPage({ id }: { id: string }) {
                 </li>
               ))}
             </ul>
-            {delivery.can_read ? <Patch text={delivery.patch ?? ""} truncated={delivery.patch_truncated} /> : <p className="hint">{t("turn.notReadable")}</p>}
+            {delivery.content_expired_at ? (
+              <p className="hint">
+                {t("turn.contentExpired")} <Time at={delivery.content_expired_at} />
+              </p>
+            ) : delivery.can_read ? (
+              <Patch text={delivery.patch ?? ""} truncated={delivery.patch_truncated} />
+            ) : (
+              <p className="hint">{t("turn.notReadable")}</p>
+            )}
           </>
         )}
       </section>
@@ -517,7 +527,9 @@ export function VersionChanges({ node }: { node: { id: string } }) {
       {asked && <Loading of={between} />}
       {asked && between.data && (
         <>
-          <p className="hint">{between.data.by_commit ? t("versions.byCommit") : t("versions.byTime")}</p>
+          <p className="hint">
+            {between.data.by_commit ? t("versions.byCommit") : t("versions.byTime")} <ReleaseNotes node={node.id} from={asked.from} to={asked.to} />
+          </p>
           {between.data.deliveries.length === 0 ? (
             <p className="muted">{t("versions.none")}</p>
           ) : (

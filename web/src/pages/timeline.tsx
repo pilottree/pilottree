@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { type EventRow, get, post } from "../api";
 import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, useAction, useLoad, usePoll } from "../ui";
+import { TurnMemory } from "./memory";
 
 export interface TurnRow {
   kind: "turn";
@@ -69,6 +70,8 @@ interface Turn extends TurnRow {
   patch_truncated?: boolean;
   step_list?: Step[];
   operations: { id: string; node_name: string; capability: string; state: string; summary: string | null }[];
+  memory?: { id: string; kind: string; summary: string; status: string; written: boolean }[];
+  content_expired_at?: string | null;
   previous: string | null;
   next: string | null;
   delivery?: { id: string; title: string; state: string; commit: string } | null;
@@ -614,6 +617,11 @@ export function TurnPage({ id }: { id: string }) {
         {turn.suspected.length > 0 && <span className="badge production">{t("turn.suspectedKinds", { kinds: turn.suspected.map((kind) => label(t, "suspected", kind)).join(", ") })}</span>}
         {turn.redacted && <span className="badge">{t("turn.redacted")}</span>}
       </p>
+      {turn.content_expired_at && (
+        <p className="hint" data-testid="content-expired">
+          {t("turn.contentExpired")} <Time at={turn.content_expired_at} />
+        </p>
+      )}
       {turn.outcome === "failed" && turn.detail && <p className="error">{turn.detail}</p>}
       {turn.reverted && (
         <p className="warning">
@@ -768,6 +776,7 @@ export function TurnPage({ id }: { id: string }) {
               <span className="badge">{label(t, "op.state", operation.state)}</span>
             </li>
           ))}
+          <TurnMemory entries={turn.memory ?? []} />
         </ul>
       </section>
       {redacting && <Redact turn={turn} onClose={() => setRedacting(false)} onDone={loaded.reload} />}

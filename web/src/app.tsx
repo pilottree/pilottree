@@ -9,7 +9,8 @@ import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "
 import { DeliveriesPage, DeliveryPage, WorkItemPage, WorkPage } from "./pages/delivery";
 import { ApprovalsPage, OperationPage, StopBar } from "./pages/operations";
 import { RolesPage } from "./pages/roles";
-import { HomePage, SessionPage } from "./pages/sessions";
+import { HomePage, SessionPage, TakeHandoverPage } from "./pages/sessions";
+import { MemoryEntryPage, MemoryPage } from "./pages/memory";
 import { TimelinePage, TurnPage } from "./pages/timeline";
 import { TreePage } from "./pages/tree";
 import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath, usePoll } from "./ui";
@@ -111,7 +112,7 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   };
 
   const links = [
-    { to: "/", label: t("nav.home"), on: section === "" || section === "session" },
+    { to: "/", label: t("nav.home"), on: section === "" || section === "session" || section === "handover" },
     {
       to: "/approvals",
       label: toDecide > 0 ? `${t("nav.approvals")} (${toDecide})` : t("nav.approvals"),
@@ -120,6 +121,7 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
     { to: "/timeline", label: t("nav.timeline"), on: section === "timeline" || section === "turn" },
     { to: "/deliveries", label: t("nav.deliveries"), on: section === "deliveries" || section === "delivery" },
     { to: "/work", label: t("nav.work"), on: section === "work" },
+    { to: "/memory", label: t("nav.memory"), on: section === "memory" },
     { to: "/tree", label: t("nav.tree"), on: section === "tree" || section === "node" },
     { to: "/roles", label: t("nav.roles"), on: section === "roles" },
     ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
@@ -178,6 +180,12 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <WorkItemPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "work" ? (
           <WorkPage />
+        ) : section === "memory" && path.split("/")[2] ? (
+          <MemoryEntryPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
+        ) : section === "memory" ? (
+          <MemoryPage />
+        ) : section === "handover" ? (
+          <TakeHandoverPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "" ? (
           <HomePage />
         ) : section === "session" ? (

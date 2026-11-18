@@ -13,7 +13,7 @@ const locales = Object.fromEntries(
 );
 
 // Keys built at run time, such as `event.${type}`: the prefix is what is checked.
-const dynamicPrefixes = ["admin.tab.", "account.tab.", "error.", "event.", "capability.", "nodeType.", "edgeType.", "effect.", "policy.", "policyHint.", "status.", "accountStatus.", "role.", "setting.", "settingHint.", "class.", "agent.status.", "fleet.state.", "backup.lock.", "backup.kind.", "session.state.", "op.state.", "op.kind.", "op.verb.", "risk.", "deploy.state.", "turn.state.", "turn.verified.", "turn.category.", "turn.step.", "turn.verifies.", "turn.file.", "suspected.", "delivery.state.", "delivery.show.", "delivery.decided.", "work.status.", "work.kind."];
+const dynamicPrefixes = ["admin.tab.", "account.tab.", "error.", "event.", "capability.", "nodeType.", "edgeType.", "effect.", "policy.", "policyHint.", "status.", "accountStatus.", "role.", "setting.", "settingHint.", "class.", "agent.status.", "fleet.state.", "backup.lock.", "backup.kind.", "session.state.", "op.state.", "op.kind.", "op.verb.", "risk.", "deploy.state.", "turn.state.", "turn.verified.", "turn.category.", "turn.step.", "turn.verifies.", "turn.file.", "suspected.", "delivery.state.", "delivery.show.", "delivery.decided.", "work.status.", "work.kind.", "memory.kind.", "memory.status.", "memory.action.", "memory.actionHint.", "memory.how.", "handover.state."];
 
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {

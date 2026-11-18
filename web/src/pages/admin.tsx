@@ -324,6 +324,8 @@ const NUMERIC_SETTINGS = [
   "approval_standing_hours",
   "delivery_wait_minutes",
   "preview_minutes",
+  "retention_content_days",
+  "retention_output_days",
 ];
 
 /** Settings that are rules, one a line. */

@@ -9,6 +9,7 @@ import { SecretsTab } from "./secrets";
 import { DeliveryTab, VersionChanges } from "./delivery";
 import { DeployTab, OperationsTab } from "./operations";
 import { SessionsTab } from "./sessions";
+import { MemoryTab } from "./memory";
 import { ActivityTab } from "./timeline";
 import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { type Agent, AgentTab } from "./agent";
@@ -109,6 +110,7 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
     { id: "activity", label: t("node.activity"), to: `${base}/activity` },
     { id: "sessions", label: t("node.sessions"), to: `${base}/sessions` },
     { id: "delivery", label: t("node.delivery"), to: `${base}/delivery` },
+    { id: "memory", label: t("node.memory"), to: `${base}/memory` },
     { id: "operations", label: t("node.operations"), to: `${base}/operations` },
     { id: "deploy", label: t("node.deploy"), to: `${base}/deploy` },
     { id: "secrets", label: t("node.secrets"), to: `${base}/secrets` },
@@ -128,6 +130,7 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       {current === "sessions" && <SessionsTab node={node} canManage={Boolean(node.can?.node_manage)} />}
       {current === "activity" && <ActivityTab node={node} me={context.session.account.id} />}
       {current === "delivery" && <DeliveryTab node={node} nodeName={(id) => context.byId.get(id)?.name ?? t("tree.hidden")} />}
+      {current === "memory" && <MemoryTab node={node} />}
       {current === "operations" && <OperationsTab node={node} />}
       {current === "deploy" && <DeployTab node={node} />}
       {current === "deploy" && <VersionChanges node={node} />}
