@@ -287,6 +287,14 @@ fn inside_a_session(args: &[String]) -> Option<ExitCode> {
             let adapter = args.get(2).map_or("", String::as_str);
             Some(ExitCode::from(launch::hook_tool(adapter, &input)))
         }
+        // Something happened in the conversation: what the runtime
+        // hands this on its standard input, for the record of the turn.
+        Some("hook") if args.get(1).map(String::as_str) == Some("event") => {
+            let mut input = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+            launch::hook_event(args.get(2).map_or("", String::as_str), &input);
+            Some(ExitCode::SUCCESS)
+        }
         Some("hook") => {
             launch::hook(args.get(1).map_or("", String::as_str));
             Some(ExitCode::SUCCESS)

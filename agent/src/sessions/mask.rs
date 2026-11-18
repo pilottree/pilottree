@@ -11,6 +11,18 @@ pub const MASK: &[u8] = b"********";
 /// everything else on the screen.
 const SHORTEST: usize = 6;
 
+/// A whole text with the secrets in it replaced.
+#[must_use]
+pub fn mask_text<S: AsRef<[u8]>>(secrets: &[S], text: &str) -> String {
+    if secrets.is_empty() {
+        return text.to_owned();
+    }
+    let mut masker = Masker::new(secrets);
+    let mut shown = masker.feed(text.as_bytes());
+    shown.extend(masker.flush());
+    String::from_utf8_lossy(&shown).into_owned()
+}
+
 pub struct Masker {
     /// Longest first, so that a secret containing another is hidden whole.
     secrets: Vec<Vec<u8>>,

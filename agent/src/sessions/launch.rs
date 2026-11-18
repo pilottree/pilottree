@@ -18,8 +18,11 @@ use std::time::Duration;
 
 use pilottree_proto::message::ToolError;
 use pilottree_proto::operation::Gate;
+use pilottree_proto::turn::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::turns::Event;
 
 pub const LAUNCH_FILE: &str = "launch.json";
 pub const ENV_SESSION: &str = "PILOTTREE_SESSION";
@@ -61,6 +64,13 @@ pub struct Report {
     /// The runtime calls PilotTree's tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<ToolCall>,
+    /// Something happened in the conversation, for the record of the turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<Event>,
+    /// The session waits, on this connection, until the agent has taken
+    /// the event in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
 }
 
 /// A call as the runtime's protocol writes it: `tools/list` or
@@ -92,6 +102,9 @@ pub struct CallReply {
 /// for a person's approval; the server answers "still waiting" well before.
 const CALL_TIMEOUT: Duration = Duration::from_secs(35 * 60);
 const GATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest the start of a turn waits for the agent to have noted
+/// where the working directory stood. Past it the runtime goes on.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn read(dir: &Path) -> Result<Launch, String> {
     let path = dir.join(LAUNCH_FILE);
@@ -193,6 +206,37 @@ pub fn hook(state: &str) {
     let _ = stream.write_all(&line);
 }
 
+/// Tells the agent something happened in the conversation, and with it
+/// what the session is doing now. Never fails: the record of a turn must
+/// not be in the runtime's way.
+pub fn tell(event: Event, state: Option<&str>, wait: bool) {
+    let report = Report {
+        state: state.unwrap_or_default().to_owned(),
+        event: Some(event),
+        wait,
+        ..Report::default()
+    };
+    let Ok(mut stream) = ask(report, EVENT_TIMEOUT) else {
+        return;
+    };
+    if wait {
+        // Any answer, or none in time: the runtime goes on.
+        let mut line = String::new();
+        let _ = BufReader::new(&mut stream).read_line(&mut line);
+    }
+}
+
+/// The command a runtime runs when something happens in a conversation:
+/// reads what the runtime hands it and passes on what its adapter makes
+/// of that. What the adapter does not know is not an error.
+pub fn hook_event(adapter: &str, input: &str) {
+    let Some(heard) = super::runtime::adapter(adapter).and_then(|adapter| adapter.heard(input))
+    else {
+        return;
+    };
+    tell(heard.event, heard.state, heard.wait);
+}
+
 /// Sends a question to the agent and returns the connection its answer
 /// will come on.
 fn ask(question: Report, wait: Duration) -> Result<UnixStream, String> {
@@ -280,7 +324,9 @@ const MCP_REVISIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "202
 const MCP_INSTRUCTIONS: &str = "PilotTree's tools act on the machines and services of this project. \
 Every call is checked against what the owner of this session is allowed and the AI policy of the node it is about. \
 A call that needs a person's approval waits for it: say plainly, in `reason`, what it is for. \
-`node_list` shows what you may act on.";
+`node_list` shows what you may act on. \
+PilotTree keeps a record of each turn of this conversation. Before you finish a turn in which you did something, \
+call `turn_describe` once with a one-line title of what the turn was for and its category.";
 
 fn write_line(out: &Mutex<std::io::Stdout>, message: &Value) {
     let mut out = out
@@ -505,11 +551,19 @@ fn fake_log(conversation: &str) -> PathBuf {
 /// work SECONDS    be busy for a while
 /// ask             wait for an approval (the next line)
 /// tool NAME       use one of the runtime's own tools, as policy allows
+/// write PATH TEXT write a file in the working directory, as policy allows
+/// run COMMAND     run a command by `sh -c`, as policy allows
 /// mcp TOOL JSON   call one of PilotTree's tools (`mcp list` names them)
+/// describe CATEGORY TITLE   say what this turn is for
+/// fail            end this turn as a runtime that cannot go on does
+/// stall           end this line without saying the turn ended, as a
+///                 runtime that was interrupted does
 /// exit            end
 /// ```
 ///
-/// Anything else is echoed.
+/// Anything else is echoed. Every line is a turn: it tells the agent of
+/// the instruction, of each tool it used and of the end, as a real
+/// runtime's hooks do.
 pub fn fake_runtime(conversation: &str) {
     let log = fake_log(conversation);
     if let Some(parent) = log.parent() {
@@ -533,7 +587,13 @@ pub fn fake_runtime(conversation: &str) {
             let _ = writeln!(file, "{line}");
         }
     };
-    hook("idle");
+    tell(
+        Event::Started {
+            model: "stand-in".to_owned(),
+        },
+        Some("idle"),
+        false,
+    );
     print!("> ");
     let _ = std::io::stdout().flush();
     let stdin = std::io::stdin();
@@ -545,29 +605,79 @@ pub fn fake_runtime(conversation: &str) {
             let _ = std::io::stdout().flush();
             continue;
         }
-        hook("running");
+        if line == "exit" {
+            remember("you: exit");
+            break;
+        }
+        // A turn begins; the agent notes where the working directory
+        // stood before anything is changed.
+        tell(Event::Prompt { text: line.clone() }, Some("running"), true);
         remember(&format!("you: {line}"));
-        let answer = match line.split_once(' ').unwrap_or((line.as_str(), "")) {
-            ("exit", _) => break,
-            ("env", name) => format!("{name}={}", std::env::var(name.trim()).unwrap_or_default()),
-            ("work", seconds) => {
-                let seconds = seconds.trim().parse::<u64>().unwrap_or(1).min(600);
-                std::thread::sleep(Duration::from_secs(seconds));
-                format!("worked for {seconds} seconds")
-            }
-            ("ask", _) => {
-                hook("waiting_approval");
-                println!("may I? (answer on the next line)");
-                let reply = lines.next().and_then(Result::ok).unwrap_or_default();
-                hook("running");
-                format!("you answered: {}", reply.trim())
-            }
-            // A tool of its own: asked about first, exactly as a real
-            // runtime asks, and used only as the answer says.
-            ("tool", name) => match ask_gate(name.trim()) {
+        let mut ending = Ending::Stop;
+        // Several things in one turn: `write a.txt x && run cat a.txt`.
+        let answers: Vec<String> = line
+            .split(" && ")
+            .map(|command| fake_command(command.trim(), &mut lines, &mut ending))
+            .collect();
+        let answer = answers.join("\n");
+        println!("{answer}");
+        // What a variable held is not written down: only that it was asked.
+        if !line.starts_with("env ") {
+            remember(&format!("runtime: {answer}"));
+        }
+        match ending {
+            Ending::Stop => tell(Event::Stop { said: answer }, Some("idle"), false),
+            Ending::Failed => tell(
+                Event::Failed {
+                    error: "stand_in_failure".to_owned(),
+                    said: answer,
+                },
+                Some("idle"),
+                false,
+            ),
+            // A runtime that was interrupted says nothing of the turn; in
+            // time it says only that it waits.
+            Ending::Unsaid => {}
+        }
+        print!("> ");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// One command of the stand-in runtime; returns what it says of it.
+fn fake_command(
+    command: &str,
+    lines: &mut impl Iterator<Item = std::io::Result<String>>,
+    ending: &mut Ending,
+) -> String {
+    let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let rest = rest.trim();
+    match word {
+        "env" => format!("{rest}={}", std::env::var(rest).unwrap_or_default()),
+        "work" => {
+            let seconds = rest.parse::<u64>().unwrap_or(1).min(600);
+            std::thread::sleep(Duration::from_secs(seconds));
+            format!("worked for {seconds} seconds")
+        }
+        "ask" => {
+            hook("waiting_approval");
+            println!("may I? (answer on the next line)");
+            let reply = lines.next().and_then(Result::ok).unwrap_or_default();
+            hook("running");
+            format!("you answered: {}", reply.trim())
+        }
+        // A tool of its own: asked about first, exactly as a real
+        // runtime asks, and used only as the answer says.
+        "tool" | "write" | "run" => {
+            let tool = match word {
+                "write" => "Write",
+                "run" => "Bash",
+                _ => rest,
+            };
+            let allowed = match ask_gate(tool) {
                 Ok(GateReply {
                     gate: Gate::Allow, ..
-                }) => format!("used {}", name.trim()),
+                }) => Ok(""),
                 Ok(GateReply {
                     gate: Gate::Ask,
                     reason,
@@ -577,29 +687,133 @@ pub fn fake_runtime(conversation: &str) {
                     let reply = lines.next().and_then(Result::ok).unwrap_or_default();
                     hook("running");
                     if reply.trim().starts_with('y') {
-                        format!("used {} (you allowed it)", name.trim())
+                        Ok(" (you allowed it)")
                     } else {
-                        format!("did not use {}", name.trim())
+                        Err(format!("did not use {tool}"))
                     }
                 }
                 Ok(GateReply {
                     gate: Gate::Deny,
                     reason,
-                }) => format!("DENIED: {reason}"),
-                Err(reason) => format!("BLOCKED: {reason}"),
-            },
-            ("mcp", what) => fake_call(what),
-            _ => format!("you said: {line}"),
-        };
-        println!("{answer}");
-        // What a variable held is not written down: only that it was asked.
-        if !line.starts_with("env ") {
-            remember(&format!("runtime: {answer}"));
+                }) => Err(format!("DENIED: {reason}")),
+                Err(reason) => Err(format!("BLOCKED: {reason}")),
+            };
+            match allowed {
+                Err(refused) => refused,
+                Ok(how) => {
+                    let (step, said) = fake_use(word, tool, rest);
+                    tell(Event::Step { step }, Some("running"), false);
+                    format!("{said}{how}")
+                }
+            }
         }
-        hook("idle");
-        print!("> ");
-        let _ = std::io::stdout().flush();
+        "mcp" => {
+            let started = std::time::Instant::now();
+            let said = fake_call(rest);
+            let (tool, arguments) = rest.split_once(' ').unwrap_or((rest, ""));
+            if tool != "list" && tool != super::DESCRIBE_TOOL {
+                let step = Step {
+                    kind: "remote".to_owned(),
+                    tool: format!("mcp__{}__{tool}", super::runtime::MCP_SERVER),
+                    target: format!("{tool} {arguments}").trim_end().to_owned(),
+                    ok: Some(said.starts_with("tool result")),
+                    millis: u64::try_from(started.elapsed().as_millis()).ok(),
+                    output: said.clone(),
+                    ..Step::default()
+                };
+                tell(Event::Step { step }, Some("running"), false);
+            }
+            said
+        }
+        "describe" => {
+            let (category, title) = rest.split_once(' ').unwrap_or((rest, ""));
+            let arguments = json!({ "title": title.trim(), "category": category });
+            fake_call(&format!("{} {arguments}", super::DESCRIBE_TOOL))
+        }
+        "fail" => {
+            *ending = Ending::Failed;
+            "the stand-in runtime cannot go on".to_owned()
+        }
+        "stall" => {
+            *ending = Ending::Unsaid;
+            "interrupted".to_owned()
+        }
+        _ => format!("you said: {command}"),
     }
+}
+
+/// How a line of the stand-in runtime ends.
+enum Ending {
+    Stop,
+    Failed,
+    Unsaid,
+}
+
+/// The stand-in runtime uses a tool of its own: the step it reports, and
+/// what it says of it.
+fn fake_use(word: &str, tool: &str, rest: &str) -> (Step, String) {
+    let started = std::time::Instant::now();
+    let mut step = Step {
+        tool: tool.to_owned(),
+        ..Step::default()
+    };
+    let said = match word {
+        "write" => {
+            let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            "edit".clone_into(&mut step.kind);
+            path.clone_into(&mut step.target);
+            let inside = !path.is_empty()
+                && !path.starts_with('/')
+                && !path.split('/').any(|part| part == "..");
+            let written = inside
+                && Path::new(path).parent().is_none_or(|dir| {
+                    dir.as_os_str().is_empty() || std::fs::create_dir_all(dir).is_ok()
+                })
+                && std::fs::write(path, format!("{text}\n")).is_ok();
+            step.ok = Some(written);
+            if written {
+                format!("wrote {path}")
+            } else {
+                "could not write that".clone_into(&mut step.output);
+                format!("could not write {path}")
+            }
+        }
+        "run" => {
+            "command".clone_into(&mut step.kind);
+            rest.clone_into(&mut step.target);
+            match Command::new("sh")
+                .arg("-c")
+                .arg(rest)
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    let mut printed = String::from_utf8_lossy(&out.stdout).into_owned();
+                    printed.push_str(&String::from_utf8_lossy(&out.stderr));
+                    step.exit = out.status.code();
+                    step.ok = Some(out.status.success());
+                    step.output.clone_from(&printed);
+                    format!(
+                        "ran it (exit {}): {}",
+                        out.status.code().unwrap_or(-1),
+                        printed.trim_end()
+                    )
+                }
+                Err(error) => {
+                    step.ok = Some(false);
+                    step.output = error.to_string();
+                    format!("could not run it: {error}")
+                }
+            }
+        }
+        _ => {
+            "other".clone_into(&mut step.kind);
+            step.ok = Some(true);
+            format!("used {tool}")
+        }
+    };
+    step.millis = u64::try_from(started.elapsed().as_millis()).ok();
+    (step, said)
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ pub const SESSIONS_GROUP: &str = "pt-sessions";
 /// The agent's own user: never a session's.
 pub const AGENT_USER: &str = "pt-agent";
 /// The most that is kept of what a program prints.
-const MAX_OUTPUT: usize = 256 * 1024;
+pub const MAX_OUTPUT: usize = 256 * 1024;
 
 /// Whether a name is one a session user may have: `pt-` and then lower-case
 /// letters, digits and hyphens. The agent's own user and the group's name

@@ -7,7 +7,20 @@
 use std::path::{Path, PathBuf};
 
 use pilottree_proto::operation::Gate;
-use serde_json::json;
+use pilottree_proto::turn::{Step, clip};
+use serde_json::{Value, json};
+
+use super::turns::Event;
+
+/// What a runtime told one of its hooks, as PilotTree understands it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    pub event: Event,
+    /// What the session is doing from now on, where the event says.
+    pub state: Option<&'static str>,
+    /// Whether the runtime waits until the agent has taken the event in.
+    pub wait: bool,
+}
 
 /// What a tool of a runtime does, as far as PilotTree's policy goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +91,12 @@ pub trait Adapter: Sync {
     fn interrupt(&self) -> &'static [&'static str] {
         &[]
     }
+    /// What it told the command it runs when something happens — an
+    /// instruction came, a tool was used, it stopped — as an event of
+    /// PilotTree's own. Nothing: not something PilotTree records.
+    fn heard(&self, _input: &str) -> Option<Heard> {
+        None
+    }
 }
 
 /// The command a runtime runs to report a state, as `sh -c` takes it.
@@ -86,6 +105,124 @@ fn hook(exe: &Path, state: &str) -> String {
 }
 
 struct ClaudeCode;
+
+/// One use of a tool, from what the runtime hands the command it runs
+/// after one (the hooks reference, "PostToolUse" and "PostToolUseFailure",
+/// read 2026-11-18). Only fields that page documents are relied on: a
+/// command's text and what it printed, a file's path, the error's text.
+fn claude_step(said: &Value, succeeded: bool) -> Step {
+    let tool = said["tool_name"].as_str().unwrap_or_default();
+    let input = &said["tool_input"];
+    let response = &said["tool_response"];
+    let error = said["error"].as_str().unwrap_or_default();
+    let field = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
+    let cwd = said["cwd"].as_str().unwrap_or_default();
+    // A path as the repository knows it, where it lies in the working directory.
+    let relative = |path: String| {
+        path.strip_prefix(cwd)
+            .filter(|_| !cwd.is_empty())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(str::to_owned)
+            .unwrap_or(path)
+    };
+    let compact = |value: &Value| {
+        if value.is_null() {
+            String::new()
+        } else {
+            clip(&value.to_string(), 500).to_owned()
+        }
+    };
+    let mut step = Step {
+        tool: tool.to_owned(),
+        ok: Some(succeeded),
+        millis: said["duration_ms"].as_u64(),
+        ..Step::default()
+    };
+    let kind = match tool {
+        "Bash" | "PowerShell" => {
+            step.target = field("command");
+            if succeeded {
+                let mut printed = response["stdout"].as_str().unwrap_or_default().to_owned();
+                let errors = response["stderr"].as_str().unwrap_or_default();
+                if !errors.is_empty() {
+                    if !printed.is_empty() && !printed.ends_with('\n') {
+                        printed.push('\n');
+                    }
+                    printed.push_str(errors);
+                }
+                step.output = printed;
+                if response["interrupted"] == true {
+                    step.ok = Some(false);
+                } else {
+                    // A command that ends with an error is reported as a
+                    // failed tool: one that comes this way did not.
+                    step.exit = Some(0);
+                }
+            } else {
+                // "Exit code N" is the first line of a failed command's error.
+                step.exit = error
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("Exit code "))
+                    .and_then(|code| code.trim().parse().ok());
+            }
+            "command"
+        }
+        "Edit" | "Write" | "MultiEdit" => {
+            step.target = relative(field("file_path"));
+            "edit"
+        }
+        "NotebookEdit" => {
+            let path = field("notebook_path");
+            step.target = relative(if path.is_empty() {
+                field("file_path")
+            } else {
+                path
+            });
+            "edit"
+        }
+        "Read" => {
+            step.target = relative(field("file_path"));
+            "read"
+        }
+        "Glob" | "Grep" => {
+            let within = field("path");
+            step.target = if within.is_empty() {
+                field("pattern")
+            } else {
+                format!("{} in {}", field("pattern"), relative(within))
+            };
+            "search"
+        }
+        "WebFetch" => {
+            step.target = field("url");
+            "web"
+        }
+        "WebSearch" => {
+            step.target = field("query");
+            "web"
+        }
+        _ => {
+            if let Some(own) = tool.strip_prefix(&format!("mcp__{MCP_SERVER}__")) {
+                // One of PilotTree's own tools: something done elsewhere.
+                step.target = format!("{own} {}", compact(input)).trim_end().to_owned();
+                step.output = match response {
+                    Value::String(text) => text.clone(),
+                    other => compact(other),
+                };
+                "remote"
+            } else {
+                step.target = compact(input);
+                "other"
+            }
+        }
+    };
+    kind.clone_into(&mut step.kind);
+    if !succeeded && step.output.is_empty() {
+        error.clone_into(&mut step.output);
+    }
+    step
+}
 
 impl Adapter for ClaudeCode {
     fn key(&self) -> &'static str {
@@ -138,6 +275,65 @@ impl Adapter for ClaudeCode {
         &["Escape"]
     }
 
+    /// The hooks reference, read 2026-11-18. An instruction is
+    /// `UserPromptSubmit` with `prompt`; a turn ends with `Stop`, whose
+    /// `last_assistant_message` is what was said last, or with
+    /// `StopFailure` when the runtime could not go on. **`Stop` does not
+    /// run when a person interrupts**, and nothing else does either: such
+    /// a turn is closed when the next instruction comes, or when the
+    /// runtime says it waits for input. Only `SessionStart` may name the
+    /// model.
+    fn heard(&self, input: &str) -> Option<Heard> {
+        let said: Value = serde_json::from_str(input).ok()?;
+        let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+        let (event, state, wait) = match said["hook_event_name"].as_str()? {
+            "SessionStart" => {
+                // A conversation is also "started" when it is compacted,
+                // in the middle of a turn: the AI is not waiting then.
+                let waits = said["source"].as_str() != Some("compact");
+                let event = Event::Started {
+                    model: text("model"),
+                };
+                (event, waits.then_some("idle"), false)
+            }
+            "UserPromptSubmit" => {
+                let event = Event::Prompt {
+                    text: text("prompt"),
+                };
+                (event, Some("running"), true)
+            }
+            "PostToolUse" => {
+                let step = claude_step(&said, true);
+                (Event::Step { step }, Some("running"), false)
+            }
+            "PostToolUseFailure" => {
+                let step = claude_step(&said, false);
+                (Event::Step { step }, Some("running"), false)
+            }
+            "Stop" => {
+                let event = Event::Stop {
+                    said: text("last_assistant_message"),
+                };
+                (event, Some("idle"), false)
+            }
+            "StopFailure" => {
+                let mut error = text("error");
+                let details = text("error_details");
+                if !details.is_empty() {
+                    error = format!("{error}: {details}");
+                }
+                let event = Event::Failed {
+                    error,
+                    said: text("last_assistant_message"),
+                };
+                (event, Some("idle"), false)
+            }
+            "SessionEnd" => (Event::Ended, None, false),
+            _ => return None,
+        };
+        Some(Heard { event, state, wait })
+    }
+
     /// As documented at code.claude.com/docs (CLI reference, hooks,
     /// settings, sessions, MCP), read 2026-11-17: `--session-id` takes a
     /// UUID, `--resume` an id, `--settings` a file whose hooks are added
@@ -151,7 +347,13 @@ impl Adapter for ClaudeCode {
     /// not a permission.
     fn plan(&self, context: &Context<'_>) -> Plan {
         let run = |state: &str| json!({ "type": "command", "command": hook(context.exe, state) });
-        let on = |state: &str| json!([{ "hooks": [run(state)] }]);
+        // What happened, for the record of the turn: the same command for
+        // every event, which reads what the runtime hands it.
+        let told = json!([{ "hooks": [{
+            "type": "command",
+            "command": format!("'{}' hook event {}", context.exe.display(), self.key()),
+            "timeout": 15,
+        }] }]);
         let before_tool = json!({
             "type": "command",
             "command": format!("'{}' hook tool {}", context.exe.display(), self.key()),
@@ -160,11 +362,14 @@ impl Adapter for ClaudeCode {
         });
         let settings = json!({
             "hooks": {
-                "SessionStart": on("idle"),
-                "UserPromptSubmit": on("running"),
+                "SessionStart": told,
+                "UserPromptSubmit": told,
                 "PreToolUse": [{ "matcher": "*", "hooks": [before_tool] }],
-                "PostToolUse": on("running"),
-                "Stop": on("idle"),
+                "PostToolUse": told,
+                "PostToolUseFailure": told,
+                "Stop": told,
+                "StopFailure": told,
+                "SessionEnd": told,
                 "Notification": [
                     { "matcher": "permission_prompt", "hooks": [run("waiting_approval")] },
                     { "matcher": "idle_prompt", "hooks": [run("idle")] },
@@ -375,10 +580,21 @@ mod tests {
         let (name, content) = &plan.files[0];
         assert_eq!(name, "runtime-settings.json");
         let settings: serde_json::Value = serde_json::from_str(content).unwrap();
-        assert_eq!(
-            settings["hooks"]["Stop"][0]["hooks"][0]["command"],
-            "'/usr/local/bin/pt-agent' hook idle"
-        );
+        for event in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+        ] {
+            assert_eq!(
+                settings["hooks"][event][0]["hooks"][0]["command"],
+                "'/usr/local/bin/pt-agent' hook event claude-code",
+                "{event}"
+            );
+        }
         assert_eq!(
             settings["hooks"]["Notification"][0]["matcher"],
             "permission_prompt"
@@ -436,6 +652,171 @@ mod tests {
             assert_eq!(said["permissionDecision"], decision);
             assert_eq!(said["permissionDecisionReason"], "why");
         }
+    }
+
+    /// What the runtime hands its hooks, as its documentation shows it,
+    /// becomes events of PilotTree's own.
+    #[test]
+    fn what_the_runtime_says_becomes_pilottrees_own_events() {
+        let adapter = adapter("claude-code").unwrap();
+        let common = r#""session_id":"abc123","transcript_path":"/home/pt-alice/.claude/projects/x/abc123.jsonl","cwd":"/home/pt-alice/work","permission_mode":"default""#;
+        let heard = |rest: &str| adapter.heard(&format!("{{{common},{rest}}}"));
+
+        let started =
+            heard(r#""hook_event_name":"SessionStart","source":"startup","model":"model-x""#)
+                .unwrap();
+        assert_eq!(
+            started.event,
+            Event::Started {
+                model: "model-x".to_owned()
+            }
+        );
+        assert_eq!(started.state, Some("idle"));
+        // Compacting is not the AI waiting for its person.
+        let compacted = heard(r#""hook_event_name":"SessionStart","source":"compact""#).unwrap();
+        assert_eq!(compacted.state, None);
+
+        let prompt =
+            heard(r#""hook_event_name":"UserPromptSubmit","prompt":"fix the login page""#).unwrap();
+        assert_eq!(
+            prompt.event,
+            Event::Prompt {
+                text: "fix the login page".to_owned()
+            }
+        );
+        assert!(prompt.wait && prompt.state == Some("running"));
+
+        let ran = heard(
+            r#""hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},
+               "tool_response":{"stdout":"12 passed\n","stderr":"","interrupted":false,"isImage":false},
+               "tool_use_id":"toolu_01","duration_ms":4200"#,
+        )
+        .unwrap();
+        let Event::Step { step } = ran.event else {
+            panic!("a step")
+        };
+        assert_eq!(
+            (step.kind.as_str(), step.tool.as_str(), step.target.as_str()),
+            ("command", "Bash", "npm test")
+        );
+        assert_eq!(
+            (step.ok, step.exit, step.millis),
+            (Some(true), Some(0), Some(4200))
+        );
+        assert_eq!(step.output, "12 passed\n");
+
+        let failed = heard(
+            r#""hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"npm test"},
+               "tool_use_id":"toolu_02","error":"Exit code 1\nError: Cannot find module 'express'""#,
+        )
+        .unwrap();
+        let Event::Step { step } = failed.event else {
+            panic!("a step")
+        };
+        assert_eq!((step.ok, step.exit), (Some(false), Some(1)));
+        assert!(step.output.contains("Cannot find module"));
+
+        let wrote = heard(
+            r#""hook_event_name":"PostToolUse","tool_name":"Write",
+               "tool_input":{"file_path":"/home/pt-alice/work/src/login.ts","content":"x"},
+               "tool_response":{"filePath":"/home/pt-alice/work/src/login.ts","type":"create"},"duration_ms":12"#,
+        )
+        .unwrap();
+        let Event::Step { step } = wrote.event else {
+            panic!("a step")
+        };
+        // As the repository knows the file; and what was written is in
+        // the commit, not in the step.
+        assert_eq!(
+            (
+                step.kind.as_str(),
+                step.target.as_str(),
+                step.output.as_str()
+            ),
+            ("edit", "src/login.ts", "")
+        );
+
+        for (tool, input, kind, target) in [
+            (
+                "Read",
+                r#"{"file_path":"/etc/hosts"}"#,
+                "read",
+                "/etc/hosts",
+            ),
+            (
+                "Grep",
+                r#"{"pattern":"TODO","path":"/home/pt-alice/work/src"}"#,
+                "search",
+                "TODO in src",
+            ),
+            ("Glob", r#"{"pattern":"**/*.rs"}"#, "search", "**/*.rs"),
+            (
+                "WebFetch",
+                r#"{"url":"https://example.org/x"}"#,
+                "web",
+                "https://example.org/x",
+            ),
+            (
+                "mcp__pilottree__server_exec",
+                r#"{"node":"web"}"#,
+                "remote",
+                r#"server_exec {"node":"web"}"#,
+            ),
+            (
+                "Agent",
+                r#"{"prompt":"look"}"#,
+                "other",
+                r#"{"prompt":"look"}"#,
+            ),
+        ] {
+            let said = heard(&format!(
+                r#""hook_event_name":"PostToolUse","tool_name":"{tool}","tool_input":{input},"tool_response":{{}}"#
+            ))
+            .unwrap();
+            let Event::Step { step } = said.event else {
+                panic!("a step")
+            };
+            assert_eq!(
+                (step.kind.as_str(), step.target.as_str()),
+                (kind, target),
+                "{tool}"
+            );
+        }
+
+        let stopped = heard(
+            r#""hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"Done: the page loads.""#,
+        )
+        .unwrap();
+        assert_eq!(
+            stopped.event,
+            Event::Stop {
+                said: "Done: the page loads.".to_owned()
+            }
+        );
+        assert_eq!(stopped.state, Some("idle"));
+        let broke = heard(
+            r#""hook_event_name":"StopFailure","error":"rate_limit","error_details":"try later","last_assistant_message":"API error""#,
+        )
+        .unwrap();
+        assert_eq!(
+            broke.event,
+            Event::Failed {
+                error: "rate_limit: try later".to_owned(),
+                said: "API error".to_owned()
+            }
+        );
+        assert_eq!(
+            heard(r#""hook_event_name":"SessionEnd","reason":"other""#)
+                .unwrap()
+                .event,
+            Event::Ended
+        );
+        // What PilotTree does not record, and what is not what a runtime sends.
+        assert_eq!(heard(r#""hook_event_name":"PreCompact""#), None);
+        assert_eq!(adapter.heard("not json"), None);
+        assert_eq!(adapter.heard("{}"), None);
+        // A runtime without events says nothing.
+        assert_eq!(super::adapter("shell").unwrap().heard("{}"), None);
     }
 
     #[test]

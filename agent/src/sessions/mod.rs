@@ -12,9 +12,12 @@
 //! deleted. Only [`Command::Purge`] removes files.
 
 pub mod database;
+mod delivery;
 pub mod launch;
 pub mod mask;
 pub mod runtime;
+pub mod tunnel;
+pub mod turns;
 pub mod workspace;
 
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +32,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use pilottree_proto::message::{ToolError, Up};
 use pilottree_proto::operation::Gate;
 use pilottree_proto::session::{Desired, SecretRef, SessionSpec, SessionStatus, Size};
+use pilottree_proto::turn::{CATEGORIES, Deliver, Revert};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -72,6 +76,27 @@ const CALL_WAIT: Duration = Duration::from_secs(30 * 60);
 /// The most tool calls waiting for the server at once.
 const MAX_CALLS: usize = 256;
 
+/// The tool by which a session's AI says what a turn is for.
+pub const DESCRIBE_TOOL: &str = "turn_describe";
+
+/// The tool as a runtime is told of it, beside those the server lists.
+fn describe_tool() -> serde_json::Value {
+    serde_json::json!({
+        "name": DESCRIBE_TOOL,
+        "title": "Say what this turn is for",
+        "description": "Records, for the people who will read the history of this work, what the current turn of \
+    this conversation was for. Call it once, before you finish a turn in which you did something.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "One line: what was done and why." },
+                "category": { "type": "string", "enum": CATEGORIES },
+            },
+            "required": ["title", "category"],
+        },
+    })
+}
+
 /// What the connection to the server hands to the sessions.
 #[derive(Debug)]
 pub enum Command {
@@ -110,6 +135,26 @@ pub enum Command {
         result: serde_json::Value,
         error: Option<ToolError>,
     },
+    /// The server has what this machine kept sending it.
+    Kept(String),
+    TurnRevert(Revert),
+    Deliver(Box<Deliver>),
+    TunnelOpen {
+        tunnel: Uuid,
+        session: Uuid,
+        port: u16,
+    },
+    TunnelData {
+        tunnel: Uuid,
+        data: Vec<u8>,
+    },
+    TunnelAck {
+        tunnel: Uuid,
+        bytes: u64,
+    },
+    TunnelClose {
+        tunnel: Uuid,
+    },
     /// The server can be reached: say how everything is.
     Connected,
     /// It cannot: nobody is looking at a terminal any more.
@@ -132,6 +177,8 @@ struct Entry {
     /// The attempt during which the session's runtime ended by itself: it
     /// is not started again until the server counts a new one.
     settled: Option<u32>,
+    /// How many turns its conversation has had.
+    turns: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +247,10 @@ struct Inner {
     was_halted: AtomicBool,
     /// Calls of PilotTree's tools the server has yet to answer.
     calls: Mutex<HashMap<Uuid, oneshot::Sender<CallReply>>>,
+    /// What each session's conversation is doing, turn by turn.
+    turns: turns::Recorder,
+    /// Connections to sessions' own ports, for looking at what they serve.
+    tunnels: Mutex<HashMap<Uuid, mpsc::Sender<tunnel::TunnelCmd>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -298,6 +349,8 @@ pub fn start(config: &Config, paths: &Paths, identity: &Identity, exe: &Path) ->
         halt: Halt::new(&paths.state),
         was_halted: AtomicBool::new(false),
         calls: Mutex::default(),
+        turns: turns::Recorder::new(&paths.state),
+        tunnels: Mutex::default(),
     });
     tokio::spawn(run(inner, received));
     Some(Handle { commands, outbound })
@@ -431,17 +484,43 @@ impl Inner {
                     let _ = waiting.send(CallReply { result, error });
                 }
             }
+            Command::Kept(key) => self.turns.outbox.remove(&key),
+            Command::TurnRevert(revert) => {
+                self.record(revert.session, turns::Job::Revert(revert));
+            }
+            Command::Deliver(deliver) => {
+                let inner = Arc::clone(self);
+                tokio::spawn(async move { inner.deliver(*deliver).await });
+            }
+            Command::TunnelOpen {
+                tunnel,
+                session,
+                port,
+            } => self.tunnel_open(tunnel, session, port).await,
+            Command::TunnelData { tunnel, data } => {
+                self.to_tunnel(tunnel, tunnel::TunnelCmd::Data(data)).await;
+            }
+            Command::TunnelAck { tunnel, bytes } => {
+                self.to_tunnel(tunnel, tunnel::TunnelCmd::Ack(bytes)).await;
+            }
+            Command::TunnelClose { tunnel } => {
+                self.to_tunnel(tunnel, tunnel::TunnelCmd::Close).await;
+            }
             Command::Connected => {
                 self.connected.store(true, Ordering::Relaxed);
                 *locked(&self.last_report) = None;
                 self.report().await;
+                // What ended while the server could not be reached.
+                let inner = Arc::clone(self);
+                tokio::spawn(async move { inner.resend().await });
             }
             Command::Disconnected => {
                 self.connected.store(false, Ordering::Relaxed);
-                // Dropping the handles ends every terminal, and every call
-                // that waited for the server's answer.
+                // Dropping the handles ends every terminal, every call
+                // that waited for the server's answer and every tunnel.
                 locked(&self.terms).clear();
                 locked(&self.calls).clear();
+                locked(&self.tunnels).clear();
             }
         }
     }
@@ -585,6 +664,10 @@ impl Inner {
             } else if !wanted && alive {
                 self.stop(user, id).await;
                 alive = false;
+            }
+            if !alive && self.turns.has_open(id) {
+                // Its runtime is gone in the middle of a turn.
+                self.record(id, turns::Job::Gone);
             }
             let inspect = self.update(id, |live| {
                 live.alive = alive;
@@ -765,27 +848,9 @@ impl Inner {
         let run_dir = self.run_dir(user, id);
         let port_base = self.ports(id)?;
 
-        let mut env = BTreeMap::new();
+        let mut env = self.plain_env(user, spec).await;
         let mut notes = Vec::new();
         let mut masks = Vec::new();
-        for (name, value) in &spec.setup.env {
-            if exec::valid_env_name(name) {
-                env.insert(name.clone(), value.clone());
-            }
-        }
-        for (name, dir_name) in &spec.setup.cache {
-            if exec::valid_env_name(name) && pilottree_proto::session::valid_cache_name(dir_name) {
-                let cache = workspace::cache_of(&user.home, spec, dir_name);
-                let cache = cache.to_string_lossy().into_owned();
-                let made = self
-                    .runner
-                    .run(user, Cmd::new(["mkdir", "-p", &cache]))
-                    .await;
-                if made.is_ok_and(|out| out.ok()) {
-                    env.insert(name.clone(), cache);
-                }
-            }
-        }
         for tool in &spec.setup.tools {
             let plain = !tool.is_empty()
                 && tool
@@ -1010,6 +1075,7 @@ impl Inner {
             self.save(&book);
         }
         locked(&self.live).remove(&id);
+        self.turns.forget(id);
         let error = result.err().unwrap_or_default();
         self.send(Up::SessionPurged { id, error }).await;
         self.report().await;
@@ -1082,7 +1148,26 @@ impl Inner {
                             while !matches!(rest.read(&mut byte).await, Ok(0) | Err(_)) {}
                         };
                         serde_json::to_vec(&inner.relay(id, call, gone).await)
+                    } else if let Some(event) = said.event.clone() {
+                        // The state it means is known at once; what it
+                        // leads to is done in the session's own order.
+                        let (done, taken) = oneshot::channel();
+                        inner.record(id, turns::Job::Event(event, Some(done)));
+                        let wait = said.wait;
+                        if !said.state.is_empty() {
+                            let _ = reports.send(said).await;
+                        }
+                        if !wait {
+                            return;
+                        }
+                        let _ = tokio::time::timeout(Duration::from_secs(6), taken).await;
+                        Ok(b"{}".to_vec())
                     } else {
+                        // The runtime only says it waits for its person: a
+                        // turn it never said ended was interrupted.
+                        if said.state == "idle" && inner.turns.has_open(id) {
+                            inner.record(id, turns::Job::Waiting);
+                        }
                         let _ = reports.send(said).await;
                         return;
                     };
@@ -1164,7 +1249,7 @@ impl Inner {
     /// Passes a call of one of PilotTree's tools to the server and waits
     /// for what it says.
     async fn relay(
-        &self,
+        self: &Arc<Self>,
         session: Uuid,
         asked: ToolCall,
         gone: impl Future<Output = ()>,
@@ -1176,6 +1261,12 @@ impl Inner {
                 message: message.to_owned(),
             }),
         };
+        // What a turn is for is the machine's to note: the turn is here
+        // until it ends, whether or not the server can be reached.
+        let listing = asked.method == "tools/list";
+        if asked.method == "tools/call" && asked.params["name"] == DESCRIBE_TOOL {
+            return self.describe(session, &asked.params["arguments"]).await;
+        }
         if !self.connected.load(Ordering::Relaxed) {
             return fault("PilotTree's server cannot be reached from this machine right now");
         }
@@ -1199,7 +1290,15 @@ impl Inner {
             return fault("PilotTree's server cannot be reached from this machine right now");
         }
         tokio::select! {
-            answered = answered => answered.unwrap_or_else(|_| fault("the connection to PilotTree's server was lost while waiting")),
+            answered = answered => match answered {
+                Ok(mut reply) => {
+                    if listing && let Some(tools) = reply.result["tools"].as_array_mut() {
+                        tools.push(describe_tool());
+                    }
+                    reply
+                }
+                Err(_) => fault("the connection to PilotTree's server was lost while waiting"),
+            },
             () = gone => {
                 locked(&self.calls).remove(&call);
                 let _ = self.out.send(Up::ToolCancel { call }).await;
@@ -1210,6 +1309,36 @@ impl Inner {
                 let _ = self.out.send(Up::ToolCancel { call }).await;
                 fault("PilotTree's server did not answer in time")
             }
+        }
+    }
+
+    /// The AI says what the turn it is in is for.
+    async fn describe(self: &Arc<Self>, session: Uuid, arguments: &serde_json::Value) -> CallReply {
+        let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_owned();
+        let (answer, answered) = oneshot::channel();
+        self.record(
+            session,
+            turns::Job::Describe {
+                title: text("title"),
+                category: text("category"),
+                answer,
+            },
+        );
+        let said = match tokio::time::timeout(Duration::from_secs(30), answered).await {
+            Ok(Ok(Ok(()))) => Ok("Noted."),
+            Ok(Ok(Err(reason))) => Err(reason),
+            _ => Err("it could not be noted in time".to_owned()),
+        };
+        let (text, failed) = match said {
+            Ok(text) => (text.to_owned(), false),
+            Err(reason) => (reason, true),
+        };
+        CallReply {
+            result: serde_json::json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": failed,
+            }),
+            error: None,
         }
     }
 

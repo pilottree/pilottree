@@ -514,6 +514,26 @@ impl Agent {
                         Down::ToolResult { call, result, error } => {
                             self.tell(Command::ToolResult { call, result, error }).await;
                         }
+                        Down::Kept { key } => self.tell(Command::Kept(key)).await,
+                        Down::TurnRevert { revert } => self.tell(Command::TurnRevert(revert)).await,
+                        Down::Deliver { deliver } => self.tell(Command::Deliver(deliver)).await,
+                        Down::TunnelOpen { tunnel, session, port } => {
+                            if self.sessions.is_some() {
+                                self.tell(Command::TunnelOpen { tunnel, session, port }).await;
+                            } else {
+                                let reason = "this machine hosts no sessions".to_owned();
+                                send!(Up::TunnelClosed { tunnel, reason });
+                            }
+                        }
+                        Down::TunnelData { tunnel, data } => {
+                            if let Ok(data) = data_encoding::BASE64.decode(data.as_bytes()) {
+                                self.tell(Command::TunnelData { tunnel, data }).await;
+                            }
+                        }
+                        Down::TunnelAck { tunnel, bytes } => {
+                            self.tell(Command::TunnelAck { tunnel, bytes }).await;
+                        }
+                        Down::TunnelClose { tunnel } => self.tell(Command::TunnelClose { tunnel }).await,
                         Down::Welcome(_) | Down::Reject(_) | Down::Unknown => {}
                     }
                 }
