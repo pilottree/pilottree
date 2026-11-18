@@ -1,6 +1,12 @@
 # 0011 — M3: operations, tickets, approvals, the emergency stop, deployments
 
-2026-11-17 · made while building M3 · **for the owner to confirm**
+2026-11-17 · made while building M3 · confirmed by the owner 2026-11-18
+
+**Owner:** the three parts marked Review are accepted as written — the
+rules in the core, what a machine checks, the protocol additions. So is
+handing a deployment's commands the secrets at and above its node on
+`deploy.script` alone, and that after the upgrade a session's AI asks
+first where the policy says so.
 
 SPEC §13 gives M3 one line: operation tickets, MCP tools, the approval
 queue (with context), the four AI policies, the emergency stop, operation
