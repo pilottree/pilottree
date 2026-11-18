@@ -14,10 +14,13 @@
 //!   on a node, and what a session's AI may do on its own machine.
 //! - [`timeline`] — who may see, undo and redact what a session did, and
 //!   who may send its work to the main branch.
+//! - [`memory`] — who may read and write the shared memory of a node, and
+//!   what becomes of what is written.
 
 pub mod command;
 pub mod evaluate;
 pub mod manage;
+pub mod memory;
 pub mod model;
 pub mod operation;
 pub mod session;
@@ -30,6 +33,9 @@ pub use evaluate::{
     Actor, AiVerdict, AuthzError, Decision, PolicyResolution, Request, Resolution, Source, Verdict,
 };
 pub use manage::{GrantChange, Refusal, RoleChange};
+pub use memory::{
+    HandoverAction, HandoverFacts, MEMORY_APPROVE, MEMORY_READ, MEMORY_WRITE, Written,
+};
 pub use model::{
     AccountId, AiPolicy, CapabilityClass, CapabilityDef, CapabilityKey, Effect, GRANT_MANAGE,
     Grant, GrantId, NODE_MANAGE, NodeEntry, NodeId, RoleId, Snapshot, SnapshotData, SnapshotError,

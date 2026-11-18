@@ -11,9 +11,9 @@ pub const SOURCE: &str = "core";
 pub mod cap {
     pub use crate::authz::{GRANT_MANAGE, NODE_MANAGE, VIEW};
     pub const AUDIT_READ: &str = "audit.read";
-    pub use crate::authz::{DELIVER_APPROVE, TRANSCRIPT_MANAGE, TRANSCRIPT_READ};
-    pub const MEMORY_READ: &str = "memory.read";
     pub use crate::authz::{APPROVAL_DECIDE, SESSION_MANAGE, SESSION_WATCH};
+    pub use crate::authz::{DELIVER_APPROVE, TRANSCRIPT_MANAGE, TRANSCRIPT_READ};
+    pub use crate::authz::{MEMORY_APPROVE, MEMORY_READ, MEMORY_WRITE};
     pub const READ: &str = "read";
     pub const WRITE: &str = "write";
     pub const EXEC: &str = "exec";
@@ -48,8 +48,8 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
     ("session.manage", Change, true),
     ("session.watch", Read, true),
     (cap::MEMORY_READ, Read, true),
-    ("memory.write", Change, true),
-    ("memory.approve", Change, false),
+    (cap::MEMORY_WRITE, Change, true),
+    (cap::MEMORY_APPROVE, Change, false),
     ("browser.use", Change, true),
     ("browser.ai_control", Change, true),
     (cap::TRANSCRIPT_READ, Read, true),
@@ -67,7 +67,15 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
 ];
 
 /// What the built-in member role is allowed on the root.
-pub const MEMBER_CAPABILITIES: &[&str] = &[cap::VIEW, cap::TRANSCRIPT_READ, cap::MEMORY_READ];
+/// Writing to the shared memory is among them: what a member — or their
+/// session's AI — writes waits for someone allowed `memory.approve`,
+/// unless the project lets entries take effect unreviewed.
+pub const MEMBER_CAPABILITIES: &[&str] = &[
+    cap::VIEW,
+    cap::TRANSCRIPT_READ,
+    cap::MEMORY_READ,
+    cap::MEMORY_WRITE,
+];
 
 /// The kind of node that stands for a machine an agent can be installed on.
 const MACHINE_NODE_TYPE: &str = "server";
@@ -270,6 +278,33 @@ pub mod event {
     /// Someone opened what a session serves on one of its ports.
     pub const PREVIEW_OPENED: &str = "preview.opened";
 
+    /// The shared memory: an entry took effect at once, or waits for
+    /// someone to look.
+    pub const MEMORY_ADDED: &str = "memory.added";
+    pub const MEMORY_PROPOSED: &str = "memory.proposed";
+    pub const MEMORY_APPROVED: &str = "memory.approved";
+    pub const MEMORY_REJECTED: &str = "memory.rejected";
+    pub const MEMORY_REVOKED: &str = "memory.revoked";
+    pub const MEMORY_RESTORED: &str = "memory.restored";
+    /// A file an entry names changed, and someone said it still holds.
+    pub const MEMORY_CONFIRMED: &str = "memory.confirmed";
+    pub const MEMORY_MARKED_STALE: &str = "memory.marked_stale";
+    pub const MEMORY_MERGED: &str = "memory.merged";
+
+    pub const MANUAL_DRAFTED: &str = "manual.drafted";
+    pub const MANUAL_PUBLISHED: &str = "manual.published";
+    pub const MANUAL_REJECTED: &str = "manual.rejected";
+
+    /// A session's work handed to someone else.
+    pub const HANDOVER_CREATED: &str = "handover.created";
+    pub const HANDOVER_READY: &str = "handover.ready";
+    pub const HANDOVER_FAILED: &str = "handover.failed";
+    pub const HANDOVER_TAKEN: &str = "handover.taken";
+    pub const HANDOVER_WITHDRAWN: &str = "handover.withdrawn";
+
+    /// What was said and printed longer ago than is kept was removed.
+    pub const RETENTION_SWEPT: &str = "retention.swept";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -388,6 +423,24 @@ pub mod event {
         WORK_ITEM_LINKED,
         WORK_ITEM_UNLINKED,
         PREVIEW_OPENED,
+        MEMORY_ADDED,
+        MEMORY_PROPOSED,
+        MEMORY_APPROVED,
+        MEMORY_REJECTED,
+        MEMORY_REVOKED,
+        MEMORY_RESTORED,
+        MEMORY_CONFIRMED,
+        MEMORY_MARKED_STALE,
+        MEMORY_MERGED,
+        MANUAL_DRAFTED,
+        MANUAL_PUBLISHED,
+        MANUAL_REJECTED,
+        HANDOVER_CREATED,
+        HANDOVER_READY,
+        HANDOVER_FAILED,
+        HANDOVER_TAKEN,
+        HANDOVER_WITHDRAWN,
+        RETENTION_SWEPT,
     ];
 }
 

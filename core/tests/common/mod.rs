@@ -17,11 +17,15 @@ pub const READ: &str = "read";
 pub const EXEC: &str = "exec";
 pub use pilottree_core::authz::APPROVAL_DECIDE;
 pub use pilottree_core::authz::{DELIVER_APPROVE, TRANSCRIPT_MANAGE, TRANSCRIPT_READ};
+pub use pilottree_core::authz::{MEMORY_APPROVE, MEMORY_READ, MEMORY_WRITE};
 /// A capability an extension added and nobody holds yet.
 pub const FLASH: &str = "ext.serial.flash";
 
 /// The capabilities every test world registers: key, class, usable by an AI.
-pub const CAPABILITIES: [(&str, CapabilityClass, bool); 12] = [
+pub const CAPABILITIES: [(&str, CapabilityClass, bool); 15] = [
+    (MEMORY_READ, CapabilityClass::Read, true),
+    (MEMORY_WRITE, CapabilityClass::Change, true),
+    (MEMORY_APPROVE, CapabilityClass::Change, false),
     (APPROVAL_DECIDE, CapabilityClass::Change, false),
     (DELIVER_APPROVE, CapabilityClass::Change, false),
     (TRANSCRIPT_READ, CapabilityClass::Read, true),

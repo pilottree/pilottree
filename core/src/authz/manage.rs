@@ -70,6 +70,8 @@ pub enum Refusal {
     NotWatchable,
     #[error("nobody approves their own request")]
     OwnRequest,
+    #[error("this was handed to someone else")]
+    NotForThem,
     #[error("what was asked for is no longer allowed")]
     RequestNoLongerAllowed,
     #[error(transparent)]
