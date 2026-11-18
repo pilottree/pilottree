@@ -9,7 +9,9 @@ import { ApiError, del, get, patch, post, put } from "../api";
 import { type Translate, label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { bytes } from "./agent";
+import { LinkToWork } from "./delivery";
 import { ApprovalsBrief } from "./operations";
+import { type SessionExtras, SessionWork } from "./timeline";
 
 export interface Session {
   id: string;
@@ -42,7 +44,7 @@ export interface Session {
   archived_at: string | null;
   purging: boolean;
   purge_error: string | null;
-  can: { attach: boolean; watch: boolean; start: boolean; stop: boolean; archive: boolean; purge: boolean; configure: boolean };
+  can: { attach: boolean; watch: boolean; start: boolean; stop: boolean; archive: boolean; purge: boolean; configure: boolean; deliver?: boolean; preview?: boolean };
 }
 
 interface Setup {
@@ -106,9 +108,39 @@ interface Home {
   }[];
   waiting_for_me: number;
   work_items: { id: string; title: string; status: string; updated_at: string }[];
-  attention: { failed_sessions: number; machines_offline: { agent_id: string; name: string }[]; unread_notifications: number };
+  attention: { failed_sessions: number; failed_deliveries: number; machines_offline: { agent_id: string; name: string }[]; unread_notifications: number };
+  deliveries_for_me: HomeDelivery[];
+  my_deliveries: HomeDelivery[];
   approvals: { id: string; node_name: string; summary: string; by: string; ai: boolean; risk: string[] }[];
   my_requests_waiting: number;
+}
+
+interface HomeDelivery {
+  id: string;
+  title: string;
+  state: string;
+  node_name: string;
+  session_name: string;
+  by: string;
+  error: string;
+  updated_at: string;
+}
+
+function HomeDeliveries({ deliveries }: { deliveries: HomeDelivery[] }) {
+  const { t } = useI18n();
+  return (
+    <ul className="plain">
+      {deliveries.map((delivery) => (
+        <li key={delivery.id}>
+          <Link to={`/delivery/${delivery.id}`}>{delivery.title}</Link> <span className={`badge delivery-${delivery.state}`}>{label(t, "delivery.state", delivery.state)}</span>{" "}
+          <span className="hint">
+            {delivery.by} · {delivery.node_name}
+            {delivery.error ? ` · ${delivery.error}` : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function HomePage() {
@@ -149,11 +181,12 @@ export function HomePage() {
   return (
     <>
       <h1>{t("home.title")}</h1>
-      {(attention.failed_sessions > 0 || attention.machines_offline.length > 0 || attention.unread_notifications > 0) && (
+      {(attention.failed_sessions > 0 || attention.failed_deliveries > 0 || attention.machines_offline.length > 0 || attention.unread_notifications > 0) && (
         <section className="card attention">
           <h2>{t("home.attention")}</h2>
           <ul>
             {attention.failed_sessions > 0 && <li>{t("home.failed", { count: attention.failed_sessions })}</li>}
+            {attention.failed_deliveries > 0 && <li>{t("home.failedDeliveries", { count: attention.failed_deliveries })}</li>}
             {attention.machines_offline.map((machine) => (
               <li key={machine.agent_id}>{t("home.machineAway", { name: machine.name })}</li>
             ))}
@@ -177,10 +210,18 @@ export function HomePage() {
           </table>
         )}
       </section>
-      <section className="card">
-        <h2>{t("home.approvals")}</h2>
-        <p className="muted">{t("home.noApprovals")}</p>
-      </section>
+      {home.data.deliveries_for_me.length > 0 && (
+        <section className="card request" data-testid="deliveries-for-me">
+          <h2>{t("home.deliveriesForMe")}</h2>
+          <HomeDeliveries deliveries={home.data.deliveries_for_me} />
+        </section>
+      )}
+      {home.data.my_deliveries.length > 0 && (
+        <section className="card">
+          <h2>{t("home.myDeliveries")}</h2>
+          <HomeDeliveries deliveries={home.data.my_deliveries} />
+        </section>
+      )}
       <section className="card">
         <h2>{t("home.sessions")}</h2>
         {rest.length === 0 ? (
@@ -199,7 +240,9 @@ export function HomePage() {
         ) : (
           <ul>
             {workItems.map((item) => (
-              <li key={item.id}>{item.title}</li>
+              <li key={item.id}>
+                <Link to={`/work/${item.id}`}>{item.title}</Link> <span className={`badge work-${item.status}`}>{label(t, "work.status", item.status)}</span>
+              </li>
             ))}
           </ul>
         )}
@@ -598,7 +641,7 @@ function SetupEditor(props: { node: { id: string }; own: Setup | null; onClose: 
 
 export function SessionPage({ id }: { id: string }) {
   const { t } = useI18n();
-  const session = usePoll(() => get<Session>(`/api/v1/sessions/${id}`), [id], 4000);
+  const session = usePoll(() => get<Session & SessionExtras>(`/api/v1/sessions/${id}`), [id], 4000);
   const [renaming, setRenaming] = useState(false);
   if (!session.data) {
     return (
@@ -620,6 +663,7 @@ export function SessionPage({ id }: { id: string }) {
           {shown.name} <StateBadge session={shown} />
         </h1>
         <div className="actions wrap">
+          {shown.mine && <LinkToWork kind="session" id={shown.id} onLinked={session.reload} />}
           {shown.can.configure && <Button onClick={() => setRenaming(true)}>{t("session.settings")}</Button>}
           <SessionActions session={shown} onChanged={session.reload} />
         </div>
@@ -653,6 +697,7 @@ export function SessionPage({ id }: { id: string }) {
           <p className="muted">{terminalAbsent(t, shown)}</p>
         </section>
       )}
+      <SessionWork session={shown} onChanged={session.reload} />
       {renaming && <SessionSettings session={shown} onClose={() => setRenaming(false)} onSaved={session.reload} />}
     </div>
   );

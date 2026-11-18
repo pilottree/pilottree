@@ -101,7 +101,7 @@ code {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 1.25rem;
+  gap: 0.5rem 0.75rem;
   padding: 0.5rem 1rem;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
@@ -117,7 +117,7 @@ code {
 .top nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: 0.125rem;
   flex: 1;
 }
 
@@ -128,6 +128,13 @@ code {
   border-radius: var(--radius);
   text-decoration: none;
   color: var(--text);
+}
+
+/* Many places to go: a little closer together, so that they stay on one line. */
+.top nav a {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+  white-space: nowrap;
 }
 
 .top nav a[aria-current="page"],
@@ -812,4 +819,165 @@ details > summary {
 }
 .top .who .button {
   white-space: nowrap;
+}
+
+/* ── the timeline, turns, deliveries, work items ── */
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0 0.75rem;
+}
+ul.timeline {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+ul.timeline > li {
+  padding: 0.5rem 0 0.5rem 0.75rem;
+  border-left: 0.1875rem solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+ul.timeline > li.turn {
+  border-left-color: var(--accent);
+}
+ul.timeline .line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.5rem;
+}
+ul.timeline .line time {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  min-width: 9rem;
+}
+ul.timeline .what {
+  font-weight: 600;
+}
+ul.timeline .event .what {
+  font-weight: 400;
+}
+ul.timeline .badge {
+  margin-left: 0;
+}
+button.linklike {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.badge.risk {
+  color: var(--warn);
+}
+.badge.turn-done,
+.badge.verified-passed,
+.badge.delivery-merged,
+.badge.work-done,
+.badge.file-added {
+  background: var(--allow-bg);
+  border-color: transparent;
+}
+.badge.turn-failed,
+.badge.verified-failed,
+.badge.delivery-failed,
+.badge.delivery-rejected,
+.badge.file-deleted {
+  background: var(--deny-bg);
+  border-color: transparent;
+}
+.badge.turn-interrupted,
+.badge.turn-reverted,
+.badge.verified-none,
+.badge.delivery-waiting,
+.badge.delivery-checking,
+.badge.delivery-merging,
+.badge.work-in_progress {
+  background: var(--approval-bg);
+  border-color: transparent;
+}
+.turn-body {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) 2fr;
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 60rem) {
+  .turn-body {
+    grid-template-columns: 1fr;
+  }
+}
+.turn-body > .card {
+  min-width: 0;
+}
+.steps ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 36rem;
+  overflow: auto;
+}
+button.step {
+  display: block;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border: 0;
+  border-left: 0.1875rem solid transparent;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+button.step.current {
+  border-left-color: var(--accent);
+  background: var(--bg);
+}
+pre.prompt {
+  font-family: inherit;
+  font-size: 0.9375rem;
+}
+pre.patch {
+  white-space: pre;
+  word-break: normal;
+  max-height: 40rem;
+}
+/* One line of the patch a row: a line that was added or removed is
+   coloured across the whole width, however far the longest line reaches. */
+pre.patch > span {
+  display: block;
+  min-height: 1.35em;
+  width: max-content;
+  min-width: 100%;
+}
+pre.patch .added {
+  background: var(--allow-bg);
+}
+pre.patch .removed {
+  background: var(--deny-bg);
+}
+pre.patch .hunk,
+pre.patch .file {
+  color: var(--muted);
+}
+ul.files code {
+  overflow-wrap: anywhere;
+}
+ol.story {
+  margin: 0;
+  padding-left: 1.5rem;
+}
+ol.story > li {
+  padding: 0.25rem 0;
+}
+ul.checks-run > li {
+  overflow-wrap: anywhere;
+}
+textarea.rules {
+  white-space: pre;
+  overflow-x: auto;
 }

@@ -322,7 +322,12 @@ const NUMERIC_SETTINGS = [
   "work_session_disk_warn_mb",
   "approval_wait_minutes",
   "approval_standing_hours",
+  "delivery_wait_minutes",
+  "preview_minutes",
 ];
+
+/** Settings that are rules, one a line. */
+const RULE_SETTINGS = ["risk_rules", "verify_rules"];
 
 function Settings() {
   const { t } = useI18n();
@@ -359,6 +364,11 @@ function Settings() {
             </select>
           </Field>
         </div>
+        {RULE_SETTINGS.map((key) => (
+          <Field key={key} label={label(t, "setting", key)} hint={label(t, "settingHint", key)}>
+            <textarea value={value(key)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} rows={7} spellCheck={false} className="rules" />
+          </Field>
+        ))}
         <ErrorText error={save.error} />
         <div className="actions">
           {saved && <span className="muted">{t("common.saved")}</span>}
