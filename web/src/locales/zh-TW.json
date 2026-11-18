@@ -1121,6 +1121,7 @@
   "approval.mineWaiting": "你有 {count} 項請求在等別人核准。",
   "approval.why": "為什麼要等：{why}",
   "approval.before": "這個 session 在這之前做的事（{count}）",
+  "approval.workItem": "這個 session 所屬的工作項目：",
   "approval.lapses": "失效時間",
   "approval.note": "給提出者的話（選填）",
   "approval.approve": "核准一次",

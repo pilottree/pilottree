@@ -70,6 +70,7 @@ export interface Operation {
   can: { decide: boolean; cancel: boolean };
   output?: { stdout: string; stderr: string; content: string | null } | null;
   before?: { id: string; summary: string; capability: string; state: string; exit_code: number | null; node_name: string; created_at: string }[];
+  work_items?: { id: string; title: string }[];
 }
 
 const OPEN = ["waiting", "accepted", "sent", "running"];
@@ -212,6 +213,16 @@ function Request({ op, onChanged }: { op: Operation; onChanged: () => void }) {
       {op.purpose && <p className="purpose">{op.purpose}</p>}
       <What op={op} />
       {op.reason && <p className="hint">{t("approval.why", { why: op.reason })}</p>}
+      {op.work_items && op.work_items.length > 0 && (
+        <p className="hint">
+          {t("approval.workItem")}{" "}
+          {op.work_items.map((item) => (
+            <Link key={item.id} to={`/work/${item.id}`}>
+              {item.title}
+            </Link>
+          ))}
+        </p>
+      )}
       {op.before && op.before.length > 0 && (
         <details>
           <summary>{t("approval.before", { count: op.before.length })}</summary>

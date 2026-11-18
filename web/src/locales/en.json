@@ -1121,6 +1121,7 @@
   "approval.mineWaiting": "{count} of your own requests wait for someone's approval.",
   "approval.why": "Why it waits: {why}",
   "approval.before": "What this session did just before ({count})",
+  "approval.workItem": "The session is working on:",
   "approval.lapses": "Lapses",
   "approval.note": "A word to whoever asked (optional)",
   "approval.approve": "Approve once",
