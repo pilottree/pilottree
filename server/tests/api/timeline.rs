@@ -197,6 +197,44 @@ async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
     assert_eq!(whole["can"]["revert"], true);
     assert_eq!(whole["can"]["redact"], false);
     assert_eq!(whole["commit"].as_str().unwrap().len(), 40);
+    // An API token narrows what its account reads, the owner's own too:
+    // one for seeing the tree shows that the turn happened, not what was
+    // said in it.
+    dev.reauth(&dee).await;
+    let made = dev
+        .post(
+            "/api/v1/me/tokens",
+            json!({ "name": "looks", "capabilities": ["view"], "expires_in_days": 1 }),
+        )
+        .await
+        .ok();
+    let mut looks = Client {
+        app: &app,
+        cookie: None,
+        bearer: Some(made["token"].as_str().unwrap().to_owned()),
+        origin: None,
+        ip: None,
+    };
+    let outline = turns(&mut looks, session, 1).await;
+    assert_eq!(outline[0]["title"], "Add the first table");
+    assert_eq!(outline[0]["can_read"], false);
+    assert_eq!(outline[0]["prompt"], Value::Null);
+    assert!(turn(&mut looks, &outline[0]).await.get("patch").is_none());
+    let made = dev
+        .post(
+            "/api/v1/me/tokens",
+            json!({ "name": "reads", "capabilities": ["view", "transcript.read"], "expires_in_days": 1 }),
+        )
+        .await
+        .ok();
+    let mut reads = Client {
+        app: &app,
+        cookie: None,
+        bearer: Some(made["token"].as_str().unwrap().to_owned()),
+        origin: None,
+        ip: None,
+    };
+    assert_eq!(turns(&mut reads, session, 1).await[0]["can_read"], true);
 
     // A member reads conversations unless a node says otherwise (SPEC §5).
     let (mut mia, _) = app.join(&mut shop.owner, "mia", &["member"]).await;
@@ -1393,4 +1431,39 @@ async fn a_work_item_gathers_what_belongs_to_one_aim() {
         .await
         .refused(404, "not_found");
     let _ = dee;
+}
+
+#[tokio::test]
+async fn work_that_has_no_repository_is_not_delivered() {
+    let app = TestApp::new().await;
+    let mut shop = shop(&app).await;
+    let root = app.root().await;
+    // Sessions here are set up — with a command — and have no code to
+    // come from: there is nothing to merge their work into.
+    let scratch = shop.owner.node(root, "folder", "scratch").await;
+    shop.owner
+        .put(
+            &format!("/api/v1/nodes/{scratch}/session-setup"),
+            json!({ "command": "true" }),
+        )
+        .await
+        .ok();
+    let (mut dev, _) = developer(
+        &app,
+        &mut shop.owner,
+        &shop.olivia,
+        "dee",
+        scratch,
+        &shop.machine,
+    )
+    .await;
+    let session = start_session(&mut dev, scratch, &shop.machine, "notes", "fake").await;
+    let session = id(&session["id"]);
+    in_state(&mut dev, session, "idle").await;
+    dev.post(
+        &format!("/api/v1/sessions/{session}/deliveries"),
+        json!({ "title": "Notes" }),
+    )
+    .await
+    .refused(409, "no_repository");
 }

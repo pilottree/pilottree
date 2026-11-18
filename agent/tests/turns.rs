@@ -150,6 +150,31 @@ async fn every_turn_is_a_record_and_a_commit_of_what_it_changed() {
     );
     // Without a title, the commit says which turn of which session.
     assert_eq!(log(&machine, id, "%s").trim(), "Turn 3 of ada's session");
+
+    // What the AI committed itself during a turn is the turn's too: its
+    // record begins where the turn began, not at the AI's last commit.
+    let began = sh(&machine.workdir(id), "git rev-parse HEAD");
+    machine
+        .type_in(
+            term,
+            "write one.txt first && run git add -A . ; git -c user.name=ai -c user.email=ai@example.invalid commit -q -m by-the-ai \
+             && write two.txt second\n",
+        )
+        .await;
+    let record = machine.turn(4).await;
+    let changes = record.changes.unwrap();
+    let paths: Vec<_> = changes
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(paths, ["one.txt", "two.txt"]);
+    assert_eq!(changes.base, began.trim());
+    assert_eq!(commits(&machine, id), 6);
+    assert_eq!(
+        sh(&machine.workdir(id), "git log -1 --format=%s HEAD~1").trim(),
+        "by-the-ai"
+    );
 }
 
 #[tokio::test]

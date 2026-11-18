@@ -704,6 +704,27 @@ mod tests {
             (Some(true), Some(0), Some(4200))
         );
         assert_eq!(step.output, "12 passed\n");
+        // What it printed on its error stream is part of what it printed.
+        let warned = heard(
+            r#""hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},
+               "tool_response":{"stdout":"12 passed","stderr":"npm warn deprecated\n","interrupted":false},
+               "tool_use_id":"toolu_01b","duration_ms":10"#,
+        )
+        .unwrap();
+        let Event::Step { step: warned } = warned.event else {
+            panic!("a step")
+        };
+        assert_eq!(warned.output, "12 passed\nnpm warn deprecated\n");
+        let only_errors = heard(
+            r#""hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},
+               "tool_response":{"stdout":"","stderr":"npm warn deprecated\n","interrupted":false},
+               "tool_use_id":"toolu_01c","duration_ms":10"#,
+        )
+        .unwrap();
+        let Event::Step { step: only_errors } = only_errors.event else {
+            panic!("a step")
+        };
+        assert_eq!(only_errors.output, "npm warn deprecated\n");
 
         let failed = heard(
             r#""hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"npm test"},

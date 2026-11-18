@@ -540,6 +540,50 @@ mod tests {
     use pilottree_proto::turn::Step;
 
     #[test]
+    fn every_part_of_a_record_is_looked_at_for_the_shape_of_a_credential() {
+        use pilottree_proto::turn::Changes;
+        let key = format!("AKIA{}", "QWERTYUIOPASDFGH");
+        let clean = TurnRecord::default();
+        assert!(suspected(&clean).is_empty());
+        let step = |target: &str, output: &str| Step {
+            target: target.to_owned(),
+            output: output.to_owned(),
+            ..Step::default()
+        };
+        for record in [
+            TurnRecord {
+                prompt: format!("use {key}"),
+                ..clean.clone()
+            },
+            TurnRecord {
+                said: format!("I used {key}"),
+                ..clean.clone()
+            },
+            TurnRecord {
+                detail: format!("failed with {key}"),
+                ..clean.clone()
+            },
+            TurnRecord {
+                steps: vec![step(&format!("export KEY={key}"), "")],
+                ..clean.clone()
+            },
+            TurnRecord {
+                steps: vec![step("env", &format!("KEY={key}"))],
+                ..clean.clone()
+            },
+            TurnRecord {
+                changes: Some(Changes {
+                    patch: format!("+KEY={key}"),
+                    ..Changes::default()
+                }),
+                ..clean.clone()
+            },
+        ] {
+            assert_eq!(suspected(&record), ["access_key"], "{record:?}");
+        }
+    }
+
+    #[test]
     fn rules_are_read_a_line_each() {
         let text = "
             # what a change to the schema looks like
