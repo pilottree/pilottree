@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::inventory::{Host, Inventory, Load};
 use crate::operation::{ExecLimits, OpResult};
 use crate::session::{SecretRef, SessionLimits, SessionSpec, SessionStatus, Size};
+use crate::turn::{Deliver, Delivered, Revert, Reverted, TurnRecord};
 use crate::update::Manifest;
 
 /// Whether the server may replace the agent's program.
@@ -168,6 +169,35 @@ pub enum Up {
     /// The runtime no longer waits for the answer to a tool call.
     ToolCancel {
         call: Uuid,
+    },
+    /// A turn has ended: everything it did. Sent again after every
+    /// reconnection until the server says it is kept ([`Down::Kept`]).
+    Turn {
+        record: Box<TurnRecord>,
+    },
+    /// The answer to [`Down::TurnRevert`]; sent until kept.
+    TurnReverted {
+        reverted: Reverted,
+    },
+    /// The answer to [`Down::Deliver`]; sent until kept.
+    Delivered {
+        delivered: Box<Delivered>,
+    },
+    /// What the other end of a tunnel sent, base64.
+    TunnelData {
+        tunnel: Uuid,
+        data: String,
+    },
+    /// This much of what the server sent into a tunnel has been written.
+    TunnelAck {
+        tunnel: Uuid,
+        bytes: u64,
+    },
+    /// The tunnel is gone — or could not be opened, and `reason` says why.
+    TunnelClosed {
+        tunnel: Uuid,
+        #[serde(default)]
+        reason: String,
     },
     /// The agent is stopping on purpose.
     Bye {
@@ -348,8 +378,60 @@ pub enum Down {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ToolError>,
     },
+    /// Something the machine keeps sending until it is kept, is: `key`
+    /// names it — `turn:<id>`, `revert:<request>`, `delivery:<id>:<run>`.
+    Kept {
+        key: String,
+    },
+    /// Undo a turn on its session's branch.
+    TurnRevert {
+        revert: Revert,
+    },
+    /// Check a session's branch against the branch it is to go to and,
+    /// when asked, merge it there.
+    Deliver {
+        deliver: Box<Deliver>,
+    },
+    /// Connect to a port of a session, on the machine itself, and carry
+    /// what is sent either way. Only a port that is the session's own.
+    TunnelOpen {
+        tunnel: Uuid,
+        session: Uuid,
+        port: u16,
+    },
+    /// What to send into a tunnel, base64.
+    TunnelData {
+        tunnel: Uuid,
+        data: String,
+    },
+    /// This much of what the tunnel sent has been passed on: send more.
+    TunnelAck {
+        tunnel: Uuid,
+        bytes: u64,
+    },
+    TunnelClose {
+        tunnel: Uuid,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// The name [`Down::Kept`] knows a turn's record by.
+#[must_use]
+pub fn turn_key(turn: Uuid) -> String {
+    format!("turn:{turn}")
+}
+
+/// The name [`Down::Kept`] knows the answer to a revert by.
+#[must_use]
+pub fn revert_key(request: Uuid) -> String {
+    format!("revert:{request}")
+}
+
+/// The name [`Down::Kept`] knows the answer to one run of a delivery by.
+#[must_use]
+pub fn delivery_key(delivery: Uuid, run: u32) -> String {
+    format!("delivery:{delivery}:{run}")
 }
 
 impl Up {
@@ -488,9 +570,73 @@ mod tests {
                 params: json!({ "name": "server_exec" }),
             },
             Up::ToolCancel { call: Uuid::nil() },
+            Up::Turn {
+                record: Box::new(TurnRecord {
+                    outcome: "done".to_owned(),
+                    steps: vec![crate::turn::Step {
+                        kind: "command".to_owned(),
+                        target: "make check".to_owned(),
+                        exit: Some(0),
+                        ..crate::turn::Step::default()
+                    }],
+                    ..TurnRecord::default()
+                }),
+            },
+            Up::TurnReverted {
+                reverted: Reverted::default(),
+            },
+            Up::Delivered {
+                delivered: Box::default(),
+            },
+            Up::TunnelData {
+                tunnel: Uuid::nil(),
+                data: "aGk=".to_owned(),
+            },
+            Up::TunnelAck {
+                tunnel: Uuid::nil(),
+                bytes: 2,
+            },
+            Up::TunnelClosed {
+                tunnel: Uuid::nil(),
+                reason: "nothing listens there".to_owned(),
+            },
         ] {
             assert_eq!(Up::decode(&message.encode()).unwrap(), message);
         }
+        for message in [
+            Down::Kept {
+                key: turn_key(Uuid::nil()),
+            },
+            Down::TurnRevert {
+                revert: Revert::default(),
+            },
+            Down::Deliver {
+                deliver: Box::default(),
+            },
+            Down::TunnelOpen {
+                tunnel: Uuid::nil(),
+                session: Uuid::nil(),
+                port: 42000,
+            },
+            Down::TunnelData {
+                tunnel: Uuid::nil(),
+                data: "aGk=".to_owned(),
+            },
+            Down::TunnelAck {
+                tunnel: Uuid::nil(),
+                bytes: 2,
+            },
+            Down::TunnelClose {
+                tunnel: Uuid::nil(),
+            },
+        ] {
+            assert_eq!(Down::decode(&message.encode()).unwrap(), message);
+        }
+        assert_eq!(
+            delivery_key(Uuid::nil(), 3),
+            "delivery:00000000-0000-0000-0000-000000000000:3"
+        );
+        assert_ne!(turn_key(Uuid::nil()), revert_key(Uuid::nil()));
     }
 
     /// The wire format itself, so that a change to it is a decision and not

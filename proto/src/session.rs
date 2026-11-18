@@ -88,6 +88,10 @@ pub struct SessionSpec {
     /// that does not say: the AI is then not restricted by PilotTree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<crate::operation::SessionPolicy>,
+    /// Whose name the commits made for its turns carry. Absent: whatever
+    /// the Linux user's own configuration of `git` says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<crate::turn::Author>,
 }
 
 /// What a machine says about one session.

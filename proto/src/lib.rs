@@ -15,6 +15,7 @@ pub mod inventory;
 pub mod message;
 pub mod operation;
 pub mod session;
+pub mod turn;
 pub mod update;
 
 /// The version of the protocol this code speaks.

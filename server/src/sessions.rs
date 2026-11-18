@@ -16,6 +16,7 @@ use pilottree_proto::session::{
     Desired, Repository, SecretRef, SessionSpec, SessionStatus, Setup, valid_cache_name,
     valid_env_name, valid_ref, valid_url,
 };
+use pilottree_proto::turn::Author;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, Row};
@@ -251,7 +252,33 @@ async fn spec_of(
             .map(|found| found.secret.clone())
             .collect(),
         policy: Some(policy_of(conn, snapshot, row, now).await?),
+        author: Some(author_of(
+            row.get("owner_display"),
+            row.get("owner_email"),
+            row.get("owner_username"),
+        )),
     })
+}
+
+/// The name an account's commits are made under on a machine where its
+/// Linux user has not set one: the account's own, and its address — or,
+/// without one, an address that is nobody's.
+fn author_of(display: &str, email: Option<&str>, username: &str) -> Author {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_control() && !"<>".contains(*c))
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let name = Some(plain(display))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| plain(username));
+    let email = email
+        .map(plain)
+        .filter(|email| !email.is_empty() && !email.contains(' '))
+        .unwrap_or_else(|| format!("{}@users.invalid", system_name(username)));
+    Author { name, email }
 }
 
 /// What a session's AI may do on its own machine, as the core decides it
@@ -307,7 +334,10 @@ async fn policy_of(
 }
 
 const SPEC_COLUMNS: &str = "id, owner_id, node_id, name, runtime, conversation, linux_user, branch, base, desired, attempt,
-    (SELECT a.node_id FROM agent a WHERE a.id = session.agent_id) AS machine_node_id";
+    (SELECT a.node_id FROM agent a WHERE a.id = session.agent_id) AS machine_node_id,
+    (SELECT o.display_name FROM account o WHERE o.id = session.owner_id) AS owner_display,
+    (SELECT o.email FROM account o WHERE o.id = session.owner_id) AS owner_email,
+    (SELECT o.username FROM account o WHERE o.id = session.owner_id) AS owner_username";
 
 /// Every session that should exist on a machine. An archived one is not
 /// among them: the machine stops it and leaves its files where they are.
@@ -789,6 +819,28 @@ mod tests {
         assert_eq!(shown("idle", "archived"), None);
         // A state from a newer agent this server does not know.
         assert_eq!(shown("levitating", "running"), None);
+    }
+
+    #[test]
+    fn commits_are_made_under_the_accounts_own_name() {
+        let author = author_of("Alice Example", Some("alice@example.org"), "alice");
+        assert_eq!(
+            (author.name.as_str(), author.email.as_str()),
+            ("Alice Example", "alice@example.org")
+        );
+        assert!(author.is_valid());
+        // No address: one that is nobody's. Nothing an identity may not hold.
+        let author = author_of("Bo <root>\nx", None, "Bo.B");
+        assert_eq!(
+            (author.name.as_str(), author.email.as_str()),
+            ("Bo rootx", "pt-bo-b@users.invalid")
+        );
+        assert!(author.is_valid());
+        let author = author_of("  ", Some("not an address"), "cy");
+        assert_eq!(
+            (author.name.as_str(), author.email.as_str()),
+            ("cy", "pt-cy@users.invalid")
+        );
     }
 
     #[test]

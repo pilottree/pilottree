@@ -588,6 +588,12 @@ async fn listen(
                 .await
                 .map(|()| None)
                 .map_err(End::from),
+            Up::Turn { .. }
+            | Up::TurnReverted { .. }
+            | Up::Delivered { .. }
+            | Up::TunnelData { .. }
+            | Up::TunnelAck { .. }
+            | Up::TunnelClosed { .. } => Ok(None),
             Up::Pong { .. } | Up::Hello(_) | Up::Unknown => Ok(None),
         };
         match handled {
