@@ -11,7 +11,7 @@ pub const SOURCE: &str = "core";
 pub mod cap {
     pub use crate::authz::{GRANT_MANAGE, NODE_MANAGE, VIEW};
     pub const AUDIT_READ: &str = "audit.read";
-    pub const TRANSCRIPT_READ: &str = "transcript.read";
+    pub use crate::authz::{DELIVER_APPROVE, TRANSCRIPT_MANAGE, TRANSCRIPT_READ};
     pub const MEMORY_READ: &str = "memory.read";
     pub use crate::authz::{APPROVAL_DECIDE, SESSION_MANAGE, SESSION_WATCH};
     pub const READ: &str = "read";
@@ -53,12 +53,12 @@ const CAPABILITIES: &[(&str, CapabilityClass, bool)] = &[
     ("browser.use", Change, true),
     ("browser.ai_control", Change, true),
     (cap::TRANSCRIPT_READ, Read, true),
-    ("transcript.manage", Change, false),
+    (cap::TRANSCRIPT_MANAGE, Change, false),
     (cap::NODE_MANAGE, Change, true),
     (cap::AUDIT_READ, Read, true),
     (cap::GRANT_MANAGE, Change, false),
     (cap::APPROVAL_DECIDE, Change, false),
-    ("deliver.approve", Change, false),
+    (cap::DELIVER_APPROVE, Change, false),
     // Secrets: to have one given to one's sessions, to be shown its value,
     // and to say where one is kept. An AI is shown none and moves none.
     (cap::SECRET_USE, Change, true),

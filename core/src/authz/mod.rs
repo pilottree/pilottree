@@ -12,6 +12,8 @@
 //! - [`command`] — rules about commands, and the decision for an operation.
 //! - [`operation`] — who may approve an operation, who may stop every AI
 //!   on a node, and what a session's AI may do on its own machine.
+//! - [`timeline`] — who may see, undo and redact what a session did, and
+//!   who may send its work to the main branch.
 
 pub mod command;
 pub mod evaluate;
@@ -19,6 +21,7 @@ pub mod manage;
 pub mod model;
 pub mod operation;
 pub mod session;
+pub mod timeline;
 
 pub use command::{CommandRule, OperationDecision, Pattern, PatternError, RuleId, RuleMatch};
 pub use operation::{APPROVAL_DECIDE, HaltAction, OperationFacts, SessionAi};
@@ -33,3 +36,6 @@ pub use model::{
     Subject, VIEW,
 };
 pub use session::{SESSION_MANAGE, SESSION_WATCH, SessionAction, SessionFacts};
+pub use timeline::{
+    DELIVER_APPROVE, DeliveryAction, DeliveryFacts, TRANSCRIPT_MANAGE, TRANSCRIPT_READ, TurnAction,
+};

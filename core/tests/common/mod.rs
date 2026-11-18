@@ -16,12 +16,16 @@ pub use pilottree_core::authz::{GRANT_MANAGE, NODE_MANAGE, SESSION_MANAGE, SESSI
 pub const READ: &str = "read";
 pub const EXEC: &str = "exec";
 pub use pilottree_core::authz::APPROVAL_DECIDE;
+pub use pilottree_core::authz::{DELIVER_APPROVE, TRANSCRIPT_MANAGE, TRANSCRIPT_READ};
 /// A capability an extension added and nobody holds yet.
 pub const FLASH: &str = "ext.serial.flash";
 
 /// The capabilities every test world registers: key, class, usable by an AI.
-pub const CAPABILITIES: [(&str, CapabilityClass, bool); 9] = [
+pub const CAPABILITIES: [(&str, CapabilityClass, bool); 12] = [
     (APPROVAL_DECIDE, CapabilityClass::Change, false),
+    (DELIVER_APPROVE, CapabilityClass::Change, false),
+    (TRANSCRIPT_READ, CapabilityClass::Read, true),
+    (TRANSCRIPT_MANAGE, CapabilityClass::Change, false),
     (SESSION_MANAGE, CapabilityClass::Change, true),
     (SESSION_WATCH, CapabilityClass::Read, true),
     (VIEW, CapabilityClass::Read, true),

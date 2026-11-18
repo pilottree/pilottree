@@ -5,6 +5,7 @@
 pub mod authz;
 pub mod builtin;
 pub mod registry;
+pub mod timeline;
 
 /// The product's name, in one place.
 pub const PRODUCT_NAME: &str = "PilotTree";
