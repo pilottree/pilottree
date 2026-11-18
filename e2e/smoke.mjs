@@ -831,6 +831,193 @@ try {
     expect((await owner.getByTestId("deployment").first().innerText()).includes("1.0 was put back"), "the failed version was rolled back, and 1.0 is still what is live");
     await owner.screenshot({ path: "out/28-deploy.png", fullPage: true });
     await save();
+  } else if (phase === "timeline") {
+    // What a session's conversation did, turn by turn; one turn undone; its
+    // work delivered — checked, approved by someone else, merged; what it
+    // serves looked at; and a work item that gathers it.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("on the repository an AI changes files without asking each time; how its deliveries are checked");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    await owner.getByRole("button", { name: "Full", exact: true }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Yes, allow it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("An AI may do what its owner may do, directly."));
+    await owner.getByRole("link", { name: "Delivery", exact: true }).click();
+    await owner.getByText("Nothing is defined").waitFor();
+    await owner.getByRole("button", { name: "Define", exact: true }).click();
+    const editor = owner.locator("dialog[open]");
+    await editor.getByTestId("delivery-checks").fill("readme: test -f README.md\nnotes: test -s notes.txt");
+    await editor.getByLabel("Every check must pass before a delivery can be approved").check();
+    await editor.getByRole("button", { name: "Save" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("Every check must pass before it can be approved."));
+    expect(true, "the repository says how deliveries are checked: two commands, both of which must pass");
+
+    console.log("a turn: an instruction, what the AI did, the commit of what it changed");
+    const { page: oto, save: keepOto } = await memberPage(browser, "oto");
+    oto.on("pageerror", (error) => errors.push(String(error)));
+    const session = `${base}/session/${ids.oto}`;
+    await oto.goto(session);
+    await oto.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
+    // (Typing waits until the terminal shows the runtime's prompt.)
+    await terminalShows(oto, ">");
+    // (The machine is told of a changed policy within a few seconds.)
+    await oto.waitForTimeout(8000);
+    await typeIn(oto, "write notes.txt what the walk-through found && run cat notes.txt && describe feature Add the notes");
+    await terminalShows(oto, "wrote notes.txt");
+    const first = oto.getByTestId("turn-row").filter({ hasText: "Add the notes" });
+    await first.waitFor({ timeout: 60000 });
+    const listed = await first.innerText();
+    expect(listed.includes("feature") && listed.includes("1 files, +1 −0") && listed.includes("not verified"),
+      "the turn is on the session's timeline: what it was for, what it changed, and that nothing was verified");
+    await first.getByRole("link", { name: "Add the notes" }).click();
+    await oto.getByTestId("turn-prompt").filter({ hasText: "write notes.txt what the walk-through found" }).waitFor();
+    await oto.getByTestId("turn-step").filter({ hasText: "cat notes.txt" }).click();
+    await oto.getByTestId("step-output").filter({ hasText: "what the walk-through found" }).waitFor();
+    await oto.locator("button.step", { hasText: "The change" }).click();
+    await oto.getByTestId("patch").filter({ hasText: "+what the walk-through found" }).waitFor();
+    await oto.getByTestId("unverified").waitFor();
+    expect(true, "the turn's page shows the instruction, each step with what it printed, the change as a patch, and says it was not verified");
+    await oto.screenshot({ path: "out/29-turn.png", fullPage: true });
+
+    console.log("risk and verification are worked out from what was done");
+    await oto.goto(session);
+    await terminalShows(oto, "wrote notes.txt");
+    await typeIn(oto, "write db/migrations/0001_notes.sql create table notes (id int) && run make() { echo 3 passed; }; make test && describe feature Keep notes in a table");
+    await terminalShows(oto, "3 passed");
+    await oto.getByRole("link", { name: "Timeline", exact: true }).click();
+    const second = oto.getByTestId("turn-row").filter({ hasText: "Keep notes in a table" });
+    await second.waitFor({ timeout: 60000 });
+    const judged = await second.innerText();
+    expect(judged.includes("database schema") && judged.includes("passed"), "a migration is marked as touching the database's schema, and the test that ran as passed");
+    await oto.screenshot({ path: "out/30-timeline.png", fullPage: true });
+
+    console.log("one turn is undone, by the person whose session it is");
+    await oto.goto(session);
+    await terminalShows(oto, "3 passed");
+    await typeIn(oto, "write oops.txt this was a mistake && describe fix Try something else");
+    await terminalShows(oto, "wrote oops.txt");
+    const third = oto.getByTestId("turn-row").filter({ hasText: "Try something else" });
+    await third.waitFor({ timeout: 60000 });
+    await third.getByRole("link", { name: "Try something else" }).click();
+    await oto.getByTestId("patch").filter({ hasText: "+this was a mistake" }).waitFor();
+    const turnUrl = oto.url();
+    // Not by the project's owner: it is a commit made as oto.
+    await owner.goto(turnUrl);
+    await owner.getByTestId("turn-prompt").waitFor();
+    expect((await owner.getByRole("button", { name: "Undo this turn" }).count()) === 0, "the project's owner reads the turn and is not offered to undo it");
+    await oto.getByRole("button", { name: "Undo this turn" }).click();
+    await oto.locator("dialog[open]").getByRole("button", { name: "Undo this turn" }).click();
+    await oto.getByText("Undone by oto").waitFor({ timeout: 60000 });
+    expect(true, "the turn was undone on the session's branch, and says by whom");
+
+    console.log("a delivery: submitted, checked on the machine, approved by someone else, merged");
+    await oto.goto(session);
+    await oto.getByRole("button", { name: "Deliver…" }).click();
+    const deliver = oto.locator("dialog[open]");
+    await field(deliver, "What is being delivered").fill("Notes for the shop");
+    await deliver.getByRole("button", { name: "Submit" }).click();
+    await oto.getByRole("link", { name: "Notes for the shop" }).click();
+    await oto.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 180000 });
+    const checks = await oto.getByTestId("check").allInnerTexts();
+    expect(checks.length === 2 && checks.every((check) => check.startsWith("passed")), "both checks ran in a clean copy on the machine and passed");
+    expect((await oto.getByRole("button", { name: "Approve and merge" }).count()) === 0 && (await oto.getByText("nobody approves their own delivery here").isVisible()),
+      "whoever sent it is not offered to approve it");
+    await owner.goto(base);
+    await owner.getByTestId("deliveries-for-me").getByRole("link", { name: "Notes for the shop" }).click();
+    await owner.getByRole("heading", { name: "What was asked for and what was done" }).waitFor();
+    const story = await owner.locator("ol.story").first().innerText();
+    expect(story.includes("Add the notes") && story.includes("Keep notes in a table") && story.includes("undone"),
+      "whoever approves is shown the story — what each turn was for — with the checks and the change");
+    await owner.getByTestId("patch").filter({ hasText: "+what the walk-through found" }).waitFor();
+    await owner.screenshot({ path: "out/31-delivery.png", fullPage: true });
+    // Approving is what a phone is for.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 780 }, locale: "en-US", storageState: "out/owner-state.json" });
+    const small = await phone.newPage();
+    await small.goto(owner.url());
+    await small.getByRole("button", { name: "Approve and merge" }).waitFor({ timeout: 30000 });
+    const overflow = await small.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow <= 2, "the delivery fits a phone's screen");
+    await small.getByRole("button", { name: "Approve and merge" }).click();
+    await small.locator("dialog[open]").getByRole("button", { name: "Approve and merge" }).click();
+    await small.getByTestId("delivery-merged").waitFor({ timeout: 180000 });
+    await phone.close();
+    await oto.getByTestId("delivery-merged").waitFor({ timeout: 60000 });
+    expect((await oto.getByTestId("delivery-merged").innerText()).includes("Merged into main"), "approved from the phone, it was merged into the main branch");
+
+    console.log("what the session serves, looked at from the console");
+    await oto.goto(session);
+    await terminalShows(oto, "wrote oops.txt");
+    await typeIn(oto, "write index.html <h1>The shop as oto's session serves it</h1>");
+    await terminalShows(oto, "wrote index.html");
+    await typeIn(oto, "run (busybox httpd -f -p 127.0.0.1:$PORT -h . >/dev/null 2>&1 &)");
+    await terminalShows(oto, "ran it (exit 0)");
+    const [preview] = await Promise.all([oto.context().waitForEvent("page"), oto.getByRole("button", { name: "Open preview" }).click()]);
+    await preview.getByRole("heading", { name: "The shop as oto's session serves it" }).waitFor({ timeout: 60000 });
+    expect(new URL(preview.url()).origin === "http://preview:8081", "the page is shown at the preview's own address, not the console's");
+    // The page is code PilotTree did not write: it cannot ask the console anything as oto.
+    const reach = await preview.evaluate(async (url) => {
+      try {
+        const reply = await fetch(url, { credentials: "include" });
+        return String(reply.status);
+      } catch {
+        return "blocked";
+      }
+    }, `${base}/api/v1/me`);
+    expect(reach === "blocked", "from that page the console's API cannot be read");
+    await preview.screenshot({ path: "out/32-preview.png" });
+    // Someone not signed in gets nothing there.
+    const stranger = await browser.newContext({ locale: "en-US" });
+    const outside = await stranger.newPage();
+    const refused = await outside.goto("http://preview:8081/");
+    expect(refused.status() === 401, "without a preview opened from the console, the address shows nothing");
+    await stranger.close();
+    await preview.close();
+
+    console.log("a work item gathers what belongs to one aim");
+    await owner.getByRole("link", { name: "Work items", exact: true }).click();
+    await owner.getByRole("button", { name: "New work item" }).click();
+    const make = owner.locator("dialog[open]");
+    await field(make, "Title").fill("Notes in the shop");
+    await field(make, "About which node").selectOption({ label: "app" });
+    await make.getByRole("button", { name: "Make", exact: true }).click();
+    await owner.getByRole("heading", { name: "Notes in the shop" }).waitFor();
+    await oto.goto(session);
+    await oto.getByRole("button", { name: "Link to a work item" }).click();
+    await oto.locator("dialog[open]").getByRole("button", { name: "Link", exact: true }).click();
+    await oto.getByText("For the work item").waitFor({ timeout: 30000 });
+    await owner.reload();
+    await owner.getByTestId("work-links").getByRole("link", { name: "oto's work" }).waitFor({ timeout: 30000 });
+    await owner.getByTestId("turn-row").filter({ hasText: "Add the notes" }).waitFor({ timeout: 30000 });
+    expect(true, "the work item shows the session that works on it, and what was done for it");
+    await owner.screenshot({ path: "out/33-work-item.png", fullPage: true });
+
+    console.log("a node's activity, and who ran what");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await owner.getByRole("link", { name: "Activity", exact: true }).click();
+    await owner.locator("ul.timeline li.event", { hasText: "A delivery was merged: Notes for the shop" }).waitFor({ timeout: 30000 });
+    await owner.getByTestId("turn-row").filter({ hasText: "Keep notes in a table" }).waitFor();
+    // Most turns only ask something. Those that changed something are a short list.
+    const all = await owner.getByTestId("turn-row").count();
+    await owner.getByTestId("timeline-changed").check();
+    await owner.waitForFunction((before) => document.querySelectorAll('[data-testid="turn-row"]').length < before, all, { timeout: 30000 });
+    const changed = await owner.getByTestId("turn-row").allInnerTexts();
+    expect(changed.length >= 4 && changed.every((row) => !row.includes("no files changed")), `of ${all} turns, the ${changed.length} that changed something are shown alone`);
+    await owner.getByTestId("timeline-changed").uncheck();
+    const finder = owner.locator("section.card", { hasText: "Find a command or a file" });
+    await finder.locator("input").fill("cat notes.txt");
+    await finder.getByRole("button", { name: "Look" }).click();
+    const found = await finder.getByTestId("found-steps").innerText();
+    expect(found.includes("oto") && found.includes("cat notes.txt"), "looking for a command finds who ran it, where and in which turn");
+    await owner.screenshot({ path: "out/34-activity.png", fullPage: true });
+    expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await keepOto();
+    await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/admin/backups`);

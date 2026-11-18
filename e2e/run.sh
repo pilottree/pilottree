@@ -3,9 +3,10 @@
 # through it in a real browser: the console; a machine that hosts sessions,
 # five people working on it at once, and its restart; operations on it by a
 # person and by an AI that waits for one, the emergency stop, a deployment
-# and a rollback; two machines with agents and an update of one; then a
-# backup to a bucket and a restore from it on a clean host. Leaves nothing
-# behind.
+# and a rollback; the turns of a session recorded and one undone, a delivery
+# merged, a preview and a work item; two machines with agents and an update
+# of one; then a backup to a bucket and a restore from it on a clean host.
+# Leaves nothing behind.
 #
 #   make e2e            (or: sh e2e/run.sh)
 set -eu
@@ -31,9 +32,11 @@ export PILOTTREE_PUBLIC_URL=http://server:8080 PILOTTREE_BIND=127.0.0.1:18080
 # Backups are copied to a bucket in a storage beside the server.
 export PILOTTREE_BACKUP_S3_BUCKET="$BUCKET" PILOTTREE_BACKUP_S3_ENDPOINT=http://s3:7070 \
     PILOTTREE_BACKUP_S3_ACCESS_KEY_ID="$S3_KEY" PILOTTREE_BACKUP_S3_PREFIX=walk-through
-compose() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml "$@"; }
+# What sessions serve is shown at an address of its own.
+export PILOTTREE_PREVIEW_URL=http://preview:8081 PILOTTREE_PREVIEW_LISTEN=0.0.0.0:8081 PILOTTREE_PREVIEW_BIND=127.0.0.1:18081
+compose() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml "$@"; }
 # The same, with the agent programs the server hands out taken from $E2E_AGENTS.
-compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.agents.yml "$@"; }
+compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml -f e2e/compose.agents.yml "$@"; }
 step() { printf '\n── %s\n' "$1"; }
 
 cleanup() {
@@ -271,6 +274,43 @@ if docker exec "$DEV" setpriv --reuid pt-agent --regid pt-agent --init-groups sy
 fi
 [ "$(docker exec "$DEV" cat /srv/app/live)" = "1.0" ] || { echo "what is live on dev-1 is not 1.0"; exit 1; }
 echo "  ok  on dev-1 the version that is live is 1.0, after a failed deployment was put back"
+
+step "the timeline: a record and a commit for every turn, one undone; a delivery checked, approved and merged; a preview; a work item"
+# The team may push to the repository on dev-1 (one fetched from a forge
+# is pushed to with each person's own access to it).
+docker exec "$DEV" sh -ec 'git -C /srv/git/app.git config core.sharedRepository world && chmod -R a+rwX /srv/git/app.git'
+main_before=$(docker exec "$DEV" git -C /srv/git/app.git rev-parse main)
+browser timeline
+docker exec -i "$DEV" sh -e <<'CHECK'
+repo=/srv/git/app.git
+# The delivery is on the main branch where the code comes from, as a merge
+# that says which delivery it is and who approved it.
+git -C "$repo" log -1 --format=%B main | grep -q '^Deliver: Notes for the shop$'
+git -C "$repo" log -1 --format=%B main | grep -q '^Approved-by: olivia$'
+git -C "$repo" log -1 --format=%B main | grep -q '^PilotTree-Delivery: '
+test "$(git -C "$repo" show main:notes.txt)" = "what the walk-through found"
+git -C "$repo" show main:db/migrations/0001_notes.sql | grep -q 'create table notes'
+# Under it: one commit a turn, each saying which session and turn it is of.
+test "$(git -C "$repo" log main --format=%B | grep -c '^PilotTree-Turn: ')" -ge 2
+git -C "$repo" log main --format=%s | grep -q '^Turn [0-9]*: Add the notes$'
+# The turn that was undone: its file was added, and taken back by a commit of its own.
+git -C "$repo" log main --format=%s | grep -q '^Undo turn [0-9]*: Try something else$'
+! git -C "$repo" cat-file -e main:oops.txt 2>/dev/null
+test ! -e /home/pt-oto/pilottree/sessions/*/oops.txt
+# The copy the checks ran in is gone.
+test -z "$(ls /home/pt-oto/pilottree/deliveries 2>/dev/null)"
+CHECK
+[ "$main_before" != "$(docker exec "$DEV" git -C /srv/git/app.git rev-parse main)" ]
+echo "  ok  on dev-1 the main branch holds the delivery as a merge approved by olivia, a commit for each turn under it, and the undone turn taken back"
+recorded=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'turn.recorded') || ' ' || count(*) FILTER (WHERE type = 'turn.reverted')
+    || ' ' || count(*) FILTER (WHERE type = 'delivery.merged') || ' ' || count(*) FILTER (WHERE type = 'preview.opened')
+    || ' ' || count(*) FILTER (WHERE type = 'work_item.created') FROM event) TO STDOUT")
+echo "  ok  the event log holds the turns, the undoing, the merge, the preview and the work item: $recorded"
+case "$recorded" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+# What was said in a turn is in no event.
+leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%what the walk-through found%') TO STDOUT")
+[ "$leaked" = 0 ] || { echo "what a turn wrote is in the event log"; exit 1; }
+echo "  ok  the event log says that turns happened, not what was said in them"
 
 step "two machines that only report"
 browser agents-add

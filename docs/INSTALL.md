@@ -408,6 +408,96 @@ that was live before in `PILOTTREE_PREVIOUS_VERSION`.
   **production's too** — read by the node's machine and masked in what the
   commands print. Whoever starts the deployment never sees them.
 
+## The timeline
+
+Every round of a session's conversation — an instruction, what the AI did,
+the AI stopping — is a **turn**. The session's machine records it and the
+server keeps it: who, when, each step with what it printed, what was
+changed, whether anything was verified. **Timeline** in the console shows
+them all, a node's **Activity** tab those of the node, with what else was
+done to it.
+
+- **Every turn that changed something is one commit** on the session's
+  branch, made when the turn ends, with the session and the turn in its
+  message. What the repository ignores is not committed — so a `.gitignore`
+  for what a setup command leaves behind keeps it out of the history.
+- What a turn was for — a title, and whether it was a feature, a fix and so
+  on — the AI says itself, with a tool PilotTree offers it. Everything else
+  is worked out from what was done.
+- **Risks and verification are rules**, two settings under Administration:
+  which changed files mean "database schema", "dependencies",
+  "configuration", "permissions" or "secrets", and which commands count as
+  a test, a build or a check. A turn that changed files and ran none of
+  them is marked *not verified*.
+- That a turn happened is seen by whoever sees the node. **What was said
+  in it** — the instruction, the commands and their output, the change —
+  is read by the session's owner and by whoever holds `transcript.read`
+  there; members hold it on the whole project unless you take it back on a
+  node.
+- **Undo this turn**, on a turn's page, is for the session's owner: a new
+  commit on the session's branch takes back what the turn changed, and is
+  refused where later turns changed the same lines.
+- **Remove something**, for a password pasted by mistake, takes
+  `transcript.manage`. It is gone from PilotTree for everyone — not from
+  the AI provider that was sent it, nor from the runtime's own files on
+  the machine. Change the password too.
+
+The secrets a session was given are replaced in a turn's record before it
+leaves the machine, as they are in the terminal.
+
+### Deliveries
+
+A delivery asks for a session's branch to be merged into the branch it
+came from. Its owner submits it from the session's page; the session's
+machine merges the branch onto the target in a clean copy and runs the
+node's checks there; someone else approves; the machine merges and pushes.
+
+- On a node's **Delivery** tab, whoever manages the node says how
+  deliveries there and below are checked: the commands (`sh -c`, in the
+  clean copy, without the session's secrets), whether every one must pass
+  before a delivery can be approved, and whether a person may approve
+  their own.
+- Approving takes `deliver.approve` on the node. The project's owner has
+  it from the start; grant it to whoever reviews.
+- **The push is made as the session's Linux user**, with that person's own
+  access to the repository: a deploy key or a credential helper in their
+  home on the machine. PilotTree hands out none.
+- A delivery whose branch and target changed the same lines fails and
+  says in which files: bring the branch up to date in the session, and
+  submit it again.
+
+### Previews
+
+What a session serves on one of its ports — a development server — can be
+opened from the session's page by whoever may look at the session.
+
+It is **shown at an address of its own, never the console's**: a page a
+session serves is code PilotTree did not write. Give the server a second
+name and say so in `deploy/.env`:
+
+    PILOTTREE_PREVIEW_URL=https://preview.pilottree.example.com
+    PILOTTREE_PREVIEW_LISTEN=0.0.0.0:8081
+    PILOTTREE_PREVIEW_BIND=127.0.0.1:8081
+
+and have your reverse proxy send that name to `PILOTTREE_PREVIEW_BIND`,
+with WebSockets passed on. Without the two variables there are no
+previews. A name under another domain than the console's is best; the
+same host on another port also works.
+
+- A session's ports are the ones in `PORT`, `PILOTTREE_PORT_BASE` and
+  `PILOTTREE_PORT_COUNT` of its environment; only those can be opened, and
+  what listens there must listen on the machine's loopback address.
+- A preview lasts as long as the sign-in it was opened from (and two
+  hours at most, a setting). One at a time in a browser: opening another
+  replaces it.
+
+### Work items
+
+**Work items** in the console: one aim, about one or more nodes, with
+someone who answers for it and a state; sessions, deliveries and
+deployments are linked to it, and the timeline can be asked by it. It is
+seen by whoever sees what it is about.
+
 ## Backup and restore
 
 Everything PilotTree keeps is in two places: the database, and the data
@@ -493,6 +583,13 @@ each command and each change to a file. Set those nodes to *full* for what
 it was. A machine does no operations until its agent is installed with
 `--exec` — run the installer again with it, or edit its configuration.
 
+**Coming from before the timeline (M4):** turns are recorded once a
+machine's agent runs this version (update agents under Administration, or
+run the installer again). From then on a turn that changes something makes
+a commit on its session's branch; changes lying in a working directory in
+no commit are committed once, as "Changes made outside a turn". Previews
+stay off until their address is set.
+
 ## What to keep safe
 
 - **The backup passphrase** (`deploy/secrets/backup_passphrase`), somewhere
@@ -524,7 +621,8 @@ everything that is wrong.
 | `PILOTTREE_BACKUP_RECIPIENTS` | age public keys, separated by commas; used instead of the passphrase |
 | `PILOTTREE_BACKUP_S3_BUCKET` | a bucket every backup is copied to; with it `…_ENDPOINT`, `…_ACCESS_KEY_ID`, `…_SECRET_ACCESS_KEY_FILE`, and optionally `…_REGION` (`us-east-1`), `…_PREFIX`, `…_PATH_STYLE` (`true`) |
 | `PILOTTREE_MIGRATE_WITHOUT_BACKUP` | default `false` |
-| `PILOTTREE_TERMINAL_RECHECK_SECONDS` | default `20`: how often an open terminal checks that it may still be open |
+| `PILOTTREE_TERMINAL_RECHECK_SECONDS` | default `20`: how often an open terminal, and an open preview, checks that it may still be open |
+| `PILOTTREE_PREVIEW_URL` and `PILOTTREE_PREVIEW_LISTEN` | the origin previews are opened at, and where the server listens for them (`0.0.0.0:8081` in the container). Both or neither; never the console's own |
 | `PILOTTREE_AGENT_DIR` | the agent programs to hand out; set in the image |
 | `PILOTTREE_LISTEN` | default `0.0.0.0:8080` (inside the container) |
 | `PILOTTREE_WEB_DIR` | the built console; set in the image |
@@ -555,6 +653,19 @@ everything that is wrong.
   never handed production's secrets, on any machine.
 - Someone with a session has a shell on that machine as their own Linux
   user, and can read every secret given to their sessions.
+- **On a machine that hosts sessions, "act as the people who have
+  sessions there" includes their access to the repository**: a delivery is
+  pushed by the machine with whatever credentials that Linux user has. Give
+  those credentials no more than the right to push to that repository, and
+  protect the main branch at the forge if a second control is wanted.
+- **A preview is a page someone else's code serves**, shown to a person
+  signed in to the console. It is kept at another origin, where the
+  console's sign-in means nothing and from where the console's API cannot
+  be used. Do not make the preview address the console's own; PilotTree
+  refuses to start that way.
+- **The record of a turn holds what was typed and printed.** Secrets given
+  to the session are replaced before it leaves the machine; anything else
+  someone pastes is not. It is in the database and in every backup.
 - **On a machine that takes operations, whoever controls the server can
   do there whatever the machine's `[exec]` configuration allows** — it
   holds the key tickets are signed with, and can name an approver on one.

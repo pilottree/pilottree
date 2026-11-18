@@ -27,6 +27,10 @@ services:
       PILOTTREE_BACKUP_S3_ACCESS_KEY_ID: ${PILOTTREE_BACKUP_S3_ACCESS_KEY_ID:-}
       PILOTTREE_BACKUP_S3_SECRET_ACCESS_KEY_FILE: /run/secrets/backup_s3_secret
       PILOTTREE_BACKUP_S3_PATH_STYLE: ${PILOTTREE_BACKUP_S3_PATH_STYLE:-}
+      # Optional: where what sessions serve is shown — an address of its
+      # own, never the console's. Naming it switches previews on.
+      PILOTTREE_PREVIEW_URL: ${PILOTTREE_PREVIEW_URL:-}
+      PILOTTREE_PREVIEW_LISTEN: ${PILOTTREE_PREVIEW_LISTEN:-}
     secrets:
       - database_url
       - backup_passphrase
@@ -39,6 +43,9 @@ services:
     ports:
       # Local only by default: put a reverse proxy with TLS in front.
       - "${PILOTTREE_BIND:-127.0.0.1:8080}:8080"
+      # Previews, when they are switched on: the reverse proxy sends the
+      # preview address here. Until a place is named, any free local port.
+      - "${PILOTTREE_PREVIEW_BIND:-127.0.0.1:}:8081"
     depends_on:
       db:
         condition: service_healthy

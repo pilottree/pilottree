@@ -56,5 +56,5 @@ image: ## Build the server image (pilottree:local)
 agent-image: ## Build the agent's container image (pilottree-agent:local)
 	docker build -f deploy/Dockerfile --target agent -t pilottree-agent:local .
 
-e2e: ## Install from scratch; walk through the console, five people's sessions, operations and approvals, a deployment, agents, an update, a restore
+e2e: ## Install from scratch; walk through the console, five people's sessions, operations and approvals, a deployment, turns and a delivery, agents, an update, a restore
 	sh e2e/run.sh

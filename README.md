@@ -5,7 +5,7 @@ run on, third-party services and the team's day-to-day work, all hanging on
 one tree, with every action — a person's or an AI's — going through one
 permission system.
 
-**Status: pre-alpha.** Four milestones are built. M0: sign-in with a second
+**Status: pre-alpha.** Five milestones are built. M0: sign-in with a second
 step (authenticator app or passkey), the tree, grants with expiry, AI
 policies, the simulation ("what may this person or their AI do here, and
 why"), the audit trail, and a web console in English and Traditional Chinese.
@@ -18,8 +18,12 @@ page of what is waiting. M3: operations — a person or a session's AI has
 a program run, a file read or a service restarted on a machine, with a
 signed ticket the machine checks against its own limits; an AI waits for a
 person where a node says so; an emergency stop; and deployments with a
-node's own commands, a check and a rollback. Nothing yet records what an
-AI changed turn by turn, and there is no shared memory: M4 and M5.
+node's own commands, a check and a rollback. M4: the timeline — every
+turn of a session's conversation recorded with what it did and committed
+on the session's branch, one turn undone, what happened to a node looked
+back on — deliveries of a session's work, checked on its machine, approved
+by someone else and merged; a preview of what a session serves; and work
+items. There is no shared memory yet: M5.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).

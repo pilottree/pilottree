@@ -17,9 +17,9 @@ builds other projects. Deployment is Docker too. `make e2e` installs from
 scratch and walks through everything in a real browser, with machines
 running agents — one of them a container with a real init, where five
 people's sessions run as five Linux users, an AI's command waits for a
-person, the emergency stop is pulled and a deployment is rolled back. It
-takes about twenty minutes, and starts a privileged container for that
-machine.
+person, the emergency stop is pulled, a deployment is rolled back, a turn
+is recorded and undone and a delivery is merged. It takes about twenty-five
+minutes, and starts a privileged container for that machine.
 
 ## Rules
 
@@ -28,7 +28,9 @@ machine.
    a rule. A change there needs a person's review, and a test that fails
    without it.
    The other half of that boundary is `agent/src/ops.rs`: what a machine
-   checks before it acts on a ticket. A change there needs the same.
+   checks before it acts on a ticket. A change there needs the same. So
+   does what a machine does to a repository when the server asks
+   (`agent/src/sessions/workspace.rs`: undoing a turn, a delivery).
 2. **`core` stays pure**: no database, no network, no clock. What a decision
    depends on is passed in.
    So does `proto`, what the server and its agents say to each other. It is

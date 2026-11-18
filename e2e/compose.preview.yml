@@ -1,0 +1,9 @@
+# For the walk-through only: the server is also reached under a second
+# name, at which it shows what sessions serve — another origin than the
+# console's, as a real installation's preview address is.
+services:
+  server:
+    networks:
+      default:
+        aliases:
+          - preview
