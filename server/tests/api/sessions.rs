@@ -329,6 +329,11 @@ impl Screen {
         }
     }
 
+    /// Waits until everything the terminal has shown satisfies `done`.
+    pub async fn shows_that(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        self.until(what, |screen| done(&screen.seen)).await;
+    }
+
     pub async fn shows(&mut self, needle: &str) {
         self.until(&format!("the terminal shows {needle:?}"), |screen| {
             screen.seen.contains(needle)

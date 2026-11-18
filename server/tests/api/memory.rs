@@ -14,12 +14,42 @@ use crate::id;
 use crate::sessions::{Screen, in_state, terminal};
 use crate::timeline::{Shop, sh, shop, turns, working};
 
-/// Types a line into the stand-in runtime and waits for what it says.
+/// Counts the lines typed, so that each has a mark of its own.
+static MARKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Types a line into the stand-in runtime and waits for what it says of
+/// it. A terminal draws what is on the screen again as it scrolls, so
+/// what was said before is told apart by a mark printed in front.
 async fn says(screen: &mut Screen, line: &str, needle: &str) {
-    // Only what comes after this line counts.
-    screen.seen.clear();
-    screen.type_in(&format!("{line}\n")).await;
-    screen.shows(needle).await;
+    let mark = format!(
+        "MARK{}",
+        MARKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    screen.type_in(&format!("env {mark} && {line}\n")).await;
+    let after = format!("{mark}=");
+    screen
+        .shows_that(&format!("after {line:?}: {needle:?}"), |seen| {
+            seen.rsplit_once(&after)
+                .is_some_and(|(_, rest)| rest.contains(needle))
+        })
+        .await;
+}
+
+/// Types a line and, once it has been answered, sees that the answer
+/// does not hold `absent`.
+async fn never_says(screen: &mut Screen, line: &str, absent: &str) {
+    let n = MARKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (mark, end) = (format!("MARK{n}="), format!("END{n}="));
+    screen
+        .type_in(&format!("env MARK{n} && {line} && env END{n}\n"))
+        .await;
+    screen
+        .shows_that(&format!("the answer to {line:?}"), |seen| {
+            seen.contains(&end)
+        })
+        .await;
+    let (_, answer) = screen.seen.rsplit_once(&mark).unwrap();
+    assert!(!answer.contains(absent), "{absent:?} in {answer}");
 }
 
 /// The entries the caller is shown, in the states asked for.
@@ -213,6 +243,12 @@ async fn what_one_session_writes_the_next_finds_until_it_is_taken_back() {
         &mut bens,
         &format!(r#"mcp memory_get {{"id":"{}"}}"#, short(entry)),
         "tool error",
+    )
+    .await;
+    never_says(
+        &mut bens,
+        &format!(r#"mcp memory_get {{"id":"{entry}"}}"#),
+        "Never truncate it",
     )
     .await;
     assert_eq!(entries(&mut cy, "active").await.len(), 0);
