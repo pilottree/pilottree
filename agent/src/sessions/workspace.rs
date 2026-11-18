@@ -773,6 +773,32 @@ async fn deliver_in(
         )
         .await?;
     if merged_already.ok() {
+        if asked.merge {
+            // By an earlier run of this very delivery, whose answer was lost?
+            let mark = format!("--grep=PilotTree-Delivery: {}", asked.delivery);
+            let found = run(
+                runner,
+                user,
+                with(
+                    git(repo),
+                    &[
+                        "log",
+                        "--merges",
+                        "-1",
+                        "--format=%H",
+                        "--fixed-strings",
+                        &mark,
+                        &report.target_head,
+                    ],
+                ),
+            )
+            .await
+            .unwrap_or_default();
+            if valid_commit(found.trim()) {
+                report.merged = found.trim().to_owned();
+                return Ok(());
+            }
+        }
         return Err(format!(
             "the session's branch holds nothing that `{}` does not have already",
             report.target

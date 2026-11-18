@@ -197,6 +197,7 @@ fn an_ai_does_none_of_it() {
         DeliveryAction::Withdraw,
         DeliveryAction::Approve,
         DeliveryAction::Reject,
+        DeliveryAction::Read,
     ] {
         for owner in [1, 2, 3] {
             assert_eq!(
@@ -335,6 +336,52 @@ fn a_delivery_is_taken_back_by_whoever_sent_it_or_manages_the_node() {
             "account {other}"
         );
     }
+}
+
+#[test]
+fn what_a_delivery_would_change_is_read_by_whoever_sent_it_reads_the_node_or_decides() {
+    let mut world = world();
+    world.grant(user(4), 1, DELIVER_APPROVE, Effect::Deny);
+    // Sent it; may read conversations there; is to decide.
+    for reader in [2, 3, 1] {
+        assert_eq!(
+            deliver(&world, human(reader), &delivery(), DeliveryAction::Read),
+            Ok(()),
+            "account {reader}"
+        );
+    }
+    // Sees the tree and nothing more.
+    assert_eq!(
+        deliver(&world, human(4), &delivery(), DeliveryAction::Read),
+        Err(Refusal::NotAllowed {
+            capability: TRANSCRIPT_READ,
+            node: node(2)
+        })
+    );
+    // Deciding alone is enough; reading alone is enough.
+    let mut decides = World::tree(&[(1, 0), (2, 1), (3, 0)]);
+    for member in 1..=4 {
+        decides.grant(user(member), 0, VIEW, Effect::Allow);
+    }
+    decides.grant(user(3), 1, DELIVER_APPROVE, Effect::Allow);
+    decides.grant(user(4), 1, TRANSCRIPT_READ, Effect::Allow);
+    for reader in [3, 4] {
+        assert_eq!(
+            deliver(&decides, human(reader), &delivery(), DeliveryAction::Read),
+            Ok(()),
+            "account {reader}"
+        );
+    }
+    assert!(deliver(&decides, human(1), &delivery(), DeliveryAction::Read).is_err());
+    // The session's owner reads a delivery of their session whoever sent it.
+    let by_another = DeliveryFacts {
+        submitter: account(3),
+        ..delivery()
+    };
+    assert_eq!(
+        deliver(&decides, human(2), &by_another, DeliveryAction::Read),
+        Ok(())
+    );
 }
 
 #[test]

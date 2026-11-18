@@ -243,6 +243,33 @@ pub mod event {
     pub const DEPLOY_FAILED: &str = "deploy.failed";
     pub const DEPLOY_ROLLED_BACK: &str = "deploy.rolled_back";
 
+    /// A turn of a session's conversation ended, and what it did is kept.
+    pub const TURN_RECORDED: &str = "turn.recorded";
+    pub const TURN_REVERT_REQUESTED: &str = "turn.revert_requested";
+    pub const TURN_REVERTED: &str = "turn.reverted";
+    pub const TURN_REVERT_FAILED: &str = "turn.revert_failed";
+    /// Something was removed from a turn's record. What, is not in the event.
+    pub const TURN_REDACTED: &str = "turn.redacted";
+
+    pub const DELIVERY_DEFINITION_SAVED: &str = "delivery.definition_saved";
+    pub const DELIVERY_DEFINITION_DELETED: &str = "delivery.definition_deleted";
+    pub const DELIVERY_SUBMITTED: &str = "delivery.submitted";
+    /// The machine has looked at it and run the checks.
+    pub const DELIVERY_CHECKED: &str = "delivery.checked";
+    pub const DELIVERY_APPROVED: &str = "delivery.approved";
+    pub const DELIVERY_REJECTED: &str = "delivery.rejected";
+    pub const DELIVERY_WITHDRAWN: &str = "delivery.withdrawn";
+    pub const DELIVERY_MERGED: &str = "delivery.merged";
+    pub const DELIVERY_FAILED: &str = "delivery.failed";
+
+    pub const WORK_ITEM_CREATED: &str = "work_item.created";
+    pub const WORK_ITEM_UPDATED: &str = "work_item.updated";
+    pub const WORK_ITEM_LINKED: &str = "work_item.linked";
+    pub const WORK_ITEM_UNLINKED: &str = "work_item.unlinked";
+
+    /// Someone opened what a session serves on one of its ports.
+    pub const PREVIEW_OPENED: &str = "preview.opened";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -342,6 +369,25 @@ pub mod event {
         DEPLOY_SUCCEEDED,
         DEPLOY_FAILED,
         DEPLOY_ROLLED_BACK,
+        TURN_RECORDED,
+        TURN_REVERT_REQUESTED,
+        TURN_REVERTED,
+        TURN_REVERT_FAILED,
+        TURN_REDACTED,
+        DELIVERY_DEFINITION_SAVED,
+        DELIVERY_DEFINITION_DELETED,
+        DELIVERY_SUBMITTED,
+        DELIVERY_CHECKED,
+        DELIVERY_APPROVED,
+        DELIVERY_REJECTED,
+        DELIVERY_WITHDRAWN,
+        DELIVERY_MERGED,
+        DELIVERY_FAILED,
+        WORK_ITEM_CREATED,
+        WORK_ITEM_UPDATED,
+        WORK_ITEM_LINKED,
+        WORK_ITEM_UNLINKED,
+        PREVIEW_OPENED,
     ];
 }
 

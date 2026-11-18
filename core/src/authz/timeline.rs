@@ -29,6 +29,10 @@
 //!   whoever submitted it, unless the node says a person may approve their
 //!   own. The merge is made as the owner's Linux user, so it cannot be
 //!   approved once the owner may no longer use the session.
+//! - What its checks printed and the change it would make are what the
+//!   session did: for whoever sent it, for whoever may read the node's
+//!   conversations — and for whoever is to decide, who cannot decide
+//!   without them.
 //! - An AI does none of this.
 
 use time::OffsetDateTime;
@@ -64,6 +68,8 @@ pub enum DeliveryAction {
     Approve,
     /// Send it back unmerged.
     Reject,
+    /// Read what its checks printed and the change it would make.
+    Read,
 }
 
 /// What a decision about a delivery depends on.
@@ -158,6 +164,20 @@ impl Snapshot {
                 }
             }
             DeliveryAction::Reject => may_decide(),
+            DeliveryAction::Read => {
+                if account == delivery.submitter
+                    || account == session.owner
+                    || self.person_allowed(actor, session.node, TRANSCRIPT_READ, now)?
+                    || self.person_allowed(actor, session.node, DELIVER_APPROVE, now)?
+                {
+                    Ok(())
+                } else {
+                    Err(Refusal::NotAllowed {
+                        capability: TRANSCRIPT_READ,
+                        node: session.node,
+                    })
+                }
+            }
             DeliveryAction::Approve => {
                 may_decide()?;
                 // The merge is made as the owner, on the owner's machine.

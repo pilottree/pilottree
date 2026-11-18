@@ -367,9 +367,12 @@ async fn run(inner: Arc<Inner>, mut commands: mpsc::Receiver<Command>) {
     sweep.tick().await;
     loop {
         tokio::select! {
+            // In this order: an agent that is stopping does not look over
+            // its sessions one last time. They keep running without it,
+            // and what becomes of them is no longer its to say.
+            biased;
             command = commands.recv() => match command {
                 Some(command) => inner.handle(command).await,
-                // The agent is stopping. Sessions keep running without it.
                 None => return,
             },
             _ = sweep.tick() => inner.reconcile(),
