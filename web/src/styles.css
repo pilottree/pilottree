@@ -132,9 +132,16 @@ code {
 
 /* Many places to go: a little closer together, so that they stay on one line. */
 .top nav a {
-  padding-left: 0.5rem;
-  padding-right: 0.5rem;
+  padding-left: 0.375rem;
+  padding-right: 0.375rem;
   white-space: nowrap;
+}
+
+/* On a screen that is not wide, the name gives way: "My account" says it. */
+@media (max-width: 85rem) {
+  .top .who > .muted {
+    display: none;
+  }
 }
 
 .top nav a[aria-current="page"],

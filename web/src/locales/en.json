@@ -129,7 +129,7 @@
   "node.deploy": "Deploy",
   "node.activity": "Activity",
   "node.delivery": "Delivery",
-  "node.memory": "Memory",
+  "node.memory": "Memory and manual",
   "node.permissions": "Permissions",
   "node.simulate": "Simulate",
   "node.history": "History",

@@ -312,6 +312,25 @@ leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%what t
 [ "$leaked" = 0 ] || { echo "what a turn wrote is in the event log"; exit 1; }
 echo "  ok  the event log says that turns happened, not what was said in them"
 
+step "the shared memory: written by one session, told to the next, taken back; a manual page; work handed over; the week"
+main_now=$(docker exec "$DEV" git -C /srv/git/app.git rev-parse main)
+browser memory
+# oto's branch is where the code comes from, under its own name; main is as it was.
+handed=$(docker exec "$DEV" git -C /srv/git/app.git for-each-ref --format='%(refname:short)' 'refs/heads/pt/oto/*')
+[ -n "$handed" ] || { echo "the branch that was handed over is not where the code comes from"; exit 1; }
+[ "$main_now" = "$(docker exec "$DEV" git -C /srv/git/app.git rev-parse main)" ]
+# pam's session began at it.
+docker exec "$DEV" sh -ec 'for dir in /home/pt-pam/pilottree/sessions/*; do test -f "$dir/notes.txt" && found=1; done; test "${found:-0}" = 1'
+echo "  ok  on dev-1 the branch $handed was pushed for the handover, main was left alone, and pam's session began at it"
+remembered=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'memory.proposed') || ' ' || count(*) FILTER (WHERE type = 'memory.approved')
+    || ' ' || count(*) FILTER (WHERE type = 'memory.revoked') || ' ' || count(*) FILTER (WHERE type = 'manual.published')
+    || ' ' || count(*) FILTER (WHERE type = 'handover.ready') || ' ' || count(*) FILTER (WHERE type = 'handover.taken') FROM event) TO STDOUT")
+echo "  ok  the event log holds the proposal, the approval, the taking back, the page, and the handover given and taken: $remembered"
+case "$remembered" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%few thousand rows%' OR payload::text LIKE '%not started%') TO STDOUT")
+[ "$leaked" = 0 ] || { echo "what an entry or a note says is in the event log"; exit 1; }
+echo "  ok  the event log says that these happened, not what an entry or a note says"
+
 step "two machines that only report"
 browser agents-add
 docker build -q -f deploy/Dockerfile --target agent -t "$AGENT_IMAGE" . >/dev/null

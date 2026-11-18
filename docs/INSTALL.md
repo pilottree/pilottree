@@ -498,6 +498,68 @@ someone who answers for it and a state; sessions, deliveries and
 deployments are linked to it, and the timeline can be asked by it. It is
 seen by whoever sees what it is about.
 
+## Shared memory
+
+What sessions and people write down for the next session — a decision and
+why, a convention, a pitfall, how something is done, a fact. **Memory** in
+the console lists it; a node's **Memory and manual** tab shows what its
+sessions are told.
+
+- A session is told, as it starts, one line for each entry in effect on
+  its node and above (and on its machine and above): an index. Its AI
+  reads an entry in full, searches, and writes with PilotTree's tools
+  (`memory_search`, `memory_get`, `memory_propose`, `memory_update`).
+- Three capabilities: `memory.read`, `memory.write`, `memory.approve`.
+  Members read and write on the whole project as installed; take that
+  back on a node with a *deny* grant, and its entries are not found by
+  those people or their sessions.
+- **As installed, what is written waits** for someone allowed
+  `memory.approve` — on their home page — unless the writer could have
+  approved it. Administration → Settings → *Shared memory* → *automatic*
+  lets entries take effect at once; they can be taken back afterwards.
+- **Taking an entry back** stops it being found or told, at once. It is
+  kept, with every session and turn that was handed it, and can be
+  brought back.
+- An entry that names files is marked *look again* when a turn changes
+  one of them.
+- Nothing with the shape of a key, a token or a private key is accepted.
+  Secrets stay where secrets are kept.
+
+### Manuals
+
+A node's page for people, on its **Memory and manual** tab: what it is, who answers
+for it, how to get in, what is usually done, whom to ask. The root's page
+is where a new colleague begins. Written by whoever may write the node's
+memory — or drafted by a session's AI — and **published by a person**
+allowed `memory.approve`. Every version is kept. The page says so when
+its node was changed after it was published.
+
+### Handing work over
+
+**Hand over** on a session's page: the session stays where it is; its
+branch is pushed to where the code comes from, and a summary of where the
+work stands is put together from the records, with a note in your words.
+Whoever it is for — or whoever takes it, when it is for nobody in
+particular — starts a session of their own from that branch, with the same
+work items. What is in no commit is not sent: let the AI finish its turn.
+The push uses the session's Linux user's access to the repository, as a
+delivery's merge does.
+
+### Reports
+
+On a node's **Memory and manual** tab, *The last seven days*: who worked on it, what
+was done, deliveries, deployments, what was learned — of what you may
+see. On its **Deploy** tab, between two versions, *Release notes*. Both
+are markdown, made when asked for.
+
+### How long things are kept
+
+Administration → Settings: *Keep conversations and output for (days)* and
+*Keep what operations printed for (days)*. 0, as installed, keeps
+everything. What is removed is what was said and printed; that a turn or
+an operation happened, what it touched and its commit stay, and the event
+log is never shortened.
+
 ## Backup and restore
 
 Everything PilotTree keeps is in two places: the database, and the data
@@ -582,6 +644,11 @@ installed is *ask first*, so it will ask the person at the terminal before
 each command and each change to a file. Set those nodes to *full* for what
 it was. A machine does no operations until its agent is installed with
 `--exec` — run the installer again with it, or edit its configuration.
+
+**Coming from before the shared memory (M5):** update the agents; until
+then a session is not told the memory's index and a handover is not sent.
+The member role of an installation that exists already does not write to
+the memory: grant `memory.write` where you want it.
 
 **Coming from before the timeline (M4):** turns are recorded once a
 machine's agent runs this version (update agents under Administration, or

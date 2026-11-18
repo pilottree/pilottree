@@ -23,7 +23,11 @@ turn of a session's conversation recorded with what it did and committed
 on the session's branch, one turn undone, what happened to a node looked
 back on — deliveries of a session's work, checked on its machine, approved
 by someone else and merged; a preview of what a session serves; and work
-items. There is no shared memory yet: M5.
+items. M5: the shared memory — what one session writes down the next is
+told and finds, reviewed first unless the project says otherwise, taken
+back when it is wrong, never across a permission — a manual page for
+every node, a session's work handed to someone else, a week's report and
+release notes from the records, and how long conversations are kept.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).

@@ -1018,6 +1018,133 @@ try {
     expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
     await keepOto();
     await save();
+  } else if (phase === "memory") {
+    // What one session writes down the next is told and finds; taken back,
+    // it is not; a page for people; a session's work handed to someone who
+    // carries it on; and what the week was spent on.
+    const { page: owner, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+    const { page: oto, save: keepOto } = await memberPage(browser, "oto");
+    const { page: pam, save: keepPam } = await memberPage(browser, "pam");
+    for (const page of [oto, pam]) page.on("pageerror", (error) => errors.push(String(error)));
+    const startSession = async (page, name) => {
+      const dialog = page.locator("dialog[open]");
+      await field(dialog, "Name").fill(name);
+      await field(dialog, "AI runtime").selectOption({ label: "Stand-in runtime (no AI)" });
+      await dialog.getByRole("button", { name: "Start" }).click();
+      await page.waitForURL(/\/session\//, { timeout: 30000 });
+      await terminalShows(page, "stand-in runtime", 120000);
+      await page.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 30000 });
+    };
+
+    console.log("a session's AI writes down what it learned, and someone looks first");
+    await oto.goto(`${base}/session/${ids.oto}`);
+    await oto.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
+    await terminalShows(oto, ">");
+    await typeIn(oto, 'mcp memory_propose {"kind":"pitfall","summary":"The notes table has no index","body":"Add one before it grows past a few thousand rows.","paths":["notes.txt"]}');
+    await terminalShows(oto, "Proposed");
+    await owner.goto(base);
+    await owner.getByTestId("memory-for-me").getByRole("link", { name: "The notes table has no index" }).click();
+    await owner.getByText("No session is told this yet").waitFor();
+    const entry = owner.getByTestId("memory-entry");
+    expect((await entry.innerText()).includes("by their AI") && (await entry.innerText()).includes("notes.txt"),
+      "what oto's AI wrote waits on the owner's page: who wrote it, in which session, about which file");
+    await owner.screenshot({ path: "out/35-memory-proposed.png", fullPage: true });
+    const short = owner.url().split("/memory/")[1].slice(0, 8);
+    await owner.getByRole("button", { name: "Approve", exact: true }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Approve", exact: true }).click();
+    await entry.locator(".badge", { hasText: "In effect" }).waitFor({ timeout: 30000 });
+    expect(true, "approved, the entry is in effect");
+
+    console.log("the next session is told it as it starts, finds it and reads it");
+    await pam.goto(`${base}/tree`);
+    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await pam.getByRole("button", { name: "New session" }).click();
+    await startSession(pam, "pam looks again");
+    await terminalShows(pam, "told at the start");
+    await terminalShows(pam, "[pitfall] The notes table has no index");
+    await typeIn(pam, 'mcp memory_search {"query":"index table"}');
+    await terminalShows(pam, "tool result");
+    await typeIn(pam, `mcp memory_get {"id":"${short}"}`);
+    await terminalShows(pam, "Add one before it grows");
+    expect(true, "pam's new session is told the entry as it starts, finds it by its words and reads it in full");
+    await pam.screenshot({ path: "out/36-memory-told.png", fullPage: true });
+
+    console.log("taken back, no session finds it any more");
+    await owner.reload();
+    await owner.getByTestId("memory-uses").locator("tr", { hasText: "pam" }).first().waitFor({ timeout: 30000 });
+    expect(true, "the entry's page says which sessions were handed it");
+    await owner.getByRole("button", { name: "Take back", exact: true }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Take back", exact: true }).click();
+    await entry.locator(".badge", { hasText: "Taken back" }).waitFor({ timeout: 30000 });
+    await typeIn(pam, 'mcp memory_search {"query":"notes index"}');
+    await terminalShows(pam, "Nothing in the shared memory");
+    await typeIn(pam, `mcp memory_get {"id":"${short}"}`);
+    await terminalShows(pam, "tool error");
+    expect(true, "once taken back the entry is neither found nor read by a session, and is kept for those who decide");
+    await owner.screenshot({ path: "out/37-memory-revoked.png", fullPage: true });
+
+    console.log("a page for people, on the node");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await owner.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await owner.getByText("This node has no page yet").waitFor();
+    await owner.getByRole("button", { name: "Write the page" }).click();
+    const editor = owner.locator("dialog[open]");
+    await field(editor, "Title").fill("The shop's app");
+    await field(editor, "The page").fill("## What this is\n\nThe shop's storefront.\n\n## Whom to ask\n\nOlivia.\n");
+    await editor.getByRole("button", { name: "Save" }).click();
+    await owner.getByTestId("manual").getByText("The shop's storefront.").waitFor({ timeout: 30000 });
+    await pam.goto(`${base}/tree`);
+    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await pam.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await pam.getByTestId("manual").getByText("The shop's storefront.").waitFor({ timeout: 30000 });
+    expect(true, "the owner writes and publishes the node's page, and a member reads it");
+    await owner.screenshot({ path: "out/38-manual.png", fullPage: true });
+
+    console.log("a session's work is handed to someone who carries it on");
+    await oto.goto(`${base}/session/${ids.oto}`);
+    await oto.getByRole("button", { name: "Hand over", exact: true }).click();
+    const give = oto.locator("dialog[open]");
+    await field(give, "For").selectOption({ label: "Pam Member" });
+    await field(give, "Where it stands, in your words").fill("The notes are in; searching them is not started.");
+    await give.getByRole("button", { name: "Hand over", exact: true }).click();
+    await oto.waitForURL(/\/handover\//, { timeout: 30000 });
+    await oto.getByTestId("handover").locator(".badge", { hasText: "Ready to be taken" }).waitFor({ timeout: 90000 });
+    const stands = await oto.getByTestId("handover-summary").innerText();
+    expect(stands.includes("Add the notes") && stands.includes("notes.txt") && stands.includes("searching them is not started") && !stands.includes("what the walk-through found"),
+      "the handover says where the work stands — turns, files, the note — and nothing of what was said in the session");
+    await oto.screenshot({ path: "out/39-handover.png", fullPage: true });
+    await pam.goto(base);
+    await pam.getByTestId("handovers-for-me").getByRole("link", { name: "oto's work" }).click();
+    await pam.getByRole("button", { name: "Carry it on", exact: true }).click();
+    await startSession(pam, "the notes, carried on");
+    await pam.getByTestId("carries-on").waitFor({ timeout: 30000 });
+    await typeIn(pam, "run cat notes.txt");
+    await terminalShows(pam, "what the walk-through found");
+    await typeIn(pam, "env USER");
+    await terminalShows(pam, "USER=pt-pam");
+    expect(true, "pam carries the work on in a session of her own, as herself, that begins where oto's branch was");
+    await pam.screenshot({ path: "out/40-carried-on.png", fullPage: true });
+    await oto.reload();
+    await oto.getByText("Taken by pam.").waitFor({ timeout: 30000 });
+
+    console.log("what the week was spent on");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await owner.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await owner.getByRole("button", { name: "The last seven days" }).click();
+    const week = await owner.getByTestId("document").innerText();
+    expect(week.includes("Who worked on it") && week.includes("Add the notes") && week.includes("Notes for the shop"),
+      "the week's report lists who worked on the repository, what was done and what was delivered");
+    await owner.screenshot({ path: "out/41-week.png", fullPage: true });
+    expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await keepOto();
+    await keepPam();
+    await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/admin/backups`);
