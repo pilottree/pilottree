@@ -183,6 +183,21 @@ pub enum Up {
     Delivered {
         delivered: Box<Delivered>,
     },
+    /// The answer to [`Down::BranchPush`]; sent until kept.
+    BranchPushed {
+        request: Uuid,
+        session: Uuid,
+        /// The commit the branch was at when it was sent; empty when it
+        /// could not be.
+        #[serde(default)]
+        head: String,
+        /// The working directory held changes that are in no commit: they
+        /// were not sent.
+        #[serde(default)]
+        dirty: bool,
+        #[serde(default)]
+        error: String,
+    },
     /// What the other end of a tunnel sent, base64.
     TunnelData {
         tunnel: Uuid,
@@ -392,6 +407,13 @@ pub enum Down {
     Deliver {
         deliver: Box<Deliver>,
     },
+    /// Send a session's own branch to where the code comes from, under
+    /// its own name, so that someone else can carry the work on. Nothing
+    /// is merged, and no other branch is touched.
+    BranchPush {
+        request: Uuid,
+        session: Uuid,
+    },
     /// Connect to a port of a session, on the machine itself, and carry
     /// what is sent either way. Only a port that is the session's own.
     TunnelOpen {
@@ -426,6 +448,12 @@ pub fn turn_key(turn: Uuid) -> String {
 #[must_use]
 pub fn revert_key(request: Uuid) -> String {
     format!("revert:{request}")
+}
+
+/// The name [`Down::Kept`] knows the answer to a branch being sent by.
+#[must_use]
+pub fn push_key(request: Uuid) -> String {
+    format!("push:{request}")
 }
 
 /// The name [`Down::Kept`] knows the answer to one run of a delivery by.
@@ -600,6 +628,13 @@ mod tests {
                 tunnel: Uuid::nil(),
                 reason: "nothing listens there".to_owned(),
             },
+            Up::BranchPushed {
+                request: Uuid::nil(),
+                session: Uuid::nil(),
+                head: "a".repeat(40),
+                dirty: true,
+                error: String::new(),
+            },
         ] {
             assert_eq!(Up::decode(&message.encode()).unwrap(), message);
         }
@@ -628,6 +663,10 @@ mod tests {
             },
             Down::TunnelClose {
                 tunnel: Uuid::nil(),
+            },
+            Down::BranchPush {
+                request: Uuid::nil(),
+                session: Uuid::nil(),
             },
         ] {
             assert_eq!(Down::decode(&message.encode()).unwrap(), message);

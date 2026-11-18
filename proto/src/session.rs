@@ -34,6 +34,12 @@ pub struct Repository {
     pub url: String,
     /// The branch a new session starts from. Empty: the remote's default.
     pub base: String,
+    /// The branch whose tip the session's own branch begins at, when that
+    /// is not `base`: work handed over by someone else, to be carried on.
+    /// What the session's work is compared with, and delivered to, is
+    /// still `base`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
 /// What a session is given to work with, as defined for its node.
@@ -92,7 +98,14 @@ pub struct SessionSpec {
     /// the Linux user's own configuration of `git` says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<crate::turn::Author>,
+    /// What the runtime is told when it starts: where it is, and an index
+    /// of what the project remembers about that — not the memory itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub context: String,
 }
+
+/// The most a runtime is told when it starts.
+pub const MAX_CONTEXT: usize = 9000;
 
 /// What a machine says about one session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
