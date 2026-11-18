@@ -45,7 +45,7 @@ impl Definition {
     pub fn validate(&self) -> ApiResult<()> {
         let bad = |message: &str| {
             Err(ApiError::bad_request(
-                "invalid_definition",
+                "invalid_delivery_definition",
                 message.to_owned(),
             ))
         };

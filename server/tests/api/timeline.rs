@@ -276,6 +276,14 @@ async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
         .await
         .ok();
     assert_eq!(failed["items"].as_array().unwrap().len(), 2);
+    // And only what changed something: a question asked changes nothing.
+    screen.type_in("what does this do\n").await;
+    turns(&mut dev, session, 4).await;
+    let changed = dev
+        .get(&format!("/api/v1/timeline?session={session}&changed=true"))
+        .await
+        .ok();
+    assert_eq!(changed["items"].as_array().unwrap().len(), 3);
     let risky = dev.get("/api/v1/timeline?risk=schema").await.ok();
     assert_eq!(risky["items"].as_array().unwrap().len(), 1);
     // Who ran this, and what it printed.
@@ -310,7 +318,7 @@ async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
             .await
             .unwrap()
     };
-    assert_eq!(count().await, 3);
+    assert_eq!(count().await, 4);
     let forged = TurnRecord {
         id: Uuid::new_v4(),
         session,
@@ -323,7 +331,7 @@ async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
     pilottree_server::timeline::recorded(&app.state, other, forged.clone())
         .await
         .unwrap();
-    assert_eq!(count().await, 3);
+    assert_eq!(count().await, 4);
     let again = TurnRecord {
         id: id(&first["id"]),
         ..forged
@@ -331,7 +339,7 @@ async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
     pilottree_server::timeline::recorded(&app.state, shop.machine.agent, again)
         .await
         .unwrap();
-    assert_eq!(count().await, 3);
+    assert_eq!(count().await, 4);
     assert_eq!(turn(&mut dev, first).await["title"], "Add the first table");
     let _ = dee;
 }
@@ -750,6 +758,24 @@ async fn a_delivery_is_checked_approved_by_someone_else_and_merged() {
     assert_eq!(story, ["Greet people", "Remove the note"]);
     assert_eq!(waiting["mine"], true);
 
+    // Someone who sees the node and may neither read its conversations
+    // nor decide: that there is a delivery, not what it would change.
+    let (mut vic, victor) = outsider(&app, &mut shop.owner, "vic").await;
+    vic.get(&format!("/api/v1/deliveries/{second}"))
+        .await
+        .refused(404, "not_found");
+    shop.owner
+        .grant(shop.repository, ("account", victor.id), "view", "allow")
+        .await
+        .ok();
+    let outline = vic.get(&format!("/api/v1/deliveries/{second}")).await.ok();
+    assert_eq!(outline["title"], "Greet people");
+    assert_eq!(outline["can_read"], false);
+    assert!(outline.get("patch").is_none_or(Value::is_null), "{outline}");
+    assert_eq!(outline["results"][0]["ok"], true);
+    assert_eq!(outline["results"][0]["output"], "");
+    assert_eq!(outline["file_list"][0]["path"], "greeting.txt");
+
     // Nobody approves their own — even with the capability.
     shop.owner
         .grant(
@@ -824,6 +850,46 @@ async fn a_delivery_is_checked_approved_by_someone_else_and_merged() {
         .filter_map(|item| item["type"].as_str())
         .collect();
     assert!(types.contains(&"delivery.merged"), "{types:?}");
+
+    // What went out between two versions deployed to a service: the
+    // deliveries merged between them, each with its turns.
+    let root = app.root().await;
+    let service = shop.owner.node(root, "folder", "shop").await;
+    for (version, hours) in [("1.0", -2), ("1.1", 1)] {
+        sqlx::query(
+            "INSERT INTO deployment (id, node_id, kind, version, state, actor_type, account_id, account_name, created_at)
+             VALUES ($1, $2, 'deploy', $3, 'succeeded', 'account', $4, 'olivia', $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(service)
+        .bind(version)
+        .bind(shop.olivia.id)
+        .bind(app.now() + Duration::hours(hours))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    }
+    let changes = format!("/api/v1/nodes/{service}/deploy/changes");
+    let between = mia.get(&format!("{changes}?from=1.0&to=1.1")).await.ok();
+    assert_eq!(between["by_commit"], false);
+    assert_eq!(
+        between["deliveries"].as_array().unwrap().len(),
+        1,
+        "{between}"
+    );
+    assert_eq!(between["deliveries"][0]["title"], "Greet people");
+    assert_eq!(between["deliveries"][0]["approved_by"], "olivia");
+    assert_eq!(
+        between["deliveries"][0]["turns"].as_array().unwrap().len(),
+        2
+    );
+    // Nothing went out before the first of them; a version that was
+    // never deployed there is not known.
+    let none = mia.get(&format!("{changes}?from=1.1&to=1.1")).await.ok();
+    assert_eq!(none["deliveries"], json!([]));
+    mia.get(&format!("{changes}?from=1.0&to=9.9"))
+        .await
+        .refused(404, "not_found");
 
     // Nothing is left to deliver.
     let third = id(&dev.post(&submit, json!({ "title": "Again" })).await.ok()["id"]);
@@ -1276,7 +1342,7 @@ async fn a_work_item_gathers_what_belongs_to_one_aim() {
     // Handed to someone else, moved on, and closed.
     dev.patch(&path, json!({ "status": "underway" }))
         .await
-        .refused(400, "invalid_status");
+        .refused(400, "invalid_work_status");
     dev.patch(&path, json!({ "owner": Uuid::new_v4() }))
         .await
         .refused(400, "invalid_owner");

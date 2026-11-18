@@ -192,6 +192,9 @@ pub struct TimelineQuery {
     work_item: Option<Uuid>,
     /// `done`, `failed`, `interrupted`, `reverted`, separated by commas.
     state: Option<String>,
+    /// Only turns that changed something in the working directory.
+    #[serde(default)]
+    changed: bool,
     /// `passed`, `failed`, `none`.
     verified: Option<String>,
     risk: Option<String>,
@@ -321,6 +324,7 @@ pub async fn timeline(
     let about_turns = query.session.is_some()
         || query.owner.is_some()
         || query.work_item.is_some()
+        || query.changed
         || outcomes.is_some()
         || reverted_only
         || verified.is_some()
@@ -346,6 +350,7 @@ pub async fn timeline(
                AND ($12::uuid[] IS NULL OR t.session_id = ANY($12))
                AND ($13::text IS NULL OR t.title ILIKE $13
                     OR ((t.node_id = ANY($14) OR t.owner_id = $2) AND t.prompt ILIKE $13))
+               AND (NOT $16 OR t.head_commit <> t.base_commit)
              ORDER BY t.ended_at DESC, t.seq DESC LIMIT $15"
         )))
         .bind(&viewable)
@@ -363,6 +368,7 @@ pub async fn timeline(
         .bind(&search)
         .bind(&readable)
         .bind(limit + 1)
+        .bind(query.changed)
         .fetch_all(&state.pool)
         .await?;
         for row in &rows {
@@ -745,7 +751,7 @@ pub async fn steps(
     let text = query.q.trim();
     if text.len() < 2 {
         return Err(ApiError::bad_request(
-            "invalid_query",
+            "invalid_search",
             "say at least two characters of what to look for",
         ));
     }
@@ -833,7 +839,7 @@ pub async fn files(
     let snapshot = state.snapshot().await?;
     let path = query.path.trim();
     if path.is_empty() {
-        return Err(ApiError::bad_request("invalid_query", "name a file"));
+        return Err(ApiError::bad_request("invalid_search", "name a file"));
     }
     let viewable: Vec<Uuid> = snapshot
         .node_ids()

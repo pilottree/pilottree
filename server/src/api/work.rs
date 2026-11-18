@@ -409,7 +409,7 @@ pub async fn patch(
         && !STATUSES.contains(&status.as_str())
     {
         return Err(ApiError::bad_request(
-            "invalid_status",
+            "invalid_work_status",
             "a work item is open, in_progress, done or dropped",
         ));
     }
