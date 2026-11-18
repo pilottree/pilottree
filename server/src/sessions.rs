@@ -220,6 +220,7 @@ async fn spec_of(
                 } else {
                     base
                 },
+                from: row.get("start_from"),
             });
             let setup = Setup {
                 command: definition.command,
@@ -257,6 +258,7 @@ async fn spec_of(
             row.get("owner_email"),
             row.get("owner_username"),
         )),
+        context: crate::memory::index_for(conn, snapshot, row, now).await?,
     })
 }
 
@@ -333,7 +335,7 @@ async fn policy_of(
     })
 }
 
-const SPEC_COLUMNS: &str = "id, owner_id, node_id, name, runtime, conversation, linux_user, branch, base, desired, attempt,
+const SPEC_COLUMNS: &str = "id, owner_id, node_id, name, runtime, conversation, linux_user, branch, base, start_from, desired, attempt,
     (SELECT a.node_id FROM agent a WHERE a.id = session.agent_id) AS machine_node_id,
     (SELECT o.display_name FROM account o WHERE o.id = session.owner_id) AS owner_display,
     (SELECT o.email FROM account o WHERE o.id = session.owner_id) AS owner_email,

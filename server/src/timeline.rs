@@ -295,6 +295,16 @@ pub async fn recorded(state: &AppState, agent: Uuid, mut record: TurnRecord) -> 
         .execute(&mut *tx)
         .await?;
     }
+    // What the session wrote to the shared memory while the turn ran was
+    // written in it; and what the memory says about a file this turn
+    // changed is to be looked at again.
+    crate::memory::in_turn(&mut tx, record.session, record.id).await?;
+    if !changes.files.is_empty()
+        && let Some((repository, _)) = crate::sessions::setup_for(&mut tx, node).await?
+    {
+        let paths: Vec<String> = changes.files.iter().map(|file| file.path.clone()).collect();
+        crate::memory::files_changed(&mut tx, repository, &paths, record.id, now).await?;
+    }
     // That it happened and what it touched — never what was said in it.
     let payload = json!({
         "turn": record.id,

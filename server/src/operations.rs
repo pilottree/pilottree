@@ -380,7 +380,7 @@ pub const COLUMNS: &str = "seq, id, node_id, node_name, agent_id, capability, ki
     account_id, account_name, session_id, session_name, via, purpose, risk, request_key, deployment_id, step,
     decision, rule_id, state, expires_at, decided_by, decided_by_name, decided_at, decision_note, standing_id,
     created_at, sent_at, started_at, finished_at, outcome, code, reason, exit_code, truncated, output_ref,
-    timeout_seconds, lock_key";
+    timeout_seconds, lock_key, output_expired_at";
 
 pub async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> ApiResult<PgRow> {
     let suffix = if lock { " FOR UPDATE" } else { "" };

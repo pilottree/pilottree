@@ -614,6 +614,19 @@ async fn listen(
                     .map(|()| Some(Down::Kept { key }))
                     .map_err(End::from)
             }
+            Up::BranchPushed {
+                request,
+                session: _,
+                head,
+                dirty,
+                error,
+            } => {
+                let key = pilottree_proto::message::push_key(request);
+                crate::handover::pushed(state, known.id, request, &head, dirty, &error)
+                    .await
+                    .map(|()| Some(Down::Kept { key }))
+                    .map_err(End::from)
+            }
             Up::TunnelData { tunnel, data } => {
                 let passed = data_encoding::BASE64
                     .decode(data.as_bytes())

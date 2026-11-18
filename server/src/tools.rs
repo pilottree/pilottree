@@ -21,6 +21,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+mod knowledge;
+
 use crate::deploy;
 use crate::error::{ApiError, ApiResult};
 use crate::operations::{self, Asked, Asker, ENDED};
@@ -73,7 +75,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 pub fn list() -> Value {
     let node = json!({ "type": "string", "description": "The node to act on: its path as node_list shows it, or its id." });
     let reason = json!({ "type": "string", "description": "What this is for, in a sentence. A person who is asked to approve reads it." });
-    json!({ "tools": [
+    let mut tools = vec![
         tool(
             "node_list",
             "The nodes of this project you may see, with what you may do on each and the machine behind it. Start here.",
@@ -103,9 +105,24 @@ pub fn list() -> Value {
             json!({ "node": node, "reason": reason, "path": { "type": "string" }, "content": { "type": "string" } }),
             &["node", "path", "content", "reason"],
         ),
-        tool("service_restart", "Restart the service a node stands for. May wait for a person's approval.", json!({ "node": node, "reason": reason }), &["node", "reason"]),
-        tool("service_start", "Start the service a node stands for. May wait for a person's approval.", json!({ "node": node, "reason": reason }), &["node", "reason"]),
-        tool("service_stop", "Stop the service a node stands for. May wait for a person's approval.", json!({ "node": node, "reason": reason }), &["node", "reason"]),
+        tool(
+            "service_restart",
+            "Restart the service a node stands for. May wait for a person's approval.",
+            json!({ "node": node, "reason": reason }),
+            &["node", "reason"],
+        ),
+        tool(
+            "service_start",
+            "Start the service a node stands for. May wait for a person's approval.",
+            json!({ "node": node, "reason": reason }),
+            &["node", "reason"],
+        ),
+        tool(
+            "service_stop",
+            "Stop the service a node stands for. May wait for a person's approval.",
+            json!({ "node": node, "reason": reason }),
+            &["node", "reason"],
+        ),
         tool(
             "service_logs",
             "The last lines of the log of the service a node stands for.",
@@ -124,14 +141,21 @@ pub fn list() -> Value {
             json!({ "node": node, "reason": reason }),
             &["node", "reason"],
         ),
-        tool("deploy_status", "What is live on a node, and how its last deployments went.", json!({ "node": node }), &["node"]),
+        tool(
+            "deploy_status",
+            "What is live on a node, and how its last deployments went.",
+            json!({ "node": node }),
+            &["node"],
+        ),
         tool(
             "operation_wait",
             "Keep waiting for an operation that was still waiting for approval, or still running, when a call returned.",
             json!({ "operation": { "type": "string" } }),
             &["operation"],
         ),
-    ] })
+    ];
+    tools.extend(knowledge::list());
+    json!({ "tools": tools })
 }
 
 fn said(text: impl Into<String>, is_error: bool) -> Value {
@@ -496,6 +520,10 @@ async fn call(
     };
     let snapshot = state.snapshot().await.map_err(internal)?;
     let actor = asker.actor();
+    // What the project knows: the shared memory and the manual pages.
+    if let Some(answer) = knowledge::call(state, &snapshot, asker, name, arguments).await {
+        return answer;
+    }
 
     // The node, and what to ask of it.
     let target = |arguments: &Value| -> Result<String, ToolError> {

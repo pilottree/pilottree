@@ -60,6 +60,12 @@ pub struct Settings {
     pub delivery_wait_minutes: i64,
     /// How long what a session serves stays open to whoever opened it.
     pub preview_minutes: i64,
+    /// How many days what was said in a turn, what its commands printed
+    /// and what a delivery's checks printed are kept; 0 for always. That
+    /// the turn happened, its title, its files and its commit stay.
+    pub retention_content_days: i64,
+    /// How many days what an operation printed is kept; 0 for always.
+    pub retention_output_days: i64,
     /// Which changed paths carry which risk: one rule a line,
     /// `name: pattern, pattern`. In a pattern `*` stays within a
     /// directory and `**` does not; one without a `/` is about the name.
@@ -111,6 +117,8 @@ impl Default for Settings {
             approval_standing_hours: 8,
             delivery_wait_minutes: 120,
             preview_minutes: 120,
+            retention_content_days: 0,
+            retention_output_days: 0,
             risk_rules: RISK_RULES.to_owned(),
             verify_rules: VERIFY_RULES.to_owned(),
         }
@@ -215,6 +223,13 @@ impl Settings {
             24 * 60,
         )?;
         range("preview_minutes", self.preview_minutes, 5, 24 * 60)?;
+        range(
+            "retention_content_days",
+            self.retention_content_days,
+            0,
+            3650,
+        )?;
+        range("retention_output_days", self.retention_output_days, 0, 3650)?;
         let rules = |name: &str, text: &str, kinds: Option<&[&str]>| {
             crate::timeline::valid_rules(text, kinds).map_err(|reason| {
                 ApiError::bad_request("invalid_setting", format!("{name}: {reason}"))

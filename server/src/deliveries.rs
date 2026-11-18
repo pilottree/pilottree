@@ -99,7 +99,7 @@ pub const COLUMNS: &str = "d.id, d.seq, d.session_id, d.session_name, d.node_id,
     d.required, d.own_approval, d.target, d.head_commit, d.target_branch, d.target_commit, d.dirty, d.conflicts,
     d.results, d.file_list, d.files, d.added, d.removed, d.patch_truncated, d.error, d.merged_commit, d.decided_by,
     d.decided_by_name, d.decided_at, d.decision_note, d.created_at, d.updated_at, d.merged_at,
-    s.owner_id AS session_owner, s.watchable AS session_watchable, s.desired AS session_desired,
+    d.content_expired_at, s.owner_id AS session_owner, s.watchable AS session_watchable, s.desired AS session_desired,
     (SELECT a.node_id FROM agent a WHERE a.id = s.agent_id) AS machine_node_id";
 
 pub const FROM: &str = "FROM delivery d LEFT JOIN session s ON s.id = d.session_id";

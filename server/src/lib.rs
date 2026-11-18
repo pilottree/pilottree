@@ -12,11 +12,15 @@ pub mod deliveries;
 pub mod deploy;
 pub mod error;
 pub mod events;
+pub mod handover;
 pub mod http;
 pub mod keys;
+pub mod manuals;
+pub mod memory;
 pub mod operations;
 pub mod preview;
 pub mod registry;
+pub mod retention;
 pub mod s3;
 pub mod sessions;
 pub mod settings;
@@ -106,6 +110,12 @@ pub async fn background(state: AppState) {
         }
         if let Err(error) = deliveries::sweep(&state).await {
             tracing::error!(error = %error.message, "the deliveries could not be looked over");
+        }
+        if let Err(error) = handover::sweep(&state).await {
+            tracing::error!(error = %error.message, "the work being handed over could not be looked over");
+        }
+        if let Err(error) = retention::sweep(&state).await {
+            tracing::error!(error = %error.message, "what is no longer kept could not be removed");
         }
         if let Err(error) = sessions::policies(&state).await {
             tracing::error!(error = %error.message, "machines could not be told what their sessions' AI may do");

@@ -151,6 +151,7 @@ fn op_json(me: &Principal, snapshot: &Snapshot, row: &PgRow, now: OffsetDateTime
             }
         }),
         "truncated": row.get::<bool, _>("truncated"),
+        "output_expired_at": opt_rfc3339(row.get("output_expired_at")),
         "deployment_id": row.get::<Option<Uuid>, _>("deployment_id"),
         "step": row.get::<Option<String>, _>("step"),
         "can": {

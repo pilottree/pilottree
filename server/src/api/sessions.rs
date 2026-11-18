@@ -241,6 +241,42 @@ pub async fn get(
                 .is_ok()
     };
     let archived = row.get::<String, _>("desired") == "archived";
+    // Its work handed to someone, and the work it carries on.
+    let given = sqlx::query(
+        "SELECT id, state, to_name, taken_by_name, error FROM handover WHERE session_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let handed = given.as_ref().is_some_and(|given| {
+        matches!(
+            given.get::<String, _>("state").as_str(),
+            "sending" | "ready"
+        )
+    });
+    session["handover"] = given.map_or(Value::Null, |given| {
+        json!({
+            "id": given.get::<Uuid, _>("id"),
+            "state": given.get::<String, _>("state"),
+            "to": given.get::<Option<String>, _>("to_name"),
+            "taken_by": given.get::<Option<String>, _>("taken_by_name"),
+            "error": given.get::<String, _>("error"),
+        })
+    });
+    let carried = sqlx::query(
+        "SELECT h.id, h.from_name, h.session_name FROM session s JOIN handover h ON h.id = s.handover_id WHERE s.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    session["carries_on"] = carried.map_or(Value::Null, |carried| {
+        json!({
+            "id": carried.get::<Uuid, _>("id"),
+            "from": carried.get::<String, _>("from_name"),
+            "session_name": carried.get::<String, _>("session_name"),
+        })
+    });
+    session["can"]["hand_over"] = json!(!archived && !handed && may(SessionAction::Attach));
     session["can"]["deliver"] = json!(!archived && may(SessionAction::Attach));
     session["can"]["preview"] = json!(
         !archived
@@ -378,6 +414,9 @@ pub struct CreateBody {
     /// The work item it is for, if any.
     #[serde(default)]
     work_item: Option<Uuid>,
+    /// The handover it carries on, if any: it begins at that branch.
+    #[serde(default)]
+    handover: Option<Uuid>,
 }
 
 async fn within_limit(conn: &mut PgConnection, account: Uuid) -> ApiResult<()> {
@@ -464,6 +503,19 @@ pub async fn create(
         ));
     }
     within_limit(&mut tx, me.account).await?;
+    // Work taken over from someone begins where they left it, and goes
+    // back to where theirs would have.
+    let carried = match body.handover {
+        Some(handover) => Some(
+            crate::handover::take(&mut tx, &me, &snapshot, handover, body.node_id, meta.now)
+                .await?,
+        ),
+        None => None,
+    };
+    let (base, start_from) = match &carried {
+        Some(taken) => (taken.base.clone(), taken.branch.clone()),
+        None => (body.base.clone(), String::new()),
+    };
 
     let user = sessions::linux_user(&mut tx, me.account).await?;
     let id = Uuid::new_v4();
@@ -471,8 +523,8 @@ pub async fn create(
     let branch = format!("pt/{}/{short}", user.trim_start_matches("pt-"));
     sqlx::query(
         "INSERT INTO session (id, owner_id, node_id, agent_id, name, runtime, conversation, linux_user,
-             branch, base, desired, state, created_at, updated_at, activity_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running', 'starting', $11, $11, $11)",
+             branch, base, desired, state, created_at, updated_at, activity_at, start_from, handover_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running', 'starting', $11, $11, $11, $12, $13)",
     )
     .bind(id)
     .bind(me.account)
@@ -483,12 +535,15 @@ pub async fn create(
     .bind(Uuid::new_v4().to_string())
     .bind(&user)
     .bind(&branch)
-    .bind(&body.base)
+    .bind(&base)
     .bind(meta.now)
+    .bind(&start_from)
+    .bind(body.handover)
     .execute(&mut *tx)
     .await?;
     let payload = json!({
         "session": id, "name": name, "runtime": body.runtime, "machine": machine, "user": user,
+        "handover": body.handover,
     });
     events::append(
         &mut tx,
@@ -501,6 +556,9 @@ pub async fn create(
     .await?;
     if let Some(item) = body.work_item {
         super::work::link_in(&mut tx, &me, &snapshot, item, "session", id, meta.now).await?;
+    }
+    if let Some(taken) = &carried {
+        crate::handover::taken(&mut tx, &me, &permit, taken, id, meta.now).await?;
     }
     let row = load(&mut tx, id, false).await?;
     tx.commit().await?;

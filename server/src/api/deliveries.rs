@@ -178,6 +178,7 @@ pub async fn get(
     delivery["results"] = results;
     delivery["file_list"] = row.get::<sqlx::types::Json<Value>, _>("file_list").0;
     delivery["patch_truncated"] = json!(row.get::<bool, _>("patch_truncated"));
+    delivery["content_expired_at"] = json!(opt_rfc3339(row.get("content_expired_at")));
     if reads {
         let patch: String = sqlx::query_scalar("SELECT patch FROM delivery WHERE id = $1")
             .bind(id)

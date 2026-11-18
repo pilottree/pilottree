@@ -7,11 +7,14 @@ pub mod auth;
 pub mod backups;
 pub mod deliveries;
 pub mod grants;
+pub mod handover;
 pub mod home;
 pub mod me;
+pub mod memory;
 pub mod operations;
 pub mod ops;
 pub mod passkeys;
+pub mod reports;
 pub mod secrets;
 pub mod sessions;
 pub mod setup;
@@ -181,6 +184,28 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/turns/{id}/redact",               SignedIn, REAUTH, "Remove something from a turn's record, for everyone (transcript.manage)", timeline::redact)
         .route("GET",    "/api/v1/nodes/{id}/deploy/changes",       SignedIn, NO, "The deliveries between two versions deployed to a node (view)", timeline::changes_between)
         // Deliveries
+        .route("GET",    "/api/v1/memory",                          SignedIn, NO, "Entries of the shared memory on nodes whose memory the caller may read", memory::list)
+        .route("GET",    "/api/v1/memory/{id}",                     SignedIn, NO, "One entry, and who was handed it", memory::get)
+        .route("POST",   "/api/v1/nodes/{id}/memory",               SignedIn, NO, "Write an entry to a node's memory: in effect at once or a proposal (memory.write)", memory::write)
+        .route("GET",    "/api/v1/nodes/{id}/memory/export",        SignedIn, NO, "What a node and below remember, as markdown (memory.read)", memory::export)
+        .route("POST",   "/api/v1/memory/{id}/approve",             SignedIn, NO, "Let a proposed entry take effect (memory.approve)", memory::approve)
+        .route("POST",   "/api/v1/memory/{id}/reject",              SignedIn, NO, "Send a proposed entry back (memory.approve)", memory::reject)
+        .route("POST",   "/api/v1/memory/{id}/revoke",              SignedIn, NO, "Take an entry back: no session is told it any more (memory.approve)", memory::revoke)
+        .route("POST",   "/api/v1/memory/{id}/restore",             SignedIn, NO, "Bring back an entry that was taken back or marked out of date (memory.approve)", memory::restore)
+        .route("POST",   "/api/v1/memory/{id}/confirm",             SignedIn, NO, "Say that an entry still holds after a file it names changed (memory.approve)", memory::confirm)
+        .route("POST",   "/api/v1/memory/{id}/stale",               SignedIn, NO, "Mark an entry as out of date (memory.write)", memory::stale)
+        .route("POST",   "/api/v1/memory/{id}/merge",               SignedIn, NO, "Fold an entry into another that says the same (memory.approve)", memory::merge)
+        .route("GET",    "/api/v1/nodes/{id}/manual",               SignedIn, NO, "A node's manual page (memory.read), and its versions for whoever writes it", memory::manual)
+        .route("POST",   "/api/v1/nodes/{id}/manual",               SignedIn, NO, "Write a node's manual page: published for memory.approve, a draft otherwise (memory.write)", memory::manual_write)
+        .route("GET",    "/api/v1/manual-versions/{id}",            SignedIn, NO, "One version of a manual page, in full", memory::manual_version)
+        .route("POST",   "/api/v1/manual-versions/{id}/publish",    SignedIn, NO, "Publish a version of a manual page (memory.approve)", memory::manual_publish)
+        .route("POST",   "/api/v1/manual-versions/{id}/reject",     SignedIn, NO, "Send a draft of a manual page back (memory.approve)", memory::manual_reject)
+        .route("GET",    "/api/v1/handovers",                       SignedIn, NO, "Work handed over: one's own, for oneself, and for whoever takes it", handover::list)
+        .route("GET",    "/api/v1/handovers/{id}",                  SignedIn, NO, "One handover, with where the work stands", handover::get)
+        .route("POST",   "/api/v1/sessions/{id}/handover",          SignedIn, NO, "Hand a session's work to someone else (the session's owner)", handover::give)
+        .route("POST",   "/api/v1/handovers/{id}/withdraw",         SignedIn, NO, "Take a handover back (whoever gave it)", handover::withdraw)
+        .route("GET",    "/api/v1/nodes/{id}/report",               SignedIn, NO, "What was done on a node and below in the last days, as markdown (view)", reports::weekly)
+        .route("GET",    "/api/v1/nodes/{id}/deploy/notes",         SignedIn, NO, "Release notes between two versions deployed to a node (view)", reports::release_notes)
         .route("GET",    "/api/v1/deliveries",                      SignedIn, NO, "Deliveries on nodes the caller sees, and their own", deliveries::list)
         .route("GET",    "/api/v1/deliveries/{id}",                 SignedIn, NO, "One delivery: its turns, what the checks said, the change", deliveries::get)
         .route("POST",   "/api/v1/sessions/{id}/deliveries",        SignedIn, NO, "Submit a session's work to be merged (the session's owner)", deliveries::submit)

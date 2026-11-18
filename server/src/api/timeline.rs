@@ -30,7 +30,8 @@ const TURN_COLUMNS: &str = "t.id, t.seq, t.session_id, t.session_name, t.node_id
     t.machine_node_id, t.owner_id, t.owner_name, t.runtime, t.model, t.number, t.started_at, t.ended_at,
     t.outcome, t.detail, t.title, t.category, t.prompt, t.said, t.base_commit, t.head_commit, t.commit_error,
     t.files, t.added, t.removed, t.files_dropped, t.patch_truncated, t.steps, t.steps_dropped, t.risk,
-    t.verified, t.suspected, t.redacted_at, t.reverted_at, t.reverted_by_name, t.revert_commit, t.delivery_id";
+    t.verified, t.suspected, t.redacted_at, t.reverted_at, t.reverted_by_name, t.revert_commit, t.delivery_id,
+    t.content_expired_at";
 
 /// Events anyone who sees a node is shown on its timeline: what was
 /// deployed, delivered and undone there.
@@ -483,6 +484,8 @@ pub async fn get(
         row.get::<Option<OffsetDateTime>, _>("redacted_at")
             .is_some()
     );
+    // What was said and printed is no longer kept: it was not withheld.
+    turn["content_expired_at"] = json!(opt_rfc3339(row.get("content_expired_at")));
     turn["reverted_by"] = json!(row.get::<Option<String>, _>("reverted_by_name"));
     turn["reverted_at"] = json!(opt_rfc3339(row.get("reverted_at")));
     turn["revert_commit"] = json!(row.get::<Option<String>, _>("revert_commit"));
@@ -553,6 +556,33 @@ pub async fn get(
                 "capability": operation.get::<String, _>("capability"),
                 "state": operation.get::<String, _>("state"),
                 "summary": reads.then(|| operation.get::<String, _>("summary")),
+            })
+        })
+        .collect();
+
+    // What it wrote to the shared memory, and what of it it was handed —
+    // as far as the caller reads that memory.
+    let remembered = sqlx::query(
+        "SELECT m.id, m.node_id, m.kind, m.summary, m.status, (m.turn_id = $1) IS TRUE AS written
+         FROM memory_entry m
+         WHERE m.turn_id = $1
+            OR EXISTS (SELECT 1 FROM memory_use u WHERE u.entry_id = m.id AND u.turn_id = $1 AND u.how = 'read')
+         ORDER BY m.seq LIMIT 100",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let asker = crate::operations::Asker::Person(Box::new(me.clone()));
+    turn["memory"] = remembered
+        .iter()
+        .filter(|entry| crate::memory::may_read(&asker, &snapshot, entry.get("node_id"), now))
+        .map(|entry| {
+            json!({
+                "id": entry.get::<Uuid, _>("id"),
+                "kind": entry.get::<String, _>("kind"),
+                "summary": entry.get::<String, _>("summary"),
+                "status": entry.get::<String, _>("status"),
+                "written": entry.get::<bool, _>("written"),
             })
         })
         .collect();
@@ -970,8 +1000,8 @@ async fn merged_as(state: &AppState, version: &str) -> ApiResult<Option<i64>> {
 #[derive(Deserialize)]
 pub struct ChangesQuery {
     /// Two versions that were deployed to the node, the earlier first.
-    from: String,
-    to: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
 }
 
 /// What went to the main branch between two deployments of a node: the
@@ -986,13 +1016,27 @@ pub async fn changes_between(
     Id(node): Id,
     Params(query): Params<ChangesQuery>,
 ) -> ApiResult<axum::Json<Value>> {
+    changes(&state, &me, &meta, node, &query)
+        .await
+        .map(axum::Json)
+}
+
+/// The deliveries between two versions deployed to a node, as the caller
+/// may see them.
+pub(crate) async fn changes(
+    state: &AppState,
+    me: &Principal,
+    meta: &crate::http::RequestMeta,
+    node: Uuid,
+    query: &ChangesQuery,
+) -> ApiResult<Value> {
     let snapshot = state.snapshot().await?;
     if !me.allowed(&snapshot, node, VIEW, meta.now) {
         return Err(ApiError::not_found("the node"));
     }
     let (Some(from_at), Some(to_at)) = (
-        first_deployed(&state, node, &query.from).await?,
-        first_deployed(&state, node, &query.to).await?,
+        first_deployed(state, node, &query.from).await?,
+        first_deployed(state, node, &query.to).await?,
     ) else {
         return Err(ApiError::not_found(
             "a deployment of that version to this node",
@@ -1007,8 +1051,8 @@ pub async fn changes_between(
     .fetch_all(&state.pool)
     .await?;
     let bounds = (
-        merged_as(&state, &query.from).await?,
-        merged_as(&state, &query.to).await?,
+        merged_as(state, &query.from).await?,
+        merged_as(state, &query.to).await?,
     );
     let (exact, rows) = if let (Some(after), Some(up_to)) = bounds {
         let rows = sqlx::query(
@@ -1053,8 +1097,8 @@ pub async fn changes_between(
         .await?;
         let turns: Vec<Value> = turns
             .iter()
-            .filter(|turn| may(&me, &snapshot, turn, TurnAction::See, meta.now))
-            .map(|turn| turn_json(&me, &snapshot, turn, meta.now))
+            .filter(|turn| may(me, &snapshot, turn, TurnAction::See, meta.now))
+            .map(|turn| turn_json(me, &snapshot, turn, meta.now))
             .collect();
         deliveries.push(json!({
             "id": id,
@@ -1071,12 +1115,12 @@ pub async fn changes_between(
             "turns": turns,
         }));
     }
-    Ok(axum::Json(json!({
+    Ok(json!({
         "from": query.from,
         "to": query.to,
         // Whether the two versions were found as merges, or the answer
         // goes by when each was first deployed.
         "by_commit": exact,
         "deliveries": deliveries,
-    })))
+    }))
 }

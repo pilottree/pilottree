@@ -7,6 +7,7 @@ mod agents;
 mod backups;
 mod extensions;
 mod grants;
+mod memory;
 mod operations;
 mod passkeys;
 mod routes;

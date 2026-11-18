@@ -21,7 +21,7 @@ use crate::harness::{Client, PREVIEW_ORIGIN, Person, TestApp};
 use crate::id;
 use crate::sessions::{Machine, Screen, developer, in_state, start_session, terminal};
 
-fn sh(dir: &Path, script: &str) -> String {
+pub(crate) fn sh(dir: &Path, script: &str) -> String {
     let out = Process::new("sh")
         .args(["-c", script])
         .current_dir(dir)
@@ -37,16 +37,16 @@ fn sh(dir: &Path, script: &str) -> String {
 
 /// A project with a repository whose code comes from a real place, a
 /// machine, and its owner.
-struct Shop<'a> {
-    url: String,
-    owner: Client<'a>,
-    olivia: Person,
-    repository: Uuid,
-    machine: Machine,
-    origin: PathBuf,
+pub(crate) struct Shop<'a> {
+    pub(crate) url: String,
+    pub(crate) owner: Client<'a>,
+    pub(crate) olivia: Person,
+    pub(crate) repository: Uuid,
+    pub(crate) machine: Machine,
+    pub(crate) origin: PathBuf,
 }
 
-async fn shop(app: &TestApp) -> Shop<'_> {
+pub(crate) async fn shop(app: &TestApp) -> Shop<'_> {
     let url = app.listen().await;
     let (mut owner, olivia) = app.set_up().await;
     let root = app.root().await;
@@ -86,7 +86,7 @@ async fn shop(app: &TestApp) -> Shop<'_> {
 
 /// A developer's session on the repository, with a terminal that has
 /// shown the runtime is there.
-async fn working<'a>(
+pub(crate) async fn working<'a>(
     app: &'a TestApp,
     shop: &mut Shop<'_>,
     name: &str,
@@ -109,7 +109,7 @@ async fn working<'a>(
 }
 
 /// The session's turns once there are `count`, oldest first.
-async fn turns(client: &mut Client<'_>, session: Uuid, count: usize) -> Vec<Value> {
+pub(crate) async fn turns(client: &mut Client<'_>, session: Uuid, count: usize) -> Vec<Value> {
     let path = format!("/api/v1/timeline?session={session}");
     let reply = eventually(client, &path, |reply| {
         reply["items"]
@@ -921,6 +921,21 @@ async fn a_delivery_is_checked_approved_by_someone_else_and_merged() {
         between["deliveries"][0]["turns"].as_array().unwrap().len(),
         2
     );
+    // The same, as notes for whoever asks what the release holds.
+    let notes = mia
+        .get(&format!(
+            "/api/v1/nodes/{service}/deploy/notes?from=1.0&to=1.1"
+        ))
+        .await
+        .ok();
+    assert_eq!(notes["deliveries"], 1);
+    let text = notes["markdown"].as_str().unwrap();
+    assert!(text.starts_with("# shop: 1.0 → 1.1\n"), "{text}");
+    assert!(
+        text.contains("## New\n\n- Greet people (dee, approved by olivia)\n"),
+        "{text}"
+    );
+    assert!(text.contains("not found as merges"), "{text}");
     // Nothing went out before the first of them; a version that was
     // never deployed there is not known.
     let none = mia.get(&format!("{changes}?from=1.1&to=1.1")).await.ok();

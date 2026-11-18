@@ -21,7 +21,7 @@ use crate::http::{
 use crate::state::AppState;
 use crate::{events, settings};
 
-fn rfc3339(at: OffsetDateTime) -> String {
+pub fn rfc3339(at: OffsetDateTime) -> String {
     at.format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
 }

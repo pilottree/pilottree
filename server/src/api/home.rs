@@ -175,6 +175,63 @@ pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::
             deliveries_for_me.push(shown);
         }
     }
+    // What waits for the caller's look in the shared memory, and work
+    // someone wants to hand them.
+    let proposals: Vec<Value> = sqlx::query(
+        "SELECT m.id, m.node_id, m.kind, m.summary, m.author_name, m.actor_type, n.name AS node_name
+         FROM memory_entry m JOIN node n ON n.id = m.node_id WHERE m.status = 'proposed'
+         ORDER BY m.seq DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?
+    .iter()
+    .filter(|row| {
+        let node = pilottree_core::authz::NodeId(row.get("node_id"));
+        me.token.is_none()
+            && snapshot.check_memory_read(me.actor(), node, now).is_ok()
+            && snapshot.check_memory_decision(me.actor(), node, now).is_ok()
+    })
+    .map(|row| {
+        json!({
+            "id": row.get::<Uuid, _>("id"),
+            "kind": row.get::<String, _>("kind"),
+            "summary": row.get::<String, _>("summary"),
+            "by": row.get::<String, _>("author_name"),
+            "ai": row.get::<String, _>("actor_type") == "ai",
+            "node_name": row.get::<String, _>("node_name"),
+        })
+    })
+    .collect();
+    let handovers: Vec<Value> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM handover h WHERE h.state = 'ready' AND h.from_id <> $1
+           AND (h.to_id = $1 OR h.to_id IS NULL) ORDER BY h.seq DESC LIMIT 50",
+        crate::handover::COLUMNS
+    )))
+    .bind(me.account)
+    .fetch_all(&state.pool)
+    .await?
+    .iter()
+    .filter(|row| {
+        snapshot
+            .check_handover(
+                me.actor(),
+                &crate::handover::facts(row),
+                pilottree_core::authz::HandoverAction::Take,
+                now,
+            )
+            .is_ok()
+    })
+    .map(|row| {
+        json!({
+            "id": row.get::<Uuid, _>("id"),
+            "session_name": row.get::<String, _>("session_name"),
+            "node_name": row.get::<String, _>("node_name"),
+            "by": row.get::<String, _>("from_name"),
+            "for_me": row.get::<Option<Uuid>, _>("to_id").is_some(),
+            "updated_at": opt_rfc3339(Some(row.get("updated_at"))),
+        })
+    })
+    .collect();
     let failed_deliveries = my_deliveries
         .iter()
         .filter(|delivery| matches!(delivery["state"].as_str(), Some("failed" | "rejected")))
@@ -189,6 +246,8 @@ pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::
         "work_items": work_items,
         "deliveries_for_me": deliveries_for_me,
         "my_deliveries": my_deliveries,
+        "memory_for_me": proposals,
+        "handovers_for_me": handovers,
         "attention": {
             "failed_sessions": failed,
             "failed_deliveries": failed_deliveries,
