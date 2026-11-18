@@ -517,6 +517,9 @@ impl Agent {
                         Down::Kept { key } => self.tell(Command::Kept(key)).await,
                         Down::TurnRevert { revert } => self.tell(Command::TurnRevert(revert)).await,
                         Down::Deliver { deliver } => self.tell(Command::Deliver(deliver)).await,
+                        Down::BranchPush { request, session } => {
+                            self.tell(Command::BranchPush { request, session }).await;
+                        }
                         Down::TunnelOpen { tunnel, session, port } => {
                             if self.sessions.is_some() {
                                 self.tell(Command::TunnelOpen { tunnel, session, port }).await;

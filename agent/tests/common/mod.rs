@@ -330,7 +330,7 @@ age_key_file = "{dir}/age.key"
         pilottree_proto::session::Repository {
             node: Uuid::new_v4(),
             url: format!("file://{}", self.dir.join("origin.git").display()),
-            base: String::new(),
+            ..Default::default()
         }
     }
 

@@ -124,7 +124,10 @@ pub async fn prepare(
     if !valid_url(&repository.url) {
         return Err("the repository's address is not one that can be fetched".to_owned());
     }
-    if !valid_ref(&spec.branch) || !(repository.base.is_empty() || valid_ref(&repository.base)) {
+    if !valid_ref(&spec.branch)
+        || !(repository.base.is_empty() || valid_ref(&repository.base))
+        || !(repository.from.is_empty() || valid_ref(&repository.from))
+    {
         return Err("that is not a branch's name".to_owned());
     }
     let repo = repo_of(&user.home, repository.node);
@@ -208,7 +211,13 @@ pub async fn prepare(
         )
         .await?;
     } else {
-        let base = base_ref(runner, user, &repo, &repository.base).await?;
+        // Where its branch begins: the branch it is compared with — or,
+        // for work taken over from someone, the branch they left.
+        let base = if repository.from.is_empty() {
+            base_ref(runner, user, &repo, &repository.base).await?
+        } else {
+            format!("refs/remotes/origin/{}", repository.from)
+        };
         run(
             runner,
             user,
@@ -599,6 +608,53 @@ pub async fn revert(
         return Err("the commit that undoes it could not be read back".to_owned());
     }
     Ok(made)
+}
+
+/// Sends the session's own branch to where the code comes from, under its
+/// own name, and returns the commit it was at. What the working directory
+/// holds in no commit is not sent: whether it holds any is returned too.
+pub async fn push_branch(
+    runner: &Runner,
+    user: &UserInfo,
+    spec: &SessionSpec,
+) -> Result<(String, bool), String> {
+    let repository = spec
+        .repository
+        .as_ref()
+        .ok_or("the session has no repository")?;
+    if !valid_ref(&spec.branch) {
+        return Err("that is not a branch's name".to_owned());
+    }
+    let repo = repo_of(&user.home, repository.node);
+    if !exists(runner, user, &repo).await {
+        return Err("the session's copy of the repository is not on this machine".to_owned());
+    }
+    let branch = format!("refs/heads/{}", spec.branch);
+    let tip = format!("{branch}^{{commit}}");
+    let head = run(
+        runner,
+        user,
+        with(git(&repo), &["rev-parse", "--verify", "--quiet", &tip]),
+    )
+    .await
+    .map(|out| out.trim().to_owned())
+    .ok()
+    .filter(|name| valid_commit(name))
+    .ok_or("the session's branch is not in its copy of the repository")?;
+    let both = format!("{branch}:{branch}");
+    run(
+        runner,
+        user,
+        with(git(&repo), &["push", "--quiet", "origin", &both]).timeout(FETCH_SECONDS),
+    )
+    .await
+    .map_err(|error| {
+        format!("the branch could not be sent to where the code comes from ({error})")
+    })?;
+    let left = dirty(runner, user, &dir_of(&user.home, spec.id))
+        .await
+        .unwrap_or(false);
+    Ok((head, left))
 }
 
 // ───────────────────────── a delivery ─────────────────────────

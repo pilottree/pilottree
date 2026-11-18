@@ -9,9 +9,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use pilottree_proto::message::{Up, delivery_key};
+use pilottree_proto::message::{Up, delivery_key, push_key};
 use pilottree_proto::session::{SessionSpec, valid_cache_name};
 use pilottree_proto::turn::{Deliver, Delivered, one_line};
+use uuid::Uuid;
 
 use super::{Inner, locked, workspace};
 use crate::exec::{self, Cmd, UserInfo};
@@ -111,5 +112,43 @@ impl Inner {
             masks,
         };
         Ok(workspace::deliver(&self.runner, &user, spec, asked, &with_env, &message).await)
+    }
+
+    /// Sends a session's branch to where the code comes from, so that
+    /// someone else can carry the work on from it.
+    pub(super) async fn push_branch(self: &Arc<Self>, request: Uuid, session: Uuid) {
+        let pushed = async {
+            let entry = locked(&self.book)
+                .sessions
+                .get(&session)
+                .cloned()
+                .ok_or("this machine does not know the session")?;
+            let repository = entry
+                .spec
+                .repository
+                .as_ref()
+                .ok_or("the session has no repository: there is no branch to hand over")?;
+            let user = self.runner.ensure_user(&entry.spec.user).await?;
+            let turn = {
+                let key = (entry.spec.user.clone(), repository.node);
+                Arc::clone(locked(&self.repositories).entry(key).or_default())
+            };
+            let _held = turn.lock().await;
+            workspace::push_branch(&self.runner, &user, &entry.spec).await
+        }
+        .await;
+        let (head, dirty, error) = match pushed {
+            Ok((head, dirty)) => (head, dirty, String::new()),
+            Err(error) => (String::new(), false, error),
+        };
+        let message = Up::BranchPushed {
+            request,
+            session,
+            head,
+            dirty,
+            error,
+        };
+        self.turns.outbox.put(&push_key(request), &message);
+        self.send(message).await;
     }
 }

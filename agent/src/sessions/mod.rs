@@ -139,6 +139,10 @@ pub enum Command {
     Kept(String),
     TurnRevert(Revert),
     Deliver(Box<Deliver>),
+    BranchPush {
+        request: Uuid,
+        session: Uuid,
+    },
     TunnelOpen {
         tunnel: Uuid,
         session: Uuid,
@@ -494,6 +498,10 @@ impl Inner {
             Command::Deliver(deliver) => {
                 let inner = Arc::clone(self);
                 tokio::spawn(async move { inner.deliver(*deliver).await });
+            }
+            Command::BranchPush { request, session } => {
+                let inner = Arc::clone(self);
+                tokio::spawn(async move { inner.push_branch(request, session).await });
             }
             Command::TunnelOpen {
                 tunnel,
@@ -1155,6 +1163,7 @@ impl Inner {
                         // The state it means is known at once; what it
                         // leads to is done in the session's own order.
                         let (done, taken) = oneshot::channel();
+                        let starting = matches!(event, turns::Event::Started { .. });
                         inner.record(id, turns::Job::Event(event, Some(done)));
                         let wait = said.wait;
                         if !said.state.is_empty() {
@@ -1164,7 +1173,18 @@ impl Inner {
                             return;
                         }
                         let _ = tokio::time::timeout(Duration::from_secs(6), taken).await;
-                        Ok(b"{}".to_vec())
+                        // A runtime that is starting is told where it is
+                        // and what the project remembers about that.
+                        let context = if starting {
+                            locked(&inner.book)
+                                .sessions
+                                .get(&id)
+                                .map(|entry| entry.spec.context.clone())
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        serde_json::to_vec(&launch::EventReply { context })
                     } else {
                         // The runtime only says it waits for its person: a
                         // turn it never said ended was interrupted.

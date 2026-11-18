@@ -365,7 +365,7 @@ async fn a_session_works_in_a_worktree_of_its_own_on_a_branch_of_its_own() {
     let repository = Repository {
         node,
         url: format!("file://{}", origin.display()),
-        base: String::new(),
+        ..Repository::default()
     };
     let mut one = machine.spec("lena");
     one.repository = Some(repository.clone());

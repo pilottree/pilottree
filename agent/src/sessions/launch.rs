@@ -90,6 +90,15 @@ pub struct GateReply {
     pub reason: String,
 }
 
+/// The agent's answer to an event it was asked to take in before the
+/// runtime goes on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventReply {
+    /// For a runtime that is starting: what it is to be told.
+    pub context: String,
+}
+
 /// The server's answer to a call of one of PilotTree's tools.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,7 +218,7 @@ pub fn hook(state: &str) {
 /// Tells the agent something happened in the conversation, and with it
 /// what the session is doing now. Never fails: the record of a turn must
 /// not be in the runtime's way.
-pub fn tell(event: Event, state: Option<&str>, wait: bool) {
+pub fn tell(event: Event, state: Option<&str>, wait: bool) -> EventReply {
     let report = Report {
         state: state.unwrap_or_default().to_owned(),
         event: Some(event),
@@ -217,13 +226,15 @@ pub fn tell(event: Event, state: Option<&str>, wait: bool) {
         ..Report::default()
     };
     let Ok(mut stream) = ask(report, EVENT_TIMEOUT) else {
-        return;
+        return EventReply::default();
     };
-    if wait {
-        // Any answer, or none in time: the runtime goes on.
-        let mut line = String::new();
-        let _ = BufReader::new(&mut stream).read_line(&mut line);
+    if !wait {
+        return EventReply::default();
     }
+    // Any answer, or none in time: the runtime goes on.
+    let mut line = String::new();
+    let _ = BufReader::new(&mut stream).read_line(&mut line);
+    serde_json::from_str(&line).unwrap_or_default()
 }
 
 /// The command a runtime runs when something happens in a conversation:
@@ -234,7 +245,18 @@ pub fn hook_event(adapter: &str, input: &str) {
     else {
         return;
     };
-    tell(heard.event, heard.state, heard.wait);
+    let starting = matches!(heard.event, Event::Started { .. });
+    let reply = tell(heard.event, heard.state, heard.wait);
+    // What a runtime that is starting is told, the way that runtime takes it.
+    if starting
+        && !reply.context.is_empty()
+        && let Some(adapter) = super::runtime::adapter(adapter)
+    {
+        let said = adapter.told_at_start(&reply.context);
+        if !said.is_empty() {
+            println!("{said}");
+        }
+    }
 }
 
 /// Sends a question to the agent and returns the connection its answer
@@ -326,7 +348,10 @@ Every call is checked against what the owner of this session is allowed and the 
 A call that needs a person's approval waits for it: say plainly, in `reason`, what it is for. \
 `node_list` shows what you may act on. \
 PilotTree keeps a record of each turn of this conversation. Before you finish a turn in which you did something, \
-call `turn_describe` once with a one-line title of what the turn was for and its category.";
+call `turn_describe` once with a one-line title of what the turn was for and its category. \
+The project's shared memory holds what earlier sessions learned. Look there with `memory_search` before deciding \
+something that may have been decided already; and when you learn what the next session should know — a decision \
+and why, a convention, a trap, how something is done — say so with `memory_propose`. Never a password or a key.";
 
 fn write_line(out: &Mutex<std::io::Stdout>, message: &Value) {
     let mut out = out
@@ -587,13 +612,33 @@ pub fn fake_runtime(conversation: &str) {
             let _ = writeln!(file, "{line}");
         }
     };
-    tell(
+    let told = tell(
         Event::Started {
             model: "stand-in".to_owned(),
         },
         Some("idle"),
-        false,
+        true,
     );
+    // What a real runtime would be told as it starts.
+    if !told.context.is_empty() {
+        println!("told at the start:");
+        for line in told.context.lines() {
+            // In short lines: a terminal that is made narrower re-wraps
+            // long ones, and what was above them leaves the screen.
+            let mut row = String::new();
+            for word in line.split(' ') {
+                if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > 76 {
+                    println!("  {row}");
+                    row.clear();
+                }
+                if !row.is_empty() {
+                    row.push(' ');
+                }
+                row.push_str(word);
+            }
+            println!("  {row}");
+        }
+    }
     print!("> ");
     let _ = std::io::stdout().flush();
     let stdin = std::io::stdin();
@@ -626,15 +671,19 @@ pub fn fake_runtime(conversation: &str) {
             remember(&format!("runtime: {answer}"));
         }
         match ending {
-            Ending::Stop => tell(Event::Stop { said: answer }, Some("idle"), false),
-            Ending::Failed => tell(
-                Event::Failed {
-                    error: "stand_in_failure".to_owned(),
-                    said: answer,
-                },
-                Some("idle"),
-                false,
-            ),
+            Ending::Stop => {
+                tell(Event::Stop { said: answer }, Some("idle"), false);
+            }
+            Ending::Failed => {
+                tell(
+                    Event::Failed {
+                        error: "stand_in_failure".to_owned(),
+                        said: answer,
+                    },
+                    Some("idle"),
+                    false,
+                );
+            }
             // A runtime that was interrupted says nothing of the turn; in
             // time it says only that it waits.
             Ending::Unsaid => {}

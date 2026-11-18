@@ -91,6 +91,12 @@ pub trait Adapter: Sync {
     fn interrupt(&self) -> &'static [&'static str] {
         &[]
     }
+    /// What the command it runs as it starts prints, for it to be told
+    /// `context`: where it is and what the project remembers about that.
+    /// Nothing: it cannot be told that way.
+    fn told_at_start(&self, _context: &str) -> String {
+        String::new()
+    }
     /// What it told the command it runs when something happens — an
     /// instruction came, a tool was used, it stopped — as an event of
     /// PilotTree's own. Nothing: not something PilotTree records.
@@ -275,6 +281,19 @@ impl Adapter for ClaudeCode {
         &["Escape"]
     }
 
+    /// The hooks reference, "SessionStart", read 2026-11-18: the command's
+    /// output may add context, as `hookSpecificOutput.additionalContext`,
+    /// of no more than 10,000 characters.
+    fn told_at_start(&self, context: &str) -> String {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": clip(context, pilottree_proto::session::MAX_CONTEXT),
+            }
+        })
+        .to_string()
+    }
+
     /// The hooks reference, read 2026-11-18. An instruction is
     /// `UserPromptSubmit` with `prompt`; a turn ends with `Stop`, whose
     /// `last_assistant_message` is what was said last, or with
@@ -294,7 +313,8 @@ impl Adapter for ClaudeCode {
                 let event = Event::Started {
                     model: text("model"),
                 };
-                (event, waits.then_some("idle"), false)
+                // It waits for the answer: what it is told as it starts.
+                (event, waits.then_some("idle"), true)
             }
             "UserPromptSubmit" => {
                 let event = Event::Prompt {
@@ -672,6 +692,24 @@ mod tests {
             }
         );
         assert_eq!(started.state, Some("idle"));
+        assert!(started.wait);
+        // What it is told as it starts, the way its documentation takes it.
+        let told: serde_json::Value =
+            serde_json::from_str(&adapter.told_at_start("You are in the repository app.")).unwrap();
+        assert_eq!(told["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        assert_eq!(
+            told["hookSpecificOutput"]["additionalContext"],
+            "You are in the repository app."
+        );
+        let long = "x".repeat(20_000);
+        let told: serde_json::Value = serde_json::from_str(&adapter.told_at_start(&long)).unwrap();
+        assert!(
+            told["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .len()
+                < 10_000
+        );
         // Compacting is not the AI waiting for its person.
         let compacted = heard(r#""hook_event_name":"SessionStart","source":"compact""#).unwrap();
         assert_eq!(compacted.state, None);
