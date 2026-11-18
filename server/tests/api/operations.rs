@@ -57,7 +57,9 @@ async fn recorded(app: &TestApp, since: i64) -> Vec<String> {
     app.event_types_since(since)
         .await
         .into_iter()
-        .filter(|kind| !kind.starts_with("agent."))
+        // Nor the turns of a session's conversation, which are recorded
+        // as each ends.
+        .filter(|kind| !kind.starts_with("agent.") && !kind.starts_with("turn."))
         .collect()
 }
 

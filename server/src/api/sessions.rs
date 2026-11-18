@@ -48,7 +48,7 @@ const FROM: &str = "FROM session s
     JOIN node n ON n.id = s.node_id
     JOIN agent a ON a.id = s.agent_id";
 
-fn facts(row: &PgRow) -> SessionFacts {
+pub(crate) fn facts(row: &PgRow) -> SessionFacts {
     SessionFacts {
         owner: AccountId(row.get("owner_id")),
         node: NodeId(row.get("node_id")),
@@ -127,7 +127,7 @@ fn session_json(
     })
 }
 
-async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> ApiResult<PgRow> {
+pub(crate) async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> ApiResult<PgRow> {
     let suffix = if lock { " FOR UPDATE OF s" } else { "" };
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} {FROM} WHERE s.id = $1{suffix}"
@@ -140,7 +140,12 @@ async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> ApiResult<PgRow>
 
 /// Whether the caller may know the session exists: it is theirs, or they
 /// see the node it is about.
-fn visible(snapshot: &Snapshot, me: &Principal, row: &PgRow, now: OffsetDateTime) -> bool {
+pub(crate) fn visible(
+    snapshot: &Snapshot,
+    me: &Principal,
+    row: &PgRow,
+    now: OffsetDateTime,
+) -> bool {
     row.get::<Uuid, _>("owner_id") == me.account
         || me.allowed(snapshot, row.get("node_id"), VIEW, now)
 }
@@ -197,9 +202,97 @@ pub async fn get(
     if !visible(&snapshot, &me, &row, meta.now) {
         return Err(ApiError::not_found("the session"));
     }
-    Ok(axum::Json(session_json(
-        &state, &snapshot, &me, &row, meta.now,
-    )))
+    let mut session = session_json(&state, &snapshot, &me, &row, meta.now);
+    // What else there is to know of one session: what it is for, whose
+    // work touches the same files, what of it waits to be merged, and
+    // whether what it serves can be looked at.
+    session["work_items"] =
+        json!(super::work::items_of(&mut conn, &me, &snapshot, "session", id, meta.now).await?);
+    drop(conn);
+    session["overlaps"] =
+        json!(super::timeline::overlaps(&state, &me, &snapshot, id, meta.now).await?);
+    let counts = sqlx::query(
+        "SELECT (SELECT count(*) FROM turn WHERE session_id = $1) AS turns,
+                (SELECT count(*) FROM turn WHERE session_id = $1 AND delivery_id IS NULL
+                    AND head_commit <> base_commit) AS undelivered",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    session["turns"] = json!(counts.get::<i64, _>("turns"));
+    session["undelivered_turns"] = json!(counts.get::<i64, _>("undelivered"));
+    let open = sqlx::query(
+        "SELECT id, state, title FROM delivery WHERE session_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    session["delivery"] = open.map_or(Value::Null, |open| {
+        json!({
+            "id": open.get::<Uuid, _>("id"),
+            "state": open.get::<String, _>("state"),
+            "title": open.get::<String, _>("title"),
+        })
+    });
+    let may = |action| {
+        me.token.is_none()
+            && snapshot
+                .check_session(me.actor(), &facts(&row), action, meta.now)
+                .is_ok()
+    };
+    let archived = row.get::<String, _>("desired") == "archived";
+    session["can"]["deliver"] = json!(!archived && may(SessionAction::Attach));
+    session["can"]["preview"] = json!(
+        !archived
+            && state.config.preview.is_some()
+            && me.session.is_some()
+            && may(SessionAction::Watch)
+    );
+    session["previews"] = json!(state.config.preview.is_some());
+    Ok(axum::Json(session))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewBody {
+    /// One of the session's own ports.
+    port: i32,
+}
+
+/// Opens what a session serves on one of its ports: for whoever may look
+/// at the session, from the console they are signed in to. Returns an
+/// address, at the preview's own origin, that works once.
+pub async fn preview(
+    State(state): State<AppState>,
+    Me(me): Me,
+    Meta(meta): Meta,
+    Id(id): Id,
+    Body(body): Body<PreviewBody>,
+) -> ApiResult<axum::Json<Value>> {
+    let snapshot = state.snapshot().await?;
+    let mut conn = state.pool.acquire().await?;
+    let row = load(&mut conn, id, false).await?;
+    drop(conn);
+    if !visible(&snapshot, &me, &row, meta.now) {
+        return Err(ApiError::not_found("the session"));
+    }
+    let checked = snapshot.check_session(me.actor(), &facts(&row), SessionAction::Watch, meta.now);
+    let permit = me.permit_checked(checked)?;
+    // It ends with the sign-in it was opened from: there must be one.
+    let Some(login) = me.session else {
+        return Err(ApiError::forbidden(
+            "not_with_a_token",
+            "this cannot be done with an API token",
+        ));
+    };
+    if row.get::<String, _>("desired") == "archived" {
+        return Err(ApiError::conflict(
+            "session_archived",
+            "the session is archived: it serves nothing",
+        ));
+    }
+    let url = crate::preview::open(&state, &permit, me.account, login, &row, body.port).await?;
+    Ok(axum::Json(json!({ "url": url })))
 }
 
 #[derive(Deserialize)]
@@ -282,6 +375,9 @@ pub struct CreateBody {
     /// The branch to start from, when not the setup's own.
     #[serde(default)]
     base: String,
+    /// The work item it is for, if any.
+    #[serde(default)]
+    work_item: Option<Uuid>,
 }
 
 async fn within_limit(conn: &mut PgConnection, account: Uuid) -> ApiResult<()> {
@@ -403,6 +499,9 @@ pub async fn create(
         meta.now,
     )
     .await?;
+    if let Some(item) = body.work_item {
+        super::work::link_in(&mut tx, &me, &snapshot, item, "session", id, meta.now).await?;
+    }
     let row = load(&mut tx, id, false).await?;
     tx.commit().await?;
     sessions::push(&state, body.agent_id).await;

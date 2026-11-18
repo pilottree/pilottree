@@ -45,6 +45,8 @@ pub struct Inner {
     /// The epoch of the snapshot machines were last told their sessions'
     /// policies from.
     pub policies_told: std::sync::atomic::AtomicI64,
+    /// The previews browsers have open, as last checked.
+    pub previews: crate::preview::Previews,
 }
 
 #[derive(Clone)]
@@ -95,6 +97,7 @@ impl AppState {
             deploys: std::sync::Mutex::default(),
             calls: crate::tools::Calls::default(),
             policies_told: std::sync::atomic::AtomicI64::new(0),
+            previews: crate::preview::Previews::default(),
         }))
     }
 

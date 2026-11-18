@@ -19,7 +19,7 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::agents::{Live, rollout};
+use crate::agents::{Live, TunnelEvent, rollout};
 use crate::authz::Permit;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -247,6 +247,10 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
             // been away while that changed.
             if hello.limits.sessions.is_some() {
                 crate::sessions::push(state, known.id).await;
+                // A delivery it was asked about may have been lost with it.
+                if let Err(error) = crate::deliveries::machine_back(state, known.id).await {
+                    tracing::error!(error = %error.message, "a machine's deliveries could not be asked for again");
+                }
             }
             let address = address.as_deref();
             listen(
@@ -588,12 +592,53 @@ async fn listen(
                 .await
                 .map(|()| None)
                 .map_err(End::from),
-            Up::Turn { .. }
-            | Up::TurnReverted { .. }
-            | Up::Delivered { .. }
-            | Up::TunnelData { .. }
-            | Up::TunnelAck { .. }
-            | Up::TunnelClosed { .. } => Ok(None),
+            // Kept, then said to be: the machine sends each again until it is.
+            Up::Turn { record } => {
+                let key = pilottree_proto::message::turn_key(record.id);
+                crate::timeline::recorded(state, known.id, *record)
+                    .await
+                    .map(|()| Some(Down::Kept { key }))
+                    .map_err(End::from)
+            }
+            Up::TurnReverted { reverted } => {
+                let key = pilottree_proto::message::revert_key(reverted.request);
+                crate::timeline::reverted(state, known.id, reverted)
+                    .await
+                    .map(|()| Some(Down::Kept { key }))
+                    .map_err(End::from)
+            }
+            Up::Delivered { delivered } => {
+                let key = pilottree_proto::message::delivery_key(delivered.delivery, delivered.run);
+                crate::deliveries::delivered(state, known.id, *delivered)
+                    .await
+                    .map(|()| Some(Down::Kept { key }))
+                    .map_err(End::from)
+            }
+            Up::TunnelData { tunnel, data } => {
+                let passed = data_encoding::BASE64
+                    .decode(data.as_bytes())
+                    .is_ok_and(|bytes| {
+                        state
+                            .agents
+                            .tunnel_event(known.id, tunnel, TunnelEvent::Data(bytes))
+                    });
+                // Nobody is at the other end of it any more.
+                Ok((!passed).then_some(Down::TunnelClose { tunnel }))
+            }
+            Up::TunnelAck { tunnel, bytes } => {
+                state
+                    .agents
+                    .tunnel_event(known.id, tunnel, TunnelEvent::Written(bytes));
+                Ok(None)
+            }
+            Up::TunnelClosed { tunnel, reason } => {
+                state.agents.tunnel_event(
+                    known.id,
+                    tunnel,
+                    TunnelEvent::Closed(clip(&reason, 300)),
+                );
+                Ok(None)
+            }
             Up::Pong { .. } | Up::Hello(_) | Up::Unknown => Ok(None),
         };
         match handled {

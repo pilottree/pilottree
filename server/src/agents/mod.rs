@@ -75,6 +75,22 @@ impl TermStream {
 
 type Reveal = oneshot::Sender<Result<String, String>>;
 
+/// What comes back through a tunnel to a session's port.
+#[derive(Debug)]
+pub enum TunnelEvent {
+    Data(Vec<u8>),
+    /// The machine has written this much of what was sent into it.
+    Written(u64),
+    /// It is gone; with why, when it could not be opened.
+    Closed(String),
+}
+
+/// A tunnel open through an agent, and where what comes back goes.
+struct TunnelRoute {
+    agent: Uuid,
+    sender: mpsc::UnboundedSender<TunnelEvent>,
+}
+
 /// The agents connected to this server process.
 #[derive(Default)]
 pub struct Hub {
@@ -82,6 +98,7 @@ pub struct Hub {
     terms: Mutex<HashMap<Uuid, Route>>,
     /// Secrets asked of an agent, waiting for its answer.
     reveals: Mutex<HashMap<Uuid, (Uuid, Reveal)>>,
+    tunnels: Mutex<HashMap<Uuid, TunnelRoute>>,
 }
 
 impl Hub {
@@ -211,9 +228,56 @@ impl Hub {
         self.routes().remove(&term);
     }
 
+    fn tunnel_routes(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, TunnelRoute>> {
+        self.tunnels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Registers a tunnel about to be opened through an agent. What the
+    /// machine sends ahead is bounded by the machine: it sends no more
+    /// than a window beyond what it has been told was passed on.
+    pub fn open_tunnel(&self, tunnel: Uuid, agent: Uuid) -> mpsc::UnboundedReceiver<TunnelEvent> {
+        let (sender, events) = mpsc::unbounded_channel();
+        self.tunnel_routes()
+            .insert(tunnel, TunnelRoute { agent, sender });
+        events
+    }
+
+    /// Passes on what came through a tunnel. `false` when the tunnel is
+    /// not this agent's or nobody listens any more: the agent is told to
+    /// close it.
+    pub fn tunnel_event(&self, agent: Uuid, tunnel: Uuid, event: TunnelEvent) -> bool {
+        let mut routes = self.tunnel_routes();
+        let Some(route) = routes.get(&tunnel).filter(|route| route.agent == agent) else {
+            return false;
+        };
+        let closing = matches!(event, TunnelEvent::Closed(_));
+        let passed = route.sender.send(event).is_ok();
+        if closing || !passed {
+            routes.remove(&tunnel);
+        }
+        passed
+    }
+
+    /// The near side of a tunnel has gone.
+    pub fn forget_tunnel(&self, tunnel: Uuid) {
+        self.tunnel_routes().remove(&tunnel);
+    }
+
     /// An agent's connection ended: so did every terminal through it, and
     /// nothing it was asked will be answered.
     pub fn agent_gone(&self, agent: Uuid) {
+        self.tunnel_routes().retain(|_, route| {
+            if route.agent == agent {
+                let _ = route.sender.send(TunnelEvent::Closed(
+                    "the machine's agent disconnected".to_owned(),
+                ));
+                false
+            } else {
+                true
+            }
+        });
         self.routes().retain(|_, route| {
             if route.agent == agent {
                 let _ = route.sender.send(TermEvent::Closed(

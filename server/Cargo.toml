@@ -44,6 +44,10 @@ age = "0.12"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 futures-util = { version = "0.3", default-features = false }
+# What a session serves is passed on by an HTTP client that speaks through
+# the agent's channel instead of a socket.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # Backups to S3-compatible storage: an HTTP client, with the TLS the agent
 # already uses (ring, the web's roots). The signing is in src/s3.rs.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }

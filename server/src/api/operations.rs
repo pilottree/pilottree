@@ -420,6 +420,15 @@ pub async fn approvals(
             continue;
         }
         shown["before"] = json!(before(&mut conn, row).await?);
+        // What the session is for, where it says (SPEC §19: the work item
+        // is part of what an approver is shown).
+        shown["work_items"] = match row.get::<Option<Uuid>, _>("session_id") {
+            Some(session) => json!(
+                super::work::items_of(&mut conn, &me, &snapshot, "session", session, meta.now)
+                    .await?
+            ),
+            None => json!([]),
+        };
         waiting.push(shown);
     }
     let standing = sqlx::query(

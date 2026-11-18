@@ -5,6 +5,7 @@ pub mod agents;
 pub mod audit;
 pub mod auth;
 pub mod backups;
+pub mod deliveries;
 pub mod grants;
 pub mod home;
 pub mod me;
@@ -14,7 +15,9 @@ pub mod passkeys;
 pub mod secrets;
 pub mod sessions;
 pub mod setup;
+pub mod timeline;
 pub mod tree;
+pub mod work;
 
 use crate::authz::Stage;
 use crate::http::Api;
@@ -169,6 +172,33 @@ pub fn api() -> Api {
         .route("PUT",    "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Say how a node is deployed: its commands (node.manage)", operations::put_definition)
         .route("DELETE", "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Remove a node's deployment commands (node.manage)", operations::delete_definition)
         .route("POST",   "/api/v1/nodes/{id}/deployments",          SignedIn, NO, "Deploy a version to a node, or go back to the one before (deploy.script)", operations::start_deployment)
+        // The timeline
+        .route("GET",    "/api/v1/timeline",                        SignedIn, NO, "What happened, newest first: turns, and what else was done to the nodes asked about", timeline::timeline)
+        .route("GET",    "/api/v1/turns/steps",                     SignedIn, NO, "Steps of turns whose command or output holds a text (transcript.read, or one's own)", timeline::steps)
+        .route("GET",    "/api/v1/turns/files",                     SignedIn, NO, "The turns that changed a file", timeline::files)
+        .route("GET",    "/api/v1/turns/{id}",                      SignedIn, NO, "One turn; what was said in it for its owner and for transcript.read", timeline::get)
+        .route("POST",   "/api/v1/turns/{id}/revert",               SignedIn, NO, "Undo a turn on its session's branch (the session's owner)", timeline::revert)
+        .route("POST",   "/api/v1/turns/{id}/redact",               SignedIn, REAUTH, "Remove something from a turn's record, for everyone (transcript.manage)", timeline::redact)
+        .route("GET",    "/api/v1/nodes/{id}/deploy/changes",       SignedIn, NO, "The deliveries between two versions deployed to a node (view)", timeline::changes_between)
+        // Deliveries
+        .route("GET",    "/api/v1/deliveries",                      SignedIn, NO, "Deliveries on nodes the caller sees, and their own", deliveries::list)
+        .route("GET",    "/api/v1/deliveries/{id}",                 SignedIn, NO, "One delivery: its turns, what the checks said, the change", deliveries::get)
+        .route("POST",   "/api/v1/sessions/{id}/deliveries",        SignedIn, NO, "Submit a session's work to be merged (the session's owner)", deliveries::submit)
+        .route("POST",   "/api/v1/deliveries/{id}/approve",         SignedIn, NO, "Approve a delivery: it is merged (deliver.approve; one's own only where the node says so)", deliveries::approve)
+        .route("POST",   "/api/v1/deliveries/{id}/reject",          SignedIn, NO, "Send a delivery back unmerged (deliver.approve)", deliveries::reject)
+        .route("POST",   "/api/v1/deliveries/{id}/withdraw",        SignedIn, NO, "Take a delivery back (whoever sent it, or grant.manage)", deliveries::withdraw)
+        .route("GET",    "/api/v1/nodes/{id}/delivery-definition",  SignedIn, NO, "How deliveries on a node are checked and approved (view)", deliveries::get_definition)
+        .route("PUT",    "/api/v1/nodes/{id}/delivery-definition",  SignedIn, REAUTH, "Say how deliveries on a node and below are checked and approved (grant.manage)", deliveries::put_definition)
+        .route("DELETE", "/api/v1/nodes/{id}/delivery-definition",  SignedIn, REAUTH, "Remove a node's delivery definition (grant.manage)", deliveries::delete_definition)
+        // What a session serves
+        .route("POST",   "/api/v1/sessions/{id}/preview",           SignedIn, NO, "Open what a session serves on one of its ports (whoever may look at the session)", sessions::preview)
+        // Work items
+        .route("GET",    "/api/v1/work-items",                      SignedIn, NO, "Work items about nodes the caller sees, and their own", work::list)
+        .route("POST",   "/api/v1/work-items",                      SignedIn, NO, "Make a work item about a node (view)", work::create)
+        .route("GET",    "/api/v1/work-items/{id}",                 SignedIn, NO, "One work item and what belongs to it", work::get)
+        .route("PATCH",  "/api/v1/work-items/{id}",                 SignedIn, NO, "Change a work item's title, state or who answers for it", work::patch)
+        .route("POST",   "/api/v1/work-items/{id}/links",           SignedIn, NO, "Link a node, a session, a delivery or a deployment to a work item", work::link)
+        .route("DELETE", "/api/v1/work-items/{id}/links/{kind}/{ref}", SignedIn, NO, "Take a link of a work item away", work::unlink)
         // Audit
         .route("GET",    "/api/v1/events",                          SignedIn, NO, "The history of a node and below (audit.read)", audit::events)
 }

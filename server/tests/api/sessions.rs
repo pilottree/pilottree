@@ -196,9 +196,21 @@ age_key_file = "{dir}/age.key"
         Self::tmux(id, "has-session")
     }
 
-    /// Everything on the machine stops at once, as when it loses power.
-    pub fn power_off(&mut self) {
-        self.halt();
+    /// Everything on the machine stops at once, as when it loses power:
+    /// the agent first and for good, so that it is not there to see its
+    /// sessions go.
+    pub async fn power_off(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        }
+        self.kill_sessions();
+    }
+
+    fn kill_sessions(&self) {
         for id in self.sessions() {
             Self::tmux(id, "kill-server");
         }
@@ -219,7 +231,8 @@ age_key_file = "{dir}/age.key"
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        self.power_off();
+        self.halt();
+        self.kill_sessions();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -1090,7 +1103,7 @@ async fn sessions_come_back_when_their_machine_does() {
     screen.shows("you said: before the power cut").await;
 
     // The machine loses power.
-    machine.power_off();
+    machine.power_off().await;
     assert!(screen.closes().await.contains("disconnected"));
     let shown = eventually(
         &mut owner,

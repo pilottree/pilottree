@@ -55,7 +55,36 @@ pub struct Settings {
     pub approval_wait_minutes: i64,
     /// "Approve the rest in this session" holds this long at most.
     pub approval_standing_hours: i64,
+    /// How long a machine has to check or merge a delivery before it is
+    /// given up on.
+    pub delivery_wait_minutes: i64,
+    /// How long what a session serves stays open to whoever opened it.
+    pub preview_minutes: i64,
+    /// Which changed paths carry which risk: one rule a line,
+    /// `name: pattern, pattern`. In a pattern `*` stays within a
+    /// directory and `**` does not; one without a `/` is about the name.
+    pub risk_rules: String,
+    /// Which commands verify something: `test:`, `build:` and `check:`,
+    /// each followed by the words of commands, `*` for any one word.
+    pub verify_rules: String,
 }
+
+/// The risks as installed. They name what is common; an administrator
+/// adds what a project has of its own.
+const RISK_RULES: &str = "\
+schema: **/migrations/**, **/migrate/**, *.sql, schema.prisma, schema.rb
+dependencies: Cargo.toml, Cargo.lock, package.json, package-lock.json, pnpm-lock.yaml, yarn.lock, go.mod, go.sum, requirements*.txt, pyproject.toml, poetry.lock, Gemfile, Gemfile.lock, composer.json, composer.lock, pom.xml, build.gradle*
+config: *.yml, *.yaml, *.toml, *.ini, *.conf, *.cfg, .env*, Dockerfile*, Makefile, **/deploy/**, .github/workflows/*
+permissions: **/authz/**, **/auth/**, **/permissions/**, **/policies/**, *.rego, sudoers*, **/polkit*/**
+secrets: .env*, *.pem, *.key, *.p12, *.pfx, *.keystore, **/secrets/**, *.enc.yaml, *.enc.json, .sops.yaml, id_rsa*, id_ed25519*
+";
+
+/// What counts as verifying, as installed.
+const VERIFY_RULES: &str = "\
+test: cargo test, cargo nextest, npm test, npm run test, npm run * test, pnpm test, yarn test, pytest, python -m pytest, go test, make test, mvn test, gradle test, rspec, phpunit, jest, vitest, playwright test, make e2e
+build: cargo build, cargo check, npm run build, pnpm build, yarn build, go build, make build, tsc, mvn package, gradle build, docker build
+check: cargo clippy, cargo fmt --check, cargo fmt --all -- --check, cargo deny, npm run lint, npm run check, npm run typecheck, pnpm lint, yarn lint, eslint, go vet, make check, make lint, ruff, mypy, shellcheck
+";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -80,6 +109,10 @@ impl Default for Settings {
             work_session_disk_warn_mb: 10 * 1024,
             approval_wait_minutes: 30,
             approval_standing_hours: 8,
+            delivery_wait_minutes: 120,
+            preview_minutes: 120,
+            risk_rules: RISK_RULES.to_owned(),
+            verify_rules: VERIFY_RULES.to_owned(),
         }
     }
 }
@@ -174,6 +207,24 @@ impl Settings {
             self.approval_standing_hours,
             1,
             7 * 24,
+        )?;
+        range(
+            "delivery_wait_minutes",
+            self.delivery_wait_minutes,
+            5,
+            24 * 60,
+        )?;
+        range("preview_minutes", self.preview_minutes, 5, 24 * 60)?;
+        let rules = |name: &str, text: &str, kinds: Option<&[&str]>| {
+            crate::timeline::valid_rules(text, kinds).map_err(|reason| {
+                ApiError::bad_request("invalid_setting", format!("{name}: {reason}"))
+            })
+        };
+        rules("risk_rules", &self.risk_rules, None)?;
+        rules(
+            "verify_rules",
+            &self.verify_rules,
+            Some(&["test", "build", "check"]),
         )?;
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {
             return Err(ApiError::bad_request(

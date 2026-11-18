@@ -2709,6 +2709,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac 0.13.0",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "pilottree-agent",
  "pilottree-core",
  "pilottree-proto",

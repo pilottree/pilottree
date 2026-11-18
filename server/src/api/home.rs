@@ -128,6 +128,57 @@ pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::
             }));
         }
     }
+    // Deliveries: those that wait for this person's decision, and their
+    // own that are on their way or did not get there.
+    let delivery_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} {} WHERE d.state IN ('checking', 'waiting', 'merging')
+            OR (d.submitter_id = $1 AND d.state IN ('failed', 'rejected') AND d.updated_at > $2)
+         ORDER BY d.seq DESC LIMIT 300",
+        crate::deliveries::COLUMNS,
+        crate::deliveries::FROM
+    )))
+    .bind(me.account)
+    .bind(now - time::Duration::days(7))
+    .fetch_all(&state.pool)
+    .await?;
+    let mut deliveries_for_me = Vec::new();
+    let mut my_deliveries = Vec::new();
+    for row in &delivery_rows {
+        let delivery_state: String = row.get("state");
+        let shown = json!({
+            "id": row.get::<Uuid, _>("id"),
+            "title": row.get::<String, _>("title"),
+            "state": delivery_state,
+            "node_name": row.get::<String, _>("node_name"),
+            "session_name": row.get::<String, _>("session_name"),
+            "by": row.get::<String, _>("submitter_name"),
+            "error": row.get::<String, _>("error"),
+            "updated_at": opt_rfc3339(Some(row.get("updated_at"))),
+        });
+        let mine = row.get::<Uuid, _>("submitter_id") == me.account;
+        if mine {
+            my_deliveries.push(shown.clone());
+        }
+        let decides = delivery_state == "waiting"
+            && me.token.is_none()
+            && crate::deliveries::facts(row).is_some_and(|facts| {
+                snapshot
+                    .check_delivery(
+                        me.actor(),
+                        &facts,
+                        pilottree_core::authz::DeliveryAction::Approve,
+                        now,
+                    )
+                    .is_ok()
+            });
+        if decides {
+            deliveries_for_me.push(shown);
+        }
+    }
+    let failed_deliveries = my_deliveries
+        .iter()
+        .filter(|delivery| matches!(delivery["state"].as_str(), Some("failed" | "rejected")))
+        .count();
     let failed = sessions.iter().filter(|s| s["state"] == "failed").count();
     let waiting = sessions.iter().filter(|s| s["needs_me"] == true).count();
     Ok(axum::Json(json!({
@@ -136,8 +187,11 @@ pub async fn home(State(state): State<AppState>, Me(me): Me) -> ApiResult<axum::
         "approvals": approvals,
         "my_requests_waiting": mine_waiting,
         "work_items": work_items,
+        "deliveries_for_me": deliveries_for_me,
+        "my_deliveries": my_deliveries,
         "attention": {
             "failed_sessions": failed,
+            "failed_deliveries": failed_deliveries,
             "machines_offline": offline,
             "unread_notifications": unread,
         },

@@ -118,6 +118,18 @@ async fn server() -> Result<(), Failure> {
     let listen = config.listen;
     let state = AppState::new(pool, config, master_key, keys, Passwords::default(), clock);
     tokio::spawn(crate::background(state.clone()));
+    // What sessions serve is shown at an address of its own, never the
+    // console's.
+    if let Some(preview) = state.config.preview.clone() {
+        let previews = tokio::net::TcpListener::bind(preview.listen).await?;
+        tracing::info!(listen = %preview.listen, origin = %preview.origin, "showing previews");
+        let router = crate::preview::router(state.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(previews, router).await {
+                tracing::error!(%error, "previews are no longer shown");
+            }
+        });
+    }
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(%listen, "listening");
     axum::serve(

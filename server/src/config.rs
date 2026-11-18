@@ -47,6 +47,19 @@ pub struct Config {
     /// How often an open terminal checks that the person may still have it
     /// open. `PILOTTREE_TERMINAL_RECHECK_SECONDS`, default 20.
     pub terminal_recheck_seconds: u64,
+    /// Where what sessions serve is shown: a listener of its own
+    /// (`PILOTTREE_PREVIEW_LISTEN`) reached at an origin of its own
+    /// (`PILOTTREE_PREVIEW_URL`) — never the console's. A page a session
+    /// serves is code PilotTree did not write; at the console's origin it
+    /// could act as whoever looks at it. Both or neither.
+    pub preview: Option<Preview>,
+}
+
+/// The listener and the origin previews are served at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub listen: SocketAddr,
+    pub origin: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,7 +97,7 @@ impl Config {
         };
 
         let listen = var("LISTEN").unwrap_or_else(|| "0.0.0.0:8080".to_owned());
-        let listen = listen.parse().unwrap_or_else(|_| {
+        let listen: SocketAddr = listen.parse().unwrap_or_else(|_| {
             problems.push(format!(
                 "{PREFIX}LISTEN: `{listen}` is not an address like 0.0.0.0:8080"
             ));
@@ -204,6 +217,43 @@ impl Config {
                 }
             },
         };
+        let listen_on = listen;
+        let preview = match (var("PREVIEW_LISTEN"), var("PREVIEW_URL")) {
+            (None, None) => None,
+            (Some(listen), Some(url)) => {
+                let address = listen.parse::<SocketAddr>().ok();
+                if address.is_none() {
+                    problems.push(format!(
+                        "{PREFIX}PREVIEW_LISTEN: `{listen}` is not an address like 0.0.0.0:8081"
+                    ));
+                }
+                let origin = origin_of(&url);
+                match &origin {
+                    None => problems.push(format!(
+                        "{PREFIX}PREVIEW_URL: `{url}` is not an origin like https://preview.example.com"
+                    )),
+                    Some(origin) if *origin == public_origin => problems.push(format!(
+                        "{PREFIX}PREVIEW_URL must not be the console's own address: what a session serves \
+                         would then be able to act as whoever looks at it"
+                    )),
+                    Some(_) => {}
+                }
+                if address == Some(listen_on) {
+                    problems.push(format!(
+                        "{PREFIX}PREVIEW_LISTEN must not be the address the console listens on"
+                    ));
+                }
+                address
+                    .zip(origin)
+                    .map(|(listen, origin)| Preview { listen, origin })
+            }
+            _ => {
+                problems.push(format!(
+                    "{PREFIX}PREVIEW_LISTEN and {PREFIX}PREVIEW_URL go together: set both, or neither"
+                ));
+                None
+            }
+        };
         let data_dir = var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from);
 
         if problems.is_empty() {
@@ -218,6 +268,7 @@ impl Config {
                 migrate_without_backup,
                 backup_s3,
                 terminal_recheck_seconds,
+                preview,
                 listen,
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),
@@ -310,6 +361,61 @@ mod tests {
             .collect();
         assert!(config(&vars).is_err());
         std::fs::remove_file(secret).unwrap();
+    }
+
+    #[test]
+    fn previews_are_served_at_an_origin_of_their_own_or_not_at_all() {
+        let base = [
+            ("DATABASE_URL", "postgres://x"),
+            ("PUBLIC_URL", "https://tree.example.com"),
+        ];
+        assert!(config(&base).unwrap().preview.is_none());
+        let with = |more: &[(&'static str, &'static str)]| {
+            let mut vars = base.to_vec();
+            vars.extend_from_slice(more);
+            config(&vars)
+        };
+        let preview = with(&[
+            ("PREVIEW_LISTEN", "0.0.0.0:8081"),
+            ("PREVIEW_URL", "https://Preview.Example.com/"),
+        ])
+        .unwrap()
+        .preview
+        .unwrap();
+        assert_eq!(preview.origin, "https://preview.example.com");
+        assert_eq!(preview.listen.port(), 8081);
+        // One without the other; the console's own origin; the console's
+        // own listener; an address that is none.
+        for bad in [
+            &[("PREVIEW_LISTEN", "0.0.0.0:8081")][..],
+            &[("PREVIEW_URL", "https://preview.example.com")][..],
+            &[
+                ("PREVIEW_LISTEN", "0.0.0.0:8081"),
+                ("PREVIEW_URL", "https://tree.example.com/"),
+            ][..],
+            &[
+                ("PREVIEW_LISTEN", "0.0.0.0:8080"),
+                ("PREVIEW_URL", "https://preview.example.com"),
+            ][..],
+            &[
+                ("PREVIEW_LISTEN", "somewhere"),
+                ("PREVIEW_URL", "https://preview.example.com"),
+            ][..],
+            &[
+                ("PREVIEW_LISTEN", "0.0.0.0:8081"),
+                ("PREVIEW_URL", "preview.example.com/path"),
+            ][..],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+        // The same host on another port is another origin.
+        assert!(
+            with(&[
+                ("PREVIEW_LISTEN", "0.0.0.0:8081"),
+                ("PREVIEW_URL", "https://tree.example.com:8443"),
+            ])
+            .is_ok()
+        );
     }
 
     #[test]
