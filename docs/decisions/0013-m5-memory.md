@@ -1,6 +1,13 @@
 # 0013 — M5: shared memory, manuals, handing work over, reports, retention
 
-2026-11-18 · made while building M5 · **for the owner to confirm**
+2026-11-18 · made while building M5 · confirmed by the owner 2026-11-19
+
+**Owner:** the three parts marked Review are accepted as written — the
+rules in the core, the protocol additions, and a machine pushing a
+session's branch for a handover. So are the four places where this
+departs from the specification: the member role writes to the memory;
+a manual's versions are kept in the database; whoever takes work over
+gets a branch of their own; the event log has no retention.
 
 SPEC §13 gives M5 one line: the memory tools, automatic approval and
 revocation, the index a session is told as it starts, keeping memory

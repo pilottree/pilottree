@@ -1,6 +1,11 @@
 # 0012 — M4: turns, the timeline, undoing, deliveries, previews, work items
 
-2026-11-18 · made while building M4 · **for the owner to confirm**
+2026-11-18 · made while building M4 · confirmed by the owner 2026-11-19
+
+**Owner:** the four parts marked Review are accepted as written — the
+rules in the core, the protocol additions, what a machine does to a
+repository on the server's word, and how a preview is kept apart from
+the console.
 
 SPEC §13 gives M4 one line: capturing events, the structured record of a
 turn, the timeline and the views for finding out what happened, undoing;
