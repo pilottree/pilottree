@@ -467,7 +467,20 @@ async fn the_map_says_where_it_differs_from_what_is_there() {
     blind.units = Found::Unavailable {
         reason: "systemctl is not on this machine".to_owned(),
     };
+    if let Found::Ok { items } = &mut blind.containers {
+        // (Something new, to tell when this report has been read.)
+        items.push(container("seen-while-blind", None, "running", "sha256:sss"));
+    }
     tell(&mut link, blind).await;
+    let meanwhile = items(&mut owner, "pending", 8).await;
+    assert!(
+        meanwhile
+            .iter()
+            .any(|item| item["key"] == "seen-while-blind")
+    );
+    for unit in ["shop.service", "legacy.service"] {
+        assert!(meanwhile.iter().any(|item| item["key"] == unit), "{unit}");
+    }
     // Back, and running.
     tell(&mut link, report()).await;
     found_on(&mut owner, node, |found| {
@@ -484,7 +497,12 @@ async fn the_map_says_where_it_differs_from_what_is_there() {
     assert!(!still.iter().any(|item| item["key"] == "rogue"));
     assert_eq!(
         app.event_types_since(before).await,
-        ["node.drifted", "discovery.found", "node.recovered"]
+        [
+            "node.drifted",
+            "discovery.found",
+            "discovery.found",
+            "node.recovered"
+        ]
     );
 
     // The same name, another image, and nothing done here that would
@@ -1573,7 +1591,8 @@ async fn the_tree_is_written_to_a_file_and_read_back() {
     // and what the file no longer names is left as it is.
     let mut changed = file.clone();
     changed["nodes"][0]["children"][0]["status"] = json!("planned");
-    changed["nodes"][0]["children"][0]["attrs"]["port"] = json!(8080);
+    // (The file says nothing of what the node is on its machine.)
+    changed["nodes"][0]["children"][0]["attrs"] = json!({ "port": 8080 });
     changed["nodes"][0]["children"][0]["children"] = json!([]);
     changed["nodes"][0]["children"]
         .as_array_mut()
