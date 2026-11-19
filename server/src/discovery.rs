@@ -31,6 +31,9 @@ use crate::error::ApiResult;
 use crate::events;
 use crate::state::AppState;
 
+/// The most a single report is read for.
+const MAX_ITEMS: usize = 1000;
+
 /// Something a report holds that could be a node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
@@ -344,7 +347,10 @@ pub async fn observed(
     inventory: &Inventory,
     now: OffsetDateTime,
 ) -> ApiResult<()> {
-    let (found, looked) = candidates(inventory);
+    let (mut found, looked) = candidates(inventory);
+    // More than this is not a machine anyone puts on a map item by item;
+    // the same ones are kept each time, so nothing flickers.
+    found.truncate(MAX_ITEMS);
     let permit = Permit::agent(agent, None);
     let mut tx = state.pool.begin().await?;
     let machine: Option<Uuid> =
@@ -640,14 +646,29 @@ pub async fn connect_item(
 }
 
 /// Tells a machine which files to keep an eye on: the whole list, each
-/// time it connects and each time the list changes.
-pub async fn push_watch(state: &AppState, agent: Uuid) -> ApiResult<()> {
+/// time the list changes and each time the machine connects. A machine
+/// that connects, has nothing to watch and — by its last report — watches
+/// nothing is told nothing: there is nothing to say.
+pub async fn push_watch(state: &AppState, agent: Uuid, connecting: bool) -> ApiResult<()> {
     let files: Vec<String> = sqlx::query_scalar(
         "SELECT w.path FROM watch_file w JOIN agent a ON a.node_id = w.node_id WHERE a.id = $1 ORDER BY w.path",
     )
     .bind(agent)
     .fetch_all(&state.pool)
     .await?;
+    if connecting && files.is_empty() {
+        let watching: bool = sqlx::query_scalar(
+            "SELECT COALESCE(jsonb_array_length(data -> 'files' -> 'items') > 0, false)
+             FROM agent_inventory WHERE agent_id = $1",
+        )
+        .bind(agent)
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or(false);
+        if !watching {
+            return Ok(());
+        }
+    }
     state.agents.send(agent, Down::Watch { files });
     Ok(())
 }

@@ -221,7 +221,7 @@ pub async fn hook(
         })
         .ok_or_else(|| {
             ApiError::new(
-                axum::http::StatusCode::UNAUTHORIZED,
+                axum::http::StatusCode::FORBIDDEN,
                 "invalid_hook_token",
                 "that is not the token of a place alerts come from",
             )

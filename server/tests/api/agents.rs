@@ -487,10 +487,15 @@ async fn what_an_agent_says_is_bounded_and_counted_once() {
     .await
     .unwrap();
     assert_eq!(next(&mut link).await, Down::Ack { seq: 3 });
-    assert_eq!(
-        app.event_types_since(events).await,
-        ["agent.started", "agent.connection_lost"]
-    );
+    // (What the long report held that could go on a map is said too,
+    // whenever the server has read it for that.)
+    let kinds: Vec<String> = app
+        .event_types_since(events)
+        .await
+        .into_iter()
+        .filter(|kind| kind != "discovery.found")
+        .collect();
+    assert_eq!(kinds, ["agent.started", "agent.connection_lost"]);
     let history = owner
         .get(&format!("/api/v1/events?node={node}&limit=2"))
         .await

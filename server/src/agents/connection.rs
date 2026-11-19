@@ -245,7 +245,7 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         Ok(()) => {
             // What should exist on the machine, first thing: it may have
             // been away while that changed.
-            if let Err(error) = crate::discovery::push_watch(state, known.id).await {
+            if let Err(error) = crate::discovery::push_watch(state, known.id, true).await {
                 tracing::error!(agent = %known.id, error = %error.message, "a machine could not be told which files to watch");
             }
             if hello.limits.sessions.is_some() {

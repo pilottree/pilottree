@@ -601,7 +601,6 @@ async fn a_machine_keeps_an_eye_on_the_files_it_is_asked_to() {
         )
         .await
         .ok();
-    // (As it connected, it was told there was nothing to watch.)
     let told = loop {
         if let Down::Watch { files } = next(&mut link).await
             && !files.is_empty()
@@ -860,18 +859,18 @@ async fn an_alert_is_matched_to_a_node_and_opens_an_incident() {
     monitoring(&app, None)
         .post(&hook, alert.clone())
         .await
-        .refused(401, "invalid_hook_token");
+        .refused(403, "invalid_hook_token");
     monitoring(&app, Some("pth_not-the-token"))
         .post(&hook, alert.clone())
         .await
-        .refused(401, "invalid_hook_token");
+        .refused(403, "invalid_hook_token");
     monitoring(&app, Some(&token))
         .post(
             &format!("/api/v1/hooks/alerts/{}", Uuid::new_v4()),
             alert.clone(),
         )
         .await
-        .refused(401, "invalid_hook_token");
+        .refused(403, "invalid_hook_token");
     monitoring(&app, Some(&token))
         .get("/api/v1/tree")
         .await
@@ -1125,7 +1124,7 @@ async fn an_alert_is_matched_to_a_node_and_opens_an_incident() {
     monitoring(&app, Some(&token))
         .post(&hook, json!({ "title": "After" }))
         .await
-        .refused(401, "invalid_hook_token");
+        .refused(403, "invalid_hook_token");
     assert_eq!(
         owner.get("/api/v1/incidents?show=all").await.ok()["incidents"]
             .as_array()

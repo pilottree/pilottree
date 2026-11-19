@@ -605,6 +605,6 @@ pub async fn put_watch(
     )
     .await?;
     tx.commit().await?;
-    discovery::push_watch(&state, agent).await?;
+    discovery::push_watch(&state, agent, false).await?;
     Ok(axum::Json(json!({ "files": files })))
 }
