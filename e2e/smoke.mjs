@@ -1145,6 +1145,154 @@ try {
     await keepOto();
     await keepPam();
     await save();
+  } else if (phase === "map") {
+    // What dev-1 holds is found; someone puts it on the map; the map draws
+    // what was found between them; the machine is asked to watch a file.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("what the machine holds waits, on no map");
+    await owner.goto(`${base}/found`);
+    const rows = owner.getByTestId("found-items").locator("tr");
+    await rows.filter({ hasText: "shop.test" }).waitFor({ timeout: 120000 });
+    await rows.filter({ hasText: "shop-web:1" }).waitFor({ timeout: 60000 });
+    const waiting = await owner.getByTestId("found-items").innerText();
+    expect(waiting.includes("Container") && waiting.includes("Site") && waiting.includes("leads to web") && !waiting.includes("pilottree-agent"),
+      "the container and the name its proxy answers to are listed, with where the name leads — and not PilotTree's own services");
+    await owner.goto(`${base}/map`);
+    await owner.getByTestId("map-group").filter({ hasText: "dev-1" }).getByText("2 not on the map").waitFor({ timeout: 30000 });
+    const before = await owner.getByTestId("map").innerText();
+    expect(!before.includes("shop.test") && before.includes("shop"),
+      "nothing found is on the map by itself: dev-1 shows the service put there by hand, and that things wait");
+    await owner.screenshot({ path: "out/42-found.png", fullPage: true });
+
+    console.log("put on the map");
+    await owner.getByTestId("map-group").filter({ hasText: "dev-1" }).getByText(/\d+ not on the map/).click();
+    for (const name of ["web", "shop.test"]) await owner.getByRole("checkbox", { name, exact: true }).check();
+    await owner.getByRole("button", { name: "Put on the map (2)" }).click();
+    await owner.getByRole("checkbox", { name: "shop.test", exact: true }).waitFor({ state: "detached", timeout: 30000 });
+    await owner.goto(`${base}/map`);
+    const group = owner.getByTestId("map-group").filter({ hasText: "dev-1" });
+    await group.getByTestId("map-node").filter({ hasText: "shop.test" }).waitFor({ timeout: 30000 });
+    await group.getByTestId("map-node").filter({ hasText: /Service\s+web/ }).waitFor();
+    // The site went under what its proxy leads to, though both were picked at once.
+    await group.locator("li", { has: owner.getByTestId("map-node").filter({ hasText: /Service\s+web/ }) }).getByTestId("map-node").filter({ hasText: "shop.test" }).waitFor();
+    // The connection the proxy's configuration told of, and — once the
+    // name has been looked up — the one from the name to its machine.
+    await owner.locator(".map-legend label", { hasText: /http/i }).waitFor({ timeout: 30000 });
+    await owner.locator(".map-legend label", { hasText: /dns/i }).waitFor({ timeout: 90000 });
+    await owner.waitForFunction(() => document.querySelectorAll(".map-edges path").length >= 2, null, { timeout: 30000 });
+    expect(true, "the map shows the container and its site on dev-1, joined by the connections that were found");
+    await group.getByTestId("map-node").filter({ hasText: /Service\s+web/ }).click();
+    const side = owner.getByTestId("map-side");
+    await side.getByTestId("map-found").filter({ hasText: "shop/web" }).waitFor();
+    expect((await side.innerText()).includes("shop-web:1"), "beside the map: what the node is on its machine right now — its image and state");
+    await owner.screenshot({ path: "out/43-map.png", fullPage: true });
+
+    console.log("the machine is asked to keep an eye on a file");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Machine" }).click();
+    const watched = owner.getByTestId("watched-files");
+    await watched.getByRole("button", { name: "Choose the files" }).click();
+    await owner.locator("dialog[open] textarea").fill("/etc/shop/app.conf\n/etc/shadow");
+    await owner.locator("dialog[open]").getByRole("button", { name: "Save" }).click();
+    await watched.locator("tr", { hasText: "/etc/shop/app.conf" }).locator("code").nth(1).waitFor({ timeout: 60000 });
+    await watched.locator("tr", { hasText: "/etc/shadow" }).getByText("not below a directory").waitFor({ timeout: 60000 });
+    expect(true, "the machine reports a fingerprint of the file it lets be watched, and refuses the one outside what its own configuration names");
+
+    console.log("where alerts come from");
+    await owner.goto(`${base}/admin/alerts`);
+    await field(owner.locator("section.card", { hasText: "Where alerts come from" }), "Name").fill("monitoring");
+    await owner.getByRole("button", { name: "Add a source" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("Give this to your monitoring tool"));
+    const given = owner.locator("dialog[open]");
+    const [address, token] = await given.locator("code, input").evaluateAll((nodes) => nodes.map((node) => node.value ?? node.textContent).filter((value) => /^(http|pth_)/.test(value ?? "")));
+    expect(Boolean(address?.includes("/api/v1/hooks/alerts/")) && Boolean(token?.startsWith("pth_")), "the source's address and its token are shown, once");
+    writeFileSync("out/alert-address.txt", address);
+    writeFileSync("out/alert-token.txt", token);
+    await given.getByRole("button", { name: "Close" }).click();
+    expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await save();
+  } else if (phase === "map-drift") {
+    // Someone stopped the container and changed the file, on the machine.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/map`);
+    const group = owner.getByTestId("map-group").filter({ hasText: "dev-1" });
+    const web = group.getByTestId("map-node").filter({ hasText: /Service\s+web/ });
+    await web.getByText("stopped").waitFor({ timeout: 120000 });
+    expect(true, "the container was stopped on the machine: the map marks its node as stopped");
+    await web.click();
+    await owner.getByTestId("map-side").getByText("It is there and does not run.").waitFor();
+    // The file changed, and nothing done through PilotTree explains it.
+    await group.locator(".map-head").click();
+    await owner.getByTestId("map-side").getByText("with nothing done through PilotTree to explain it").waitFor({ timeout: 120000 });
+    expect(true, "the watched file changed by hand: dev-1 is marked as changed, of unknown origin");
+    await owner.screenshot({ path: "out/44-map-differs.png", fullPage: true });
+    await save();
+  } else if (phase === "map-incident") {
+    // The container is back, from another image; an alert came in; a
+    // content pack is installed and nodes are made from its template.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+    await owner.goto(`${base}/map`);
+    const group = owner.getByTestId("map-group").filter({ hasText: "dev-1" });
+    const web = group.getByTestId("map-node").filter({ hasText: /Service\s+web/ });
+    await web.getByText("changed").waitFor({ timeout: 120000 });
+    expect(!(await web.innerText()).includes("stopped"), "running again from another image: no longer stopped, and marked as changed by itself");
+
+    console.log("the alert opened an incident about the node");
+    await owner.getByRole("link", { name: /^Incidents \(1\)$/ }).click();
+    const row = owner.getByTestId("incidents").locator("tr", { hasText: "The shop answers slowly" });
+    await row.waitFor({ timeout: 30000 });
+    expect((await row.innerText()).includes("web") && (await row.innerText()).includes("1 firing"), "the incident is about the node the alert named, and says an alert fires");
+    await row.getByRole("link", { name: "The shop answers slowly" }).click();
+    const incident = owner.getByTestId("incident");
+    await incident.getByTestId("incident-alerts").getByText("monitoring").waitFor();
+    await incident.locator("textarea").first().fill("The container had been stopped by hand.");
+    await incident.getByRole("button", { name: "Add it" }).click();
+    await incident.getByTestId("incident-updates").getByText("The container had been stopped by hand.").waitFor({ timeout: 30000 });
+    await incident.locator("textarea").last().fill("Stopped by hand during a test; started again.");
+    await incident.getByRole("button", { name: "Close it" }).click();
+    await incident.locator("h1 .badge", { hasText: "Closed" }).waitFor({ timeout: 30000 });
+    expect(true, "what was done is said on the incident, and it is closed with what it was");
+    await owner.screenshot({ path: "out/45-incident.png", fullPage: true });
+
+    console.log("a content pack: read through, installed, and nodes made from its template");
+    await owner.goto(`${base}/admin/packs`);
+    await owner.getByTestId("pack-text").fill(readFileSync("out/pack.toml", "utf8"));
+    await owner.getByRole("button", { name: "Read it" }).click();
+    const contents = owner.getByTestId("pack-contents");
+    await contents.waitFor({ timeout: 30000 });
+    const shown = await contents.innerText();
+    expect(shown.includes("web-service.database") && shown.includes("docker compose up -d") && (await owner.getByTestId("pack-problems").count()) === 0,
+      "all of the pack is shown before it is installed: the kinds it defines, and the commands its template would deploy with");
+    await owner.getByRole("button", { name: "Install it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByTestId("packs").getByText("A small web service"));
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("button", { name: "From a template" }).click();
+    const dialog = owner.locator("dialog[open]");
+    await field(dialog, "What the service is called").fill("blog");
+    await dialog.getByRole("button", { name: "Make them" }).click();
+    await confirmIfAsked(owner, secret, owner.getByTestId("template-made"));
+    const made = await owner.getByTestId("template-made").innerText();
+    expect(made.includes("blog, blog.example.com, blog-db"), "the template made its three nodes under dev-1");
+    await owner.locator("dialog[open]").getByRole("button", { name: "Close" }).click();
+    await owner.locator(".tree a").filter({ hasText: "blog-db" }).waitFor({ timeout: 30000 });
+    await owner.goto(`${base}/map`);
+    await owner.getByTestId("map-group").filter({ hasText: "dev-1" }).getByTestId("map-node").filter({ hasText: "blog-db" }).waitFor({ timeout: 30000 });
+    await owner.screenshot({ path: "out/46-map-with-template.png", fullPage: true });
+
+    console.log("the tree as a file");
+    await owner.goto(`${base}/tree`);
+    await owner.getByRole("button", { name: "As a file" }).click();
+    const file = await owner.getByTestId("tree-file").innerText();
+    expect(file.includes('"pilottree.tree/1"') && file.includes('"blog-db"') && file.includes('"shop.test"'), "the tree comes out as a file that names the nodes made by hand, found, and made from the template");
+    expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/admin/backups`);

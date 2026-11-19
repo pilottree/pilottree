@@ -28,6 +28,10 @@ told and finds, reviewed first unless the project says otherwise, taken
 back when it is wrong, never across a permission — a manual page for
 every node, a session's work handed to someone else, a week's report and
 release notes from the records, and how long conversations are kept.
+M6: the map — what agents find on their machines waits until someone
+puts it on the map, the map says where it differs from what is there and
+what changed that nobody here changed — alerts from the monitoring you
+have, opening incidents; content packs; and the tree as a file.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).

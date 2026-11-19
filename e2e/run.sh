@@ -97,7 +97,7 @@ step "a machine that hosts sessions"
 docker build -q -f e2e/machine.Dockerfile -t "$MACHINE_IMAGE" e2e >/dev/null
 docker run -d --name "$DEVDB" --network "$NETWORK" -e POSTGRES_PASSWORD=only-for-the-walk-through postgres:18 >/dev/null
 # A machine with a real init, as a server has.
-docker run -d --name "$DEV" --network "$NETWORK" --hostname dev-1 --privileged --cgroupns=private \
+docker run -d --name "$DEV" --network "$NETWORK" --network-alias shop.test --hostname dev-1 --privileged --cgroupns=private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$MACHINE_IMAGE" >/dev/null
 booted() {
     for _ in $(seq 60); do
@@ -330,6 +330,63 @@ case "$remembered" in *" 0"*|"0 "*) echo "something that happened is not in the 
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%few thousand rows%' OR payload::text LIKE '%not started%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "what an entry or a note says is in the event log"; exit 1; }
 echo "  ok  the event log says that these happened, not what an entry or a note says"
+
+step "the map: what the machine holds is found, put on the map, and the map says when it differs; an alert opens an incident; a content pack"
+# What whoever looks after dev-1 runs there besides: a container behind a
+# reverse proxy (a real container runtime — Podman, with nothing pulled
+# from anywhere: its image is made from a program already on the machine).
+docker exec -i "$DEV" sh -e <<'SETUP'
+mkdir -p /tmp/rootfs/bin && cp /bin/busybox /tmp/rootfs/bin/busybox && ln -sf busybox /tmp/rootfs/bin/sleep
+tar -C /tmp/rootfs -c . | podman import -q - localhost/shop-web:1 >/dev/null
+echo two > /tmp/rootfs/version && tar -C /tmp/rootfs -c . | podman import -q - localhost/shop-web:2 >/dev/null
+podman run -d --name shop-web-1 --network none --label com.docker.compose.project=shop --label com.docker.compose.service=web \
+    localhost/shop-web:1 /bin/sleep 100000 >/dev/null
+# The runtime's API socket, for the agent's user to ask what runs.
+mkdir -p /etc/systemd/system/podman.socket.d
+printf '[Socket]\nSocketGroup=pt-agent\nSocketMode=0660\n' > /etc/systemd/system/podman.socket.d/pilottree.conf
+systemctl daemon-reload && systemctl enable -q --now podman.socket
+chmod 0711 /run/podman
+mkdir -p /etc/nginx/conf.d /etc/shop
+cat > /etc/nginx/conf.d/shop.conf <<'NGINX'
+server {
+    listen 443 ssl;
+    server_name shop.test;
+    location / { proxy_pass http://shop-web-1:8080; }
+}
+NGINX
+echo "port = 8080" > /etc/shop/app.conf
+conf=/etc/pilottree/agent.toml
+sed -i 's|^container_socket = .*|container_socket = "/run/podman/podman.sock"|; s|^nginx = \[\]|nginx = ["/etc/nginx/conf.d"]|; s|^watch = \[\]|watch = ["/etc/shop"]|' "$conf"
+grep -q '^nginx = \["/etc/nginx/conf.d"\]' "$conf" && grep -q '^watch = \["/etc/shop"\]' "$conf"
+systemctl restart pilottree-agent
+SETUP
+cp packs/web-service.toml e2e/out/pack.toml
+browser map
+# The container is stopped by hand, and a watched file changed by hand.
+docker exec "$DEV" sh -ec 'podman stop -t 1 shop-web-1 >/dev/null; echo "port = 9090" > /etc/shop/app.conf'
+browser map-drift
+# Made again from another image under the same name, by hand.
+docker exec "$DEV" sh -ec 'podman rm -f shop-web-1 >/dev/null
+    podman run -d --name shop-web-1 --network none --label com.docker.compose.project=shop --label com.docker.compose.service=web \
+        localhost/shop-web:2 /bin/sleep 100000 >/dev/null'
+# The monitoring this team already has says something is wrong with the container.
+docker exec "$DEV" sh -ec "curl -fsS -X POST '$(cat e2e/out/alert-address.txt)' \
+    -H 'Authorization: Bearer $(cat e2e/out/alert-token.txt)' -H 'Content-Type: application/json' \
+    -d '{\"title\": \"The shop answers slowly\", \"status\": \"firing\", \"severity\": \"page\", \"labels\": {\"container\": \"shop-web-1\"}}'" \
+    | grep -q '"matched":1'
+echo "  ok  the alert sent to the address the console gave, with its token, was matched to a node"
+browser map-incident
+found=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'discovery.confirmed') || ' ' || count(*) FILTER (WHERE type = 'node.drifted')
+    || ' ' || count(*) FILTER (WHERE type = 'node.recovered')
+    || ' ' || count(*) FILTER (WHERE type = 'change.detected' AND payload ->> 'what' = 'image' AND payload ->> 'explained' = 'false')
+    || ' ' || count(*) FILTER (WHERE type = 'change.detected' AND payload ->> 'what' = 'file' AND payload ->> 'explained' = 'false')
+    || ' ' || count(*) FILTER (WHERE type = 'incident.opened') || ' ' || count(*) FILTER (WHERE type = 'pack.installed')
+    || ' ' || count(*) FILTER (WHERE type = 'template.applied') FROM event) TO STDOUT")
+echo "  ok  the event log holds what was put on the map, the container stopping and coming back, its image and the file changing by themselves, the incident, the pack and its template: $found"
+case "$found" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+edges=$(sql "COPY (SELECT string_agg(type, ' ' ORDER BY type) FROM edge WHERE attrs ->> 'discovered' = 'true') TO STDOUT")
+[ "$edges" = "dns http" ] || { echo "the connections found are: $edges"; exit 1; }
+echo "  ok  the connections on the map that nobody drew: the name to its machine, the site to its container"
 
 step "two machines that only report"
 browser agents-add

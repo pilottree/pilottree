@@ -69,7 +69,7 @@ If the code expired before you used it:
 | --- | --- |
 | Check an installation | `docker compose -f deploy/compose.yml exec server pt doctor` |
 | Nobody can sign in any more | `… exec server pt admin recover` prints a code that creates a new platform administrator. Every administrator is told. |
-| Back up now | `… exec server pt backup`, or Administration → Backups |
+| Back up now | `… exec server pt backup`, or Admin → Backups |
 | Logs | `docker compose -f deploy/compose.yml logs -f server` |
 | Health, for a monitor | `GET /healthz` (process), `GET /readyz` (database), `GET /metrics` |
 | The API | `GET /api/v1/openapi.json` lists every route and who may call it |
@@ -141,6 +141,8 @@ not a silent default):
     [inventory]
     container_socket = ""       # Docker's or Podman's API socket; empty: no containers
     systemd = true
+    nginx = []                  # directories of nginx configuration to read (see The map)
+    watch = []                  # directories below which a file may be watched
 
     [updates]
     mode = "off"                # "auto": the server may send a signed newer version
@@ -156,7 +158,7 @@ over.
 
 ### Updating agents
 
-Administration → Agents shows every agent, its version, and whether the
+Admin → Agents shows every agent, its version, and whether the
 server holds a newer program. **Update agents** sends it to one agent at a
 time: the next begins when the one before is back and has stayed connected
 for a minute; the first failure stops the rest; an agent on a node whose
@@ -273,7 +275,7 @@ either. The owner grants them like any other capability.
 
 ### Limits
 
-Administration → Settings: how many sessions an account may run at once
+Admin → Settings: how many sessions an account may run at once
 (5), after how many hours a session left waiting is stopped (never), and
 after how many days an archived session's files are removed from its
 machine (30; its branch is kept).
@@ -359,7 +361,7 @@ just before. Approve once, approve the rest in this session, or deny with
 a word. Approving takes `approval.decide` on the node. Nobody approves
 their own request; the owner of an AI approves their AI's requests only
 where they need not ask themselves. A request nobody decides lapses after
-half an hour (Administration → Settings).
+half an hour (Admin → Settings).
 
 **Rules about commands** (a node's Operations tab; `grant.manage`) are
 exceptions on a node and below: `docker logs **` *no need to ask* excuses
@@ -424,7 +426,7 @@ done to it.
 - What a turn was for — a title, and whether it was a feature, a fix and so
   on — the AI says itself, with a tool PilotTree offers it. Everything else
   is worked out from what was done.
-- **Risks and verification are rules**, two settings under Administration:
+- **Risks and verification are rules**, two settings under Admin:
   which changed files mean "database schema", "dependencies",
   "configuration", "permissions" or "secrets", and which commands count as
   a test, a build or a check. A turn that changed files and ran none of
@@ -515,7 +517,7 @@ sessions are told.
   those people or their sessions.
 - **As installed, what is written waits** for someone allowed
   `memory.approve` — on their home page — unless the writer could have
-  approved it. Administration → Settings → *Shared memory* → *automatic*
+  approved it. Admin → Settings → *Shared memory* → *automatic*
   lets entries take effect at once; they can be taken back afterwards.
 - **Taking an entry back** stops it being found or told, at once. It is
   kept, with every session and turn that was handed it, and can be
@@ -554,11 +556,81 @@ are markdown, made when asked for.
 
 ### How long things are kept
 
-Administration → Settings: *Keep conversations and output for (days)* and
+Admin → Settings: *Keep conversations and output for (days)* and
 *Keep what operations printed for (days)*. 0, as installed, keeps
 everything. What is removed is what was said and printed; that a turn or
 an operation happened, what it touched and its commit stay, and the event
 log is never shortened.
+
+## The map
+
+**Tree** in the console has two more looks: **Map** and **Found**.
+
+- An agent reports what its machine holds: containers, the machine's own
+  systemd services, and — where its `agent.toml` names the directories —
+  what nginx passes where:
+
+      [inventory]
+      nginx = ["/etc/nginx/conf.d"]        # or where Nginx Proxy Manager writes its proxy hosts
+
+  Only the names a `server` answers to and where it passes requests are
+  read. To let the agent's user ask a container runtime what runs, give it
+  the runtime's socket (Docker's group; for Podman, a socket its group may
+  open) — which, as always with that socket, is trusting it with the
+  machine.
+- **Nothing found goes on the map by itself.** It waits under **Found**
+  until someone who manages the place it would go puts it on the map — as
+  a new node, or tied to a node that stands for it already — or leaves it
+  off. A node whose attributes already say what it is on its machine is
+  tied without asking.
+- On the map a node says when what it stands for **is gone or has
+  stopped**, and connections found between two things on the map are
+  drawn: a site to the container its proxy passes to; a name to the
+  machine it resolves to (the server looks names up itself).
+- **Changes nobody made here.** A container's image, what a site's names
+  resolve to, and the files you ask a machine to watch (its **Machine**
+  tab; the machine names the directories that may be watched,
+  `[inventory] watch`, and reports a fingerprint, never the content) are
+  compared each time. A change is recorded on the node; the map marks it
+  when nothing done through PilotTree on that machine in the meantime
+  could explain it.
+
+### Alerts and incidents
+
+PilotTree watches nothing itself. Admin → **Alerts**: name where alerts
+come from, and give your monitoring tool the address and the token shown
+(once). It understands a plain shape —
+
+    curl -X POST https://pilottree.example.com/api/v1/hooks/alerts/<id> \
+      -H "Authorization: Bearer pth_…" -H "Content-Type: application/json" \
+      -d '{"title": "Disk almost full", "status": "firing", "node": "web-1"}'
+
+(`status`: `firing` or `resolved`; `key` to name the alert when its title
+changes; `severity`, `description`, `url`, `labels`) — and Alertmanager's
+webhook as it is. An alert is matched to a node by what it names: a node,
+a container, unit or domain a node stands for, a machine. On a node it
+opens an **incident** (or joins the open one) and tells whoever manages
+the node; one that names nothing known is listed under Admin → Alerts.
+A tool that cannot send a header may put `?token=…` in the address.
+
+**Incidents** in the console: what is wrong, who looks after it, what was
+said and done, the alerts. Seen by whoever sees a node it is about.
+
+### Content packs
+
+A content pack is a file of declarations — kinds of node and connection,
+risk rules, templates — and nothing that runs. Admin → **Content packs**:
+paste or choose one, read all of it (a template may carry the commands a
+node is deployed with), install it. `packs/web-service.toml` in the
+repository is an example. Then, on any node's overview, **From a
+template** makes its nodes below that node.
+
+### The tree as a file
+
+A node's overview: **As a file** gives the nodes below it and their
+connections as JSON, to keep under version control; **Read a file back**
+makes what is not there and changes what differs — it shows first what it
+would do, never deletes, and carries no permission.
 
 ## Backup and restore
 
@@ -568,7 +640,7 @@ file** with both:
 
     docker compose -f deploy/compose.yml exec server pt backup
 
-or Administration → Backups, where a schedule (every so many hours, keeping
+or Admin → Backups, where a schedule (every so many hours, keeping
 so many) is a setting. Backups are written to the `backups` volume — set
 `PILOTTREE_BACKUP_PATH` in `deploy/.env` to a directory of the host that is
 copied elsewhere. **A backup that stays on the machine it backs up protects
@@ -645,13 +717,18 @@ each command and each change to a file. Set those nodes to *full* for what
 it was. A machine does no operations until its agent is installed with
 `--exec` — run the installer again with it, or edit its configuration.
 
+**Coming from before the map (M6):** update the agents, and name in each
+machine's `agent.toml` what it may read (`nginx`, `watch`): until then
+only containers and services are found. What is found waits under Found;
+nothing changes on your tree by itself.
+
 **Coming from before the shared memory (M5):** update the agents; until
 then a session is not told the memory's index and a handover is not sent.
 The member role of an installation that exists already does not write to
 the memory: grant `memory.write` where you want it.
 
 **Coming from before the timeline (M4):** turns are recorded once a
-machine's agent runs this version (update agents under Administration, or
+machine's agent runs this version (update agents under Admin, or
 run the installer again). From then on a turn that changes something makes
 a commit on its session's branch; changes lying in a working directory in
 no commit are committed once, as "Changes made outside a turn". Previews
@@ -747,6 +824,6 @@ everything that is wrong.
 - Whoever holds the bucket's keys can delete the backups in it. They
   cannot read them.
 - The event log is append-only and hash-chained: tampering shows
-  (`pt doctor`, or Administration → Events). It does not make the log
+  (`pt doctor`, or Admin → Events). It does not make the log
   impossible to rewrite for someone who owns the database.
 - PilotTree sends nothing anywhere. There is no telemetry.
