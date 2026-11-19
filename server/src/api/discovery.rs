@@ -296,6 +296,12 @@ pub async fn confirm(
         made.push(json!({ "item": asked.id, "node": node }));
     }
     tx.commit().await?;
+    // A site that has just gone on the map: what its names resolve to
+    // is looked up at the next look, not at the next ten minutes.
+    *state
+        .resolved_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     Ok(axum::Json(json!({ "confirmed": made })))
 }
 

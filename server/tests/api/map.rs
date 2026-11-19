@@ -392,6 +392,22 @@ async fn what_a_machine_holds_waits_until_it_is_put_on_the_map() {
         map_state(&mut owner).await["pending"][machine.to_string()],
         3
     );
+
+    // A node made by hand afterwards that says what it is on the machine:
+    // what waited is tied to it, and waits no more.
+    let by_hand = owner
+        .post(
+            "/api/v1/nodes",
+            json!({ "parent_id": machine, "type": "service", "name": "shop-unit",
+                    "attrs": { "service": { "manager": "systemd", "name": "shop.service" } } }),
+        )
+        .await
+        .ok();
+    tell(&mut link, report()).await;
+    let left = items(&mut owner, "pending", 2).await;
+    assert!(!left.iter().any(|item| item["key"] == "shop.service"));
+    let tied = items(&mut owner, "bound", 5).await;
+    assert_eq!(named(&tied, "shop.service")["node"], by_hand["id"]);
 }
 
 #[tokio::test]

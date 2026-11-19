@@ -365,6 +365,18 @@ pub async fn observed(
     let declared = declared(&mut tx, machine).await?;
     let mut ids: BTreeMap<(&str, String), (Uuid, Option<Uuid>)> = BTreeMap::new();
     let mut fresh = 0;
+    // The node that says it is this, on this machine, if one does.
+    let claimed = |candidate: &Candidate| {
+        candidate.service.as_ref().and_then(|(manager, names)| {
+            declared
+                .iter()
+                .find(|(_, declared_manager, name)| {
+                    (declared_manager.is_empty() || declared_manager == manager)
+                        && names.iter().any(|known| known == name)
+                })
+                .map(|(node, _, _)| *node)
+        })
+    };
 
     for candidate in &found {
         let known = sqlx::query(
@@ -413,18 +425,27 @@ pub async fn observed(
                     events::append(&mut tx, &permit, kind, Some(node), payload, now).await?;
                 }
             }
+            // It waits, and a node says by now that it is this: tied to it.
+            let node = match node {
+                None if item_state != "ignored" => {
+                    let claimed = claimed(candidate);
+                    if let Some(node) = claimed {
+                        sqlx::query(
+                            "UPDATE discovery_item SET state = 'bound', node_id = $2 WHERE id = $1",
+                        )
+                        .bind(id)
+                        .bind(node)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    claimed
+                }
+                tied => tied,
+            };
             (id, node)
         } else {
             // Something a node already says it is: tied to it at once.
-            let node = candidate.service.as_ref().and_then(|(manager, names)| {
-                declared
-                    .iter()
-                    .find(|(_, declared_manager, name)| {
-                        (declared_manager.is_empty() || declared_manager == manager)
-                            && names.iter().any(|known| known == name)
-                    })
-                    .map(|(node, _, _)| *node)
-            });
+            let node = claimed(candidate);
             let id = Uuid::new_v4();
             sqlx::query(
                 "INSERT INTO discovery_item (id, agent_id, kind, key, name, facts, state, node_id, present, running,
