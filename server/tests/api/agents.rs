@@ -441,6 +441,8 @@ async fn what_an_agent_says_is_bounded_and_counted_once() {
         units: Found::Unavailable {
             reason: long.clone(),
         },
+        proxies: Found::Off,
+        files: Found::Off,
     };
     link.send(&Up::Inventory(Box::new(report))).await.unwrap();
     let path = format!("/api/v1/nodes/{node}/agent");

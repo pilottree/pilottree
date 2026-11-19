@@ -3,8 +3,10 @@
 //! anything.
 
 mod containers;
+mod files;
 mod host;
 mod ports;
+mod proxies;
 mod units;
 
 use std::path::PathBuf;
@@ -23,6 +25,12 @@ pub struct Collector {
     systemd: bool,
     enabled: bool,
     cpu: Option<host::CpuTimes>,
+    /// Where reverse proxies' configuration is read from.
+    proxies: Vec<PathBuf>,
+    /// The directories below which a file may be watched, and the files
+    /// the server asked about.
+    watch_roots: Vec<PathBuf>,
+    watched: Vec<String>,
 }
 
 impl Collector {
@@ -36,7 +44,18 @@ impl Collector {
             systemd: config.inventory.systemd,
             enabled: config.modules.inventory,
             cpu: None,
+            proxies: config.inventory.nginx.clone(),
+            watch_roots: config.inventory.watch.clone(),
+            watched: Vec::new(),
         }
+    }
+
+    /// The files to report on from now on. Returns whether the list changed.
+    pub fn watch(&mut self, mut files: Vec<String>) -> bool {
+        files.truncate(pilottree_proto::inventory::MAX_WATCHED);
+        let changed = files != self.watched;
+        self.watched = files;
+        changed
     }
 
     #[must_use]
@@ -64,17 +83,31 @@ impl Collector {
                 ports: Found::Off,
                 containers: Found::Off,
                 units: Found::Off,
+                proxies: Found::Off,
+                files: Found::Off,
             };
         }
         let containers = match &self.container_socket {
             Some(socket) => containers::list(socket).await,
             None => Found::Off,
         };
+        let root = self.host_root.clone().unwrap_or_else(|| PathBuf::from("/"));
         let units = if self.systemd {
-            units::list().await
+            units::list(&root).await
         } else {
             Found::Off
         };
+        // Files are read off the thread that talks to the server.
+        let (places, roots, watched) = (
+            self.proxies.clone(),
+            self.watch_roots.clone(),
+            self.watched.clone(),
+        );
+        let (proxies, files) = tokio::task::spawn_blocking(move || {
+            (proxies::read(&places), files::states(&roots, &watched))
+        })
+        .await
+        .unwrap_or((Found::Off, Found::Off));
         Inventory {
             at,
             host,
@@ -83,6 +116,8 @@ impl Collector {
             ports: ports::listening(&self.proc_root),
             containers,
             units,
+            proxies,
+            files,
         }
     }
 }

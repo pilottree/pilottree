@@ -175,6 +175,14 @@ pub struct InventoryConfig {
     /// When the agent runs in a container: where the machine's own root is
     /// mounted, so that disks and the host's name are the machine's.
     pub host_root: Option<PathBuf>,
+    /// Directories (or files) of nginx configuration to read for which
+    /// names are passed where: nginx's own `conf.d`, or the `proxy_host`
+    /// directory Nginx Proxy Manager writes. Empty: no proxy is looked at.
+    pub nginx: Vec<PathBuf>,
+    /// Directories below which the server may ask whether a file changed.
+    /// Only a fingerprint is ever reported, never what is in the file.
+    /// Empty: no file is watched.
+    pub watch: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -292,6 +300,8 @@ impl Default for InventoryConfig {
             container_socket: "/var/run/docker.sock".to_owned(),
             systemd: true,
             host_root: None,
+            nginx: Vec::new(),
+            watch: Vec::new(),
         }
     }
 }
@@ -366,6 +376,17 @@ impl Config {
                 return Err(format!(
                     "exec.managers: `{manager}` is not one of {}",
                     MANAGERS.join(", ")
+                ));
+            }
+        }
+        for (name, paths) in [
+            ("nginx", &config.inventory.nginx),
+            ("watch", &config.inventory.watch),
+        ] {
+            if let Some(path) = paths.iter().find(|path| !path.is_absolute()) {
+                return Err(format!(
+                    "inventory.{name}: `{}` is not an absolute path",
+                    path.display()
                 ));
             }
         }
@@ -536,6 +557,12 @@ exec = {exec}
 # /run/podman/podman.sock). Empty: do not look at containers.
 container_socket = "{socket}"
 systemd = true
+# Where nginx's configuration is, to learn which names are passed where:
+# its own conf.d, or the proxy_host directory Nginx Proxy Manager writes.
+nginx = []
+# Directories below which the server may ask whether a file has changed
+# (it is told a fingerprint, never the content).
+watch = []
 
 [updates]
 # "off": this program is updated by whoever looks after the machine.

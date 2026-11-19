@@ -56,7 +56,57 @@ pub fn describe(proc_root: &Path, host_root: Option<&Path>) -> Host {
         cpus: u32::try_from(cpus).unwrap_or(u32::MAX),
         boot_id: first_line(proc_root.join("sys/kernel/random/boot_id")),
         containerized: host_root.is_some() || Path::new("/.dockerenv").exists(),
+        addresses: addresses(proc_root),
     }
+}
+
+/// The addresses the machine has, as the kernel lists them: IPv4 from the
+/// routing table's local entries, IPv6 from the interfaces' list. Those
+/// that reach nothing beyond the machine or its link are left out.
+pub fn addresses(proc_root: &Path) -> Vec<String> {
+    let mut found = local_v4(&read(proc_root.join("net/fib_trie")).unwrap_or_default());
+    found.extend(global_v6(
+        &read(proc_root.join("net/if_inet6")).unwrap_or_default(),
+    ));
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// `|-- 10.0.0.5` followed by `/32 host LOCAL` is an address of the machine.
+pub fn local_v4(fib_trie: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut last: Option<std::net::Ipv4Addr> = None;
+    for line in fib_trie.lines() {
+        let line = line.trim();
+        if let Some(address) = line.strip_prefix("|-- ") {
+            last = address.parse().ok();
+        } else if line.starts_with("/32 host LOCAL")
+            && let Some(address) = last.take()
+            && !address.is_loopback()
+            && !address.is_link_local()
+        {
+            found.push(address.to_string());
+        }
+    }
+    found
+}
+
+/// `20010db8000000000000000000000001 02 40 00 80 eth0`: scope `00` is global.
+pub fn global_v6(if_inet6: &str) -> Vec<String> {
+    if_inet6
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let hex = fields.next()?;
+            let scope = fields.nth(2)?;
+            if scope != "00" || hex.len() != 32 {
+                return None;
+            }
+            let bits = u128::from_str_radix(hex, 16).ok()?;
+            Some(std::net::Ipv6Addr::from(bits).to_string())
+        })
+        .collect()
 }
 
 /// The processor counters of one reading of `/proc/stat`.

@@ -37,6 +37,25 @@ struct ApiContainer {
     ports: Option<Vec<ApiPort>>,
     #[serde(default)]
     labels: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(rename = "ImageID", default)]
+    image_id: String,
+    #[serde(default)]
+    network_settings: Option<ApiNetworkSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ApiNetworkSettings {
+    #[serde(default)]
+    networks: Option<std::collections::BTreeMap<String, ApiNetwork>>,
+}
+
+#[derive(Deserialize)]
+struct ApiNetwork {
+    #[serde(rename = "IPAddress", default)]
+    ip_address: Option<String>,
+    #[serde(rename = "GlobalIPv6Address", default)]
+    ipv6_address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +131,17 @@ pub fn parse(body: &[u8]) -> Result<Vec<Container>, String> {
                 ))
             });
             ports.dedup();
+            let mut addresses: Vec<String> = container
+                .network_settings
+                .and_then(|settings| settings.networks)
+                .unwrap_or_default()
+                .into_values()
+                .flat_map(|network| [network.ip_address, network.ipv6_address])
+                .flatten()
+                .filter(|address| !address.is_empty())
+                .collect();
+            addresses.sort();
+            addresses.dedup();
             Container {
                 name: container
                     .names
@@ -127,6 +157,8 @@ pub fn parse(body: &[u8]) -> Result<Vec<Container>, String> {
                 status: container.status,
                 ports,
                 created: container.created,
+                image_id: container.image_id,
+                addresses,
             }
         })
         .collect();
@@ -176,7 +208,8 @@ mod tests {
                 {"IP":"::","PrivatePort":3000,"PublicPort":8080,"Type":"tcp"},
                 {"PrivatePort":9229,"Type":"tcp"}],
        "Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"web","api.key":"s3cr3t"},
-       "Mounts":[],"NetworkSettings":{}},
+       "Mounts":[],"NetworkSettings":{"Networks":{"shop_default":{"IPAddress":"172.18.0.7","GlobalIPv6Address":"",
+          "Aliases":["web"]},"edge":{"IPAddress":"10.9.0.3"}}}},
       {"Id":"1111","Names":["/a-job"],"Image":"busybox","Created":1750000000,"State":"exited",
        "Status":"Exited (0) 3 weeks ago","Ports":[],"Labels":{}}
     ]"#;
@@ -196,6 +229,10 @@ mod tests {
             (web.project.as_deref(), web.service.as_deref()),
             (Some("shop"), Some("web"))
         );
+        // What the image is and where the container is on the machine's networks.
+        assert_eq!(web.image_id, "sha256:abc");
+        assert_eq!(web.addresses, ["10.9.0.3", "172.18.0.7"]);
+        assert!(containers[0].addresses.is_empty());
         // Published ports only; the one not published is not on the machine.
         assert_eq!(web.ports.len(), 2);
         assert!(

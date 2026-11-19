@@ -406,6 +406,11 @@ impl Agent {
                     match message {
                         Down::Ack { seq } => self.spool.acknowledge(seq),
                         Down::RefreshInventory => inventory.reset_immediately(),
+                        Down::Watch { files } => {
+                            if self.collector.watch(files) {
+                                inventory.reset_immediately();
+                            }
+                        }
                         Down::Ping { id } => send!(Up::Pong { id }),
                         Down::UpdateOffer { manifest, signature } => {
                             let considered = update::consider(
