@@ -20,6 +20,10 @@ pub struct Host {
     pub boot_id: String,
     /// Whether the agent runs in a container and sees the machine through it.
     pub containerized: bool,
+    /// The addresses the machine has on its networks, loopback and
+    /// link-local ones left out: what a name that points at it resolves to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
 }
 
 /// How busy the machine is right now.
@@ -75,6 +79,12 @@ pub struct Container {
     pub project: Option<String>,
     pub service: Option<String>,
     pub created: i64,
+    /// What the image is, whatever it is called: a new one under the same
+    /// name is a change.
+    pub image_id: String,
+    /// The addresses the container has on the machine's own networks: what
+    /// a reverse proxy on the machine sends requests to.
+    pub addresses: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +107,48 @@ pub struct Unit {
     pub active: String,
     /// `running`, `exited`, `dead`, …
     pub sub: String,
+    /// Whether someone put it on this machine — its unit file is the
+    /// machine's own, not a package's.
+    pub local: bool,
+}
+
+/// What a reverse proxy on the machine sends where: read from its
+/// configuration, never from its traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyRoute {
+    /// The file it was read from.
+    pub file: String,
+    /// The names it answers to.
+    pub domains: Vec<String>,
+    /// Where it sends what it is asked.
+    pub upstreams: Vec<Upstream>,
+    /// Whether it answers over TLS.
+    pub tls: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Upstream {
+    /// A name or an address, as the configuration has it.
+    pub host: String,
+    pub port: u16,
+}
+
+/// A file the server asked the machine to keep an eye on: what it is, not
+/// what is in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileState {
+    pub path: String,
+    /// SHA-256 of its content, in hexadecimal. Empty: see `error`.
+    pub sha256: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified: i64,
+    /// Why it could not be read: not there, not within what this machine
+    /// lets be read, too large.
+    pub error: String,
 }
 
 /// What one way of looking found: the items, or why there are none.
@@ -142,7 +194,16 @@ pub struct Inventory {
     pub containers: Found<Container>,
     #[serde(default)]
     pub units: Found<Unit>,
+    /// What the machine's reverse proxies send where.
+    #[serde(default)]
+    pub proxies: Found<ProxyRoute>,
+    /// The files the server asked about.
+    #[serde(default)]
+    pub files: Found<FileState>,
 }
+
+/// The most files a machine is asked to keep an eye on.
+pub const MAX_WATCHED: usize = 200;
 
 /// More than this of anything is not a report, it is a mistake or an attack;
 /// the server keeps the first so many and says that it cut.
@@ -191,6 +252,8 @@ impl Inventory {
         ] {
             clip(text);
         }
+        host.addresses.truncate(64);
+        host.addresses.iter_mut().for_each(clip);
         let mut cut = self.disks.len() > MAX_ITEMS;
         self.disks.truncate(MAX_ITEMS);
         for disk in &mut self.disks {
@@ -215,6 +278,9 @@ impl Inventory {
             }
             container.project.iter_mut().for_each(clip);
             container.service.iter_mut().for_each(clip);
+            clip(&mut container.image_id);
+            container.addresses.truncate(16);
+            container.addresses.iter_mut().for_each(clip);
         });
         cut |= clip_found(&mut self.units, |unit| {
             clip(&mut unit.name);
@@ -222,6 +288,20 @@ impl Inventory {
             clip(&mut unit.load);
             clip(&mut unit.active);
             clip(&mut unit.sub);
+        });
+        cut |= clip_found(&mut self.proxies, |route| {
+            clip(&mut route.file);
+            route.domains.truncate(64);
+            route.domains.iter_mut().for_each(clip);
+            route.upstreams.truncate(32);
+            for upstream in &mut route.upstreams {
+                clip(&mut upstream.host);
+            }
+        });
+        cut |= clip_found(&mut self.files, |file| {
+            clip(&mut file.path);
+            clip(&mut file.sha256);
+            clip(&mut file.error);
         });
         cut
     }

@@ -302,6 +302,13 @@ pub enum Down {
     },
     /// Report the inventory now.
     RefreshInventory,
+    /// The files to keep an eye on from now on: for each, the inventory
+    /// says whether it is there and a fingerprint of what is in it. The
+    /// whole list each time; a machine looks only at what its own
+    /// configuration lets be watched.
+    Watch {
+        files: Vec<String>,
+    },
     /// A newer program is available; fetch it if the machine allows.
     UpdateOffer {
         manifest: Manifest,
@@ -538,6 +545,9 @@ mod tests {
         }
         for message in [
             Down::RefreshInventory,
+            Down::Watch {
+                files: vec!["/etc/app/app.conf".to_owned()],
+            },
             Down::Ack { seq: 9 },
             Down::Sessions {
                 sessions: vec![SessionSpec::default()],
