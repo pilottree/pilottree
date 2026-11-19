@@ -131,9 +131,11 @@ export function MapPage() {
       const leftToRight = from.left + from.width / 2 <= to.left + to.width / 2;
       const x1 = (stacked || leftToRight ? from.right : from.left) - frame.left;
       const x2 = (stacked || !leftToRight ? to.right : to.left) - frame.left;
-      const bend = stacked ? 36 : Math.max(24, Math.abs(x2 - x1) / 2);
-      const c1 = stacked || leftToRight ? x1 + bend : x1 - bend;
-      const c2 = stacked || !leftToRight ? x2 + bend : x2 - bend;
+      const bend = Math.max(24, Math.abs(x2 - x1) / 2);
+      // Clear of whatever lies between them.
+      const around = Math.max(x1, x2) + 36;
+      const c1 = stacked ? around : leftToRight ? x1 + bend : x1 - bend;
+      const c2 = stacked ? around : leftToRight ? x2 - bend : x2 + bend;
       next.push({ id: edge.id, d: `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`, color: colors.get(edge.type) ?? "#64748b", dashed: edge.status === "planned" });
     }
     setLines(next);

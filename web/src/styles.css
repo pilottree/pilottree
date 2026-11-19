@@ -1067,9 +1067,10 @@ code.path {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 0.5rem 0.75rem 0.75rem;
+  /* Room on the right for the connections within the box. */
+  padding: 0.5rem 2.75rem 0.75rem 0.75rem;
   min-width: 13rem;
-  max-width: 22rem;
+  max-width: 24rem;
 }
 
 .map-group.machine {
