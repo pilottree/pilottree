@@ -223,11 +223,13 @@ fn servers_in(
         for inner in &directive.inside {
             look(inner, &mut seen);
         }
-        // Nginx Proxy Manager names the destination in three variables and
-        // passes to them from a file it includes.
-        if seen.passes.is_empty()
-            && let (Some(server), Some(port)) =
-                (seen.variables.get("server"), seen.variables.get("port"))
+        // Nginx Proxy Manager names a host's destination in three
+        // variables and passes to them from a file it includes
+        // (`proxy_pass $forward_scheme://$server:$port$request_uri`, in its
+        // templates as read 2026-11-19); the locations someone added by
+        // hand pass where they say themselves.
+        if let (Some(server), Some(port)) =
+            (seen.variables.get("server"), seen.variables.get("port"))
         {
             let scheme = seen
                 .variables
@@ -419,6 +421,10 @@ mod tests {
 
               server_name shop.example.com;
               include conf.d/include/letsencrypt-acme-challenge.conf;
+              location /api {
+                proxy_set_header Host $host;
+                proxy_pass http://shop-api:9000;
+              }
               location / {
                 include conf.d/include/proxy.conf;
               }
@@ -427,7 +433,11 @@ mod tests {
         let routes = parse("/data/nginx/proxy_host/1.conf", text);
         assert_eq!(routes.len(), 1);
         assert_eq!(routes[0].domains, ["shop.example.com"]);
-        assert_eq!(routes[0].upstreams, [to("172.18.0.7", 8080)]);
+        // The host's own destination, and that of a location added by hand.
+        assert_eq!(
+            routes[0].upstreams,
+            [to("shop-api", 9000), to("172.18.0.7", 8080)]
+        );
         assert!(routes[0].tls);
     }
 
