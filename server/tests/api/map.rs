@@ -1,0 +1,788 @@
+//! The service map: what a machine's reports hold waits until someone
+//! puts it on the map; the map says where it differs from what is there;
+//! what changes by itself is noticed; alerts come in and open incidents;
+//! content packs and the tree as a file.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use pilottree_agent::link::Link;
+use pilottree_proto::inventory::{
+    Container, FileState, Found, Host, Inventory, Load, ProxyRoute, PublishedPort, Unit, Upstream,
+};
+use pilottree_proto::message::{Down, Up, UpdateMode};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::agents::{enrolled, eventually, next};
+use crate::harness::{Client, TestApp};
+use crate::id;
+
+fn container(name: &str, service: Option<(&str, &str)>, state: &str, image: &str) -> Container {
+    Container {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        image: "shop/web:1".to_owned(),
+        image_id: image.to_owned(),
+        state: state.to_owned(),
+        status: state.to_owned(),
+        project: service.map(|(project, _)| project.to_owned()),
+        service: service.map(|(_, service)| service.to_owned()),
+        ..Container::default()
+    }
+}
+
+fn unit(name: &str, local: bool, active: &str) -> Unit {
+    Unit {
+        name: name.to_owned(),
+        active: active.to_owned(),
+        local,
+        ..Unit::default()
+    }
+}
+
+fn route(domains: &[&str], host: &str, port: u16) -> ProxyRoute {
+    ProxyRoute {
+        file: "/etc/nginx/conf.d/shop.conf".to_owned(),
+        domains: domains.iter().map(|&domain| domain.to_owned()).collect(),
+        upstreams: vec![Upstream {
+            host: host.to_owned(),
+            port,
+        }],
+        tls: true,
+    }
+}
+
+/// A machine with a web container behind a proxy, a database container,
+/// two services of its own and one that came with a package.
+fn report() -> Inventory {
+    let mut web = container("shop-web-1", Some(("shop", "web")), "running", "sha256:aaa");
+    web.addresses = vec!["172.18.0.7".to_owned()];
+    web.ports = vec![PublishedPort {
+        protocol: "tcp".to_owned(),
+        host_address: "0.0.0.0".to_owned(),
+        host_port: 8080,
+        container_port: 3000,
+    }];
+    Inventory {
+        at: OffsetDateTime::now_utc(),
+        host: Host {
+            hostname: "web-1".to_owned(),
+            addresses: vec!["203.0.113.9".to_owned()],
+            ..Host::default()
+        },
+        load: Load::default(),
+        disks: Vec::new(),
+        ports: Found::Off,
+        containers: Found::Ok {
+            items: vec![web, container("db", None, "running", "sha256:ddd")],
+        },
+        units: Found::Ok {
+            items: vec![
+                unit("shop.service", true, "active"),
+                unit("legacy.service", true, "active"),
+                unit("ssh.service", false, "active"),
+            ],
+        },
+        proxies: Found::Ok {
+            items: vec![
+                route(
+                    &["shop.example.com", "www.shop.example.com"],
+                    "shop-web-1",
+                    3000,
+                ),
+                route(&["admin.example.com"], "127.0.0.1", 8080),
+                route(&["old.example.com"], "10.1.2.3", 80),
+            ],
+        },
+        files: Found::Off,
+    }
+}
+
+async fn tell(link: &mut Link, report: Inventory) {
+    link.send(&Up::Inventory(Box::new(report))).await.unwrap();
+}
+
+/// The items in a state, once there are `count` of them.
+async fn items(client: &mut Client<'_>, state: &str, count: usize) -> Vec<Value> {
+    let found = eventually(
+        client,
+        &format!("/api/v1/discovery?state={state}"),
+        |reply| {
+            reply["items"]
+                .as_array()
+                .is_some_and(|items| items.len() == count)
+        },
+    )
+    .await;
+    found["items"].as_array().unwrap().clone()
+}
+
+fn named<'a>(items: &'a [Value], key: &str) -> &'a Value {
+    items
+        .iter()
+        .find(|item| item["key"] == key)
+        .unwrap_or_else(|| panic!("{key} among {items:?}"))
+}
+
+async fn map_state(client: &mut Client<'_>) -> Value {
+    client.get("/api/v1/map/state").await.ok()
+}
+
+/// The map's word on a node, once it satisfies `done`.
+async fn found_on(client: &mut Client<'_>, node: Uuid, done: impl Fn(&Value) -> bool) -> Value {
+    let state = eventually(client, "/api/v1/map/state", |state| {
+        done(&state["found"][node.to_string()][0])
+    })
+    .await;
+    state["found"][node.to_string()][0].clone()
+}
+
+async fn tree_node(client: &mut Client<'_>, node: Uuid) -> Value {
+    let tree = client.get("/api/v1/tree").await.ok();
+    tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(node))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn what_a_machine_holds_waits_until_it_is_put_on_the_map() {
+    let app = TestApp::new().await;
+    let url = app.listen().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let (machine, _, _identity, mut link) =
+        enrolled(&app, &url, &mut owner, &olivia, "web-1", UpdateMode::Off).await;
+    // A node that already says what it is on the machine.
+    let legacy = owner
+        .post(
+            "/api/v1/nodes",
+            json!({ "parent_id": machine, "type": "service", "name": "legacy",
+                    "attrs": { "service": { "manager": "systemd", "name": "legacy.service" } } }),
+        )
+        .await
+        .ok();
+    let legacy = id(&legacy["id"]);
+    let before = app.events().await;
+    let nodes_before = owner.get("/api/v1/tree").await.ok()["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    tell(&mut link, report()).await;
+    let waiting = items(&mut owner, "pending", 6).await;
+    let keys: Vec<&str> = waiting
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    // The two containers, the machine's own service nothing stands for
+    // yet, the three names the proxy answers to — not the packaged
+    // service, and not the one a node already stands for.
+    assert_eq!(
+        keys,
+        [
+            "db",
+            "shop/web",
+            "admin.example.com",
+            "old.example.com",
+            "shop.example.com",
+            "shop.service"
+        ]
+    );
+    let bound = items(&mut owner, "bound", 1).await;
+    assert_eq!(
+        (bound[0]["key"].as_str(), &bound[0]["node"]),
+        (Some("legacy.service"), &json!(legacy))
+    );
+    assert_eq!(app.event_types_since(before).await, ["discovery.found"]);
+    // Nothing is on the map by itself.
+    assert_eq!(
+        owner.get("/api/v1/tree").await.ok()["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        nodes_before
+    );
+    assert_eq!(
+        map_state(&mut owner).await["pending"][machine.to_string()],
+        6
+    );
+
+    let web = named(&waiting, "shop/web");
+    assert_eq!(web["name"], "web");
+    assert_eq!(web["facts"]["image"], "shop/web:1");
+    assert_eq!(web["facts"]["ports"], json!(["8080/tcp"]));
+    assert_eq!(
+        web["suggest"],
+        json!({ "type": "service", "parent": machine })
+    );
+    assert_eq!(web["can"]["decide"], true);
+    let shop = named(&waiting, "shop.example.com");
+    assert_eq!(
+        shop["facts"]["domains"],
+        json!(["shop.example.com", "www.shop.example.com"])
+    );
+    // Where its proxy sends requests is known; that is not on the map yet.
+    assert_eq!(shop["leads_to"][0]["target"], "shop-web-1:3000");
+    assert_eq!(shop["leads_to"][0]["item"], web["id"]);
+    assert_eq!(shop["suggest"], json!({ "type": "site", "parent": null }));
+    // By the port a container publishes on the machine itself.
+    assert_eq!(
+        named(&waiting, "admin.example.com")["leads_to"][0]["item"],
+        web["id"]
+    );
+    assert_eq!(
+        named(&waiting, "old.example.com")["leads_to"][0]["item"],
+        Value::Null
+    );
+
+    // Someone who sees the machine sees what waits, and decides nothing.
+    let (mut mia, _) = app.join(&mut owner, "mia", &["member"]).await;
+    let hers = items(&mut mia, "pending", 6).await;
+    assert_eq!(hers[0]["can"]["decide"], false);
+    let confirm = |ids: &[&Value]| json!({ "items": ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() });
+    mia.post("/api/v1/discovery/confirm", confirm(&[&web["id"]]))
+        .await
+        .refused(403, "forbidden");
+    mia.post("/api/v1/discovery/ignore", json!({ "ids": [web["id"]] }))
+        .await
+        .refused(403, "forbidden");
+    // Someone who does not see the machine is shown nothing of it.
+    let (mut vic, _) = app.join(&mut owner, "vic", &[]).await;
+    assert_eq!(vic.get("/api/v1/discovery").await.ok()["items"], json!([]));
+    assert_eq!(map_state(&mut vic).await["pending"], json!({}));
+    vic.post("/api/v1/discovery/confirm", confirm(&[&web["id"]]))
+        .await
+        .refused(404, "not_found");
+
+    // A site cannot go on the map before what it leads to — unless they
+    // are confirmed together, in whatever order they are named.
+    owner
+        .post("/api/v1/discovery/confirm", confirm(&[&shop["id"]]))
+        .await
+        .refused(400, "needs_a_parent");
+    let events = app.events().await;
+    let made = owner
+        .post(
+            "/api/v1/discovery/confirm",
+            confirm(&[&shop["id"], &web["id"]]),
+        )
+        .await
+        .ok();
+    let confirmed = made["confirmed"].as_array().unwrap();
+    assert_eq!(confirmed.len(), 2);
+    let web_node = id(&confirmed[0]["node"]);
+    let shop_node = id(&confirmed[1]["node"]);
+    let on_map = tree_node(&mut owner, web_node).await;
+    assert_eq!(
+        (
+            on_map["name"].as_str(),
+            on_map["type"].as_str(),
+            on_map["source"].as_str(),
+            &on_map["parent_id"]
+        ),
+        (
+            Some("web"),
+            Some("service"),
+            Some("discovered"),
+            &json!(machine)
+        )
+    );
+    // It can be restarted and its log read: it says what it is there.
+    assert_eq!(
+        on_map["attrs"]["service"],
+        json!({ "manager": "container", "name": "shop-web-1" })
+    );
+    let site = tree_node(&mut owner, shop_node).await;
+    assert_eq!(
+        (site["type"].as_str(), &site["parent_id"]),
+        (Some("site"), &json!(web_node))
+    );
+    assert_eq!(
+        site["attrs"]["domains"],
+        json!(["shop.example.com", "www.shop.example.com"])
+    );
+    // The connection that was found is drawn.
+    let tree = owner.get("/api/v1/tree").await.ok();
+    let edges = tree["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(
+        (
+            &edges[0]["from_node"],
+            &edges[0]["to_node"],
+            edges[0]["type"].as_str()
+        ),
+        (&json!(shop_node), &json!(web_node), Some("http"))
+    );
+    assert_eq!(edges[0]["attrs"]["discovered"], true);
+    assert_eq!(
+        app.event_types_since(events).await,
+        [
+            "node.created",
+            "discovery.confirmed",
+            "node.created",
+            "discovery.confirmed",
+            "edge.created"
+        ]
+    );
+    owner
+        .post("/api/v1/discovery/confirm", confirm(&[&web["id"]]))
+        .await
+        .refused(409, "not_in_that_state");
+
+    // Tied to a node that is there already: no node is made, and the
+    // node learns what it is on the machine.
+    let db = owner.node(machine, "service", "database").await;
+    let db_item = &named(&waiting, "db")["id"];
+    let elsewhere = owner.node(app.root().await, "folder", "elsewhere").await;
+    owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": db_item, "node": elsewhere }] }),
+        )
+        .await
+        .refused(400, "not_on_that_machine");
+    owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": db_item, "node": db }] }),
+        )
+        .await
+        .ok();
+    assert_eq!(
+        tree_node(&mut owner, db).await["attrs"]["service"],
+        json!({ "manager": "container", "name": "db" })
+    );
+    // A site that leads nowhere known goes where it is said to — where a
+    // site may go.
+    let old = &named(&waiting, "old.example.com")["id"];
+    owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": old, "parent": machine }] }),
+        )
+        .await
+        .refused(400, "wrong_parent_type");
+    // Left off the map: it is not offered again, until it is asked for.
+    owner
+        .post("/api/v1/discovery/ignore", json!({ "ids": [old] }))
+        .await
+        .ok();
+    owner
+        .post("/api/v1/discovery/ignore", json!({ "ids": [old] }))
+        .await
+        .refused(409, "not_in_that_state");
+    tell(&mut link, report()).await;
+    let left = items(&mut owner, "pending", 2).await;
+    assert_eq!(left.len(), 2);
+    assert_eq!(
+        items(&mut owner, "ignored", 1).await[0]["key"],
+        "old.example.com"
+    );
+    owner
+        .post("/api/v1/discovery/restore", json!({ "ids": [old] }))
+        .await
+        .ok();
+    assert_eq!(items(&mut owner, "pending", 3).await.len(), 3);
+    assert_eq!(
+        map_state(&mut owner).await["pending"][machine.to_string()],
+        3
+    );
+}
+
+#[tokio::test]
+async fn the_map_says_where_it_differs_from_what_is_there() {
+    let app = TestApp::new().await;
+    let url = app.listen().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let (machine, agent, _identity, mut link) =
+        enrolled(&app, &url, &mut owner, &olivia, "web-1", UpdateMode::Off).await;
+    tell(&mut link, report()).await;
+    let waiting = items(&mut owner, "pending", 7).await;
+    let web = named(&waiting, "shop/web")["id"].clone();
+    let made = owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": web }] }),
+        )
+        .await
+        .ok();
+    let node = id(&made["confirmed"][0]["node"]);
+    let well = found_on(&mut owner, node, |found| found["kind"] == "container").await;
+    assert_eq!(
+        (&well["drift"], well["facts"]["state"].as_str()),
+        (&Value::Null, Some("running"))
+    );
+    let before = app.events().await;
+
+    // The container is stopped: the node says so, from when.
+    let mut stopped = report();
+    if let Found::Ok { items } = &mut stopped.containers {
+        items[0].state = "exited".to_owned();
+    }
+    tell(&mut link, stopped.clone()).await;
+    let drifted = found_on(&mut owner, node, |found| found["drift"] == "stopped").await;
+    assert!(drifted["since"].is_string());
+    // Said once, however often the machine reports.
+    tell(&mut link, stopped).await;
+    // Removed altogether: missing — and that it was wrong was said already.
+    let mut gone = report();
+    if let Found::Ok { items } = &mut gone.containers {
+        items.remove(0);
+        // Something nobody put on the map appears.
+        items.push(container("rogue", None, "running", "sha256:rrr"));
+    }
+    tell(&mut link, gone.clone()).await;
+    found_on(&mut owner, node, |found| found["drift"] == "missing").await;
+    let state = map_state(&mut owner).await;
+    assert_eq!(state["pending"][machine.to_string()], 7);
+    assert_eq!(
+        named(&items(&mut owner, "pending", 7).await, "rogue")["facts"]["state"],
+        "running"
+    );
+
+    // A source that cannot be asked says nothing about what it would list:
+    // the services are not "gone" because systemd could not be reached.
+    let mut blind = gone;
+    blind.units = Found::Unavailable {
+        reason: "systemctl is not on this machine".to_owned(),
+    };
+    tell(&mut link, blind).await;
+    // Back, and running.
+    tell(&mut link, report()).await;
+    found_on(&mut owner, node, |found| {
+        found["drift"].is_null() && found["facts"]["state"] == "running"
+    })
+    .await;
+    // (What went away before anyone decided about it no longer waits.)
+    let still = items(&mut owner, "pending", 6).await;
+    assert!(
+        still
+            .iter()
+            .any(|item| item["key"] == "shop.service" && item["present"] == true)
+    );
+    assert!(!still.iter().any(|item| item["key"] == "rogue"));
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["node.drifted", "discovery.found", "node.recovered"]
+    );
+
+    // The same name, another image, and nothing done here that would
+    // explain it: a change of unknown origin, on the node.
+    let events = app.events().await;
+    let mut other = report();
+    if let Found::Ok { items } = &mut other.containers {
+        items[0].image_id = "sha256:bbbbbbbbbbbbbbbbbbbb".to_owned();
+    }
+    tell(&mut link, other.clone()).await;
+    let state = eventually(&mut owner, "/api/v1/map/state", |state| {
+        state["unexplained"][node.to_string()]["count"] == 1
+    })
+    .await;
+    assert!(state["unexplained"][node.to_string()]["last"].is_string());
+    assert_eq!(app.event_types_since(events).await, ["change.detected"]);
+    let payload: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "SELECT payload FROM event WHERE type = 'change.detected' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        payload.0,
+        json!({ "what": "image", "key": "shop/web", "from": "aaa", "to": "bbbbbbbbbbbb",
+                "explained": false, "operations": 0, "turns": 0 })
+    );
+    // The same again is no change.
+    tell(&mut link, other).await;
+
+    // Something was done on the machine through PilotTree in between: the
+    // change is recorded, and said to be explained.
+    sqlx::query(
+        "INSERT INTO operation (id, node_id, node_name, agent_id, capability, kind, action, summary, actor_type,
+             account_id, account_name, via, decision, state, created_at, finished_at)
+         VALUES ($1, $2, 'web-1', $3, 'exec', 'exec', '{}', 'docker compose up -d', 'account', $4, 'olivia', 'web',
+                 'allow', 'done', $5, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(machine)
+    .bind(agent)
+    .bind(olivia.id)
+    .bind(app.now())
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let mut third = report();
+    if let Found::Ok { items } = &mut third.containers {
+        items[0].image_id = "sha256:cccccccccccccccccccc".to_owned();
+    }
+    tell(&mut link, third).await;
+    let mut latest = Value::Null;
+    for _ in 0..200 {
+        let found: Option<sqlx::types::Json<Value>> = sqlx::query_scalar(
+            "SELECT payload FROM event WHERE type = 'change.detected' AND payload ->> 'to' = 'cccccccccccc'",
+        )
+        .fetch_optional(&app.pool)
+        .await
+        .unwrap();
+        if let Some(found) = found {
+            latest = found.0;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        (&latest["explained"], &latest["operations"]),
+        (&json!(true), &json!(1))
+    );
+    // Only what nothing explains is marked on the map.
+    assert_eq!(
+        map_state(&mut owner).await["unexplained"][node.to_string()]["count"],
+        1
+    );
+
+    // The node is deleted: what it stood for waits again.
+    owner.reauth(&olivia).await;
+    owner.delete(&format!("/api/v1/nodes/{node}")).await.ok();
+    tell(&mut link, report()).await;
+    assert!(
+        items(&mut owner, "pending", 7)
+            .await
+            .iter()
+            .any(|item| item["key"] == "shop/web")
+    );
+}
+
+#[tokio::test]
+async fn a_machine_keeps_an_eye_on_the_files_it_is_asked_to() {
+    let app = TestApp::new().await;
+    let url = app.listen().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let (machine, _, identity, mut link) =
+        enrolled(&app, &url, &mut owner, &olivia, "web-1", UpdateMode::Off).await;
+    let path = format!("/api/v1/nodes/{machine}/watch");
+    let shown = owner.get(&path).await.ok();
+    assert_eq!(
+        (&shown["machine"], &shown["files"], &shown["can"]["change"]),
+        (&json!(true), &json!([]), &json!(true))
+    );
+
+    // Whoever manages the machine's node says which; the machine is told.
+    let (mut mia, _) = app.join(&mut owner, "mia", &["member"]).await;
+    mia.put(&path, json!({ "files": ["/etc/app/app.conf"] }))
+        .await
+        .refused(403, "forbidden");
+    for bad in [
+        json!(["etc/app.conf"]),
+        json!(["/etc/../shadow"]),
+        json!((0..201).map(|n| format!("/f{n}")).collect::<Vec<_>>()),
+    ] {
+        owner
+            .put(&path, json!({ "files": bad }))
+            .await
+            .refused(400, "invalid_paths");
+    }
+    let folder = owner.node(app.root().await, "folder", "plain").await;
+    owner
+        .put(
+            &format!("/api/v1/nodes/{folder}/watch"),
+            json!({ "files": ["/etc/app/app.conf"] }),
+        )
+        .await
+        .refused(409, "no_agent");
+    let before = app.events().await;
+    owner
+        .put(
+            &path,
+            json!({ "files": ["/etc/nginx/nginx.conf", "/etc/app/app.conf", "/etc/app/app.conf"] }),
+        )
+        .await
+        .ok();
+    // (As it connected, it was told there was nothing to watch.)
+    let told = loop {
+        if let Down::Watch { files } = next(&mut link).await
+            && !files.is_empty()
+        {
+            break files;
+        }
+    };
+    assert_eq!(told, ["/etc/app/app.conf", "/etc/nginx/nginx.conf"]);
+    assert_eq!(app.event_types_since(before).await, ["watch.changed"]);
+
+    // What the machine says of them: a fingerprint, or why there is none.
+    let with = |sha: &str| {
+        let mut report = report();
+        report.files = Found::Ok {
+            items: vec![
+                FileState {
+                    path: "/etc/app/app.conf".to_owned(),
+                    sha256: sha.to_owned(),
+                    size: 120,
+                    modified: 1_790_000_000,
+                    error: String::new(),
+                },
+                FileState {
+                    path: "/etc/nginx/nginx.conf".to_owned(),
+                    error:
+                        "not below a directory this machine's configuration lets PilotTree watch"
+                            .to_owned(),
+                    ..FileState::default()
+                },
+            ],
+        };
+        report
+    };
+    tell(&mut link, with(&"a".repeat(64))).await;
+    // (The report has been read for the map: what it found waits.)
+    items(&mut owner, "pending", 7).await;
+    let shown = eventually(&mut owner, &path, |shown| {
+        shown["files"][0]["sha256"].is_string()
+    })
+    .await;
+    assert_eq!(shown["watching"], "ok");
+    assert_eq!(shown["files"][0]["path"], "/etc/app/app.conf");
+    assert_eq!(shown["files"][0]["changed_at"], Value::Null);
+    assert!(
+        shown["files"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not below")
+    );
+    // The first sight of a file is not a change.
+    let events = app.events().await;
+    tell(&mut link, with(&"b".repeat(64))).await;
+    let changed = eventually(&mut owner, &path, |shown| {
+        shown["files"][0]["changed_at"].is_string()
+    })
+    .await;
+    assert_eq!(changed["files"][1]["changed_at"], Value::Null);
+    assert_eq!(app.event_types_since(events).await, ["change.detected"]);
+    let payload: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "SELECT payload FROM event WHERE type = 'change.detected' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (payload.0["what"].as_str(), payload.0["key"].as_str()),
+        (Some("file"), Some("/etc/app/app.conf"))
+    );
+    assert_eq!(payload.0["explained"], false);
+    // On the machine's node, for whoever looks at the map.
+    assert_eq!(
+        map_state(&mut owner).await["unexplained"][machine.to_string()]["count"],
+        1
+    );
+
+    // A machine that comes back is told again what to watch.
+    drop(link);
+    let (mut again, _) = crate::agents::connect(&identity, "1.0.0", UpdateMode::Off)
+        .await
+        .unwrap();
+    let told = loop {
+        if let Down::Watch { files } = next(&mut again).await {
+            break files;
+        }
+    };
+    assert_eq!(told.len(), 2);
+    // No longer watched: no longer compared.
+    owner.put(&path, json!({ "files": [] })).await.ok();
+    assert_eq!(owner.get(&path).await.ok()["files"], json!([]));
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_a_machine_is_connected_to_it_and_a_change_is_noticed() {
+    let app = TestApp::new().await;
+    let url = app.listen().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let (machine, _, _identity, mut link) =
+        enrolled(&app, &url, &mut owner, &olivia, "web-1", UpdateMode::Off).await;
+    tell(&mut link, report()).await;
+    let waiting = items(&mut owner, "pending", 7).await;
+    let made = owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": named(&waiting, "shop/web")["id"] }, { "id": named(&waiting, "shop.example.com")["id"] }] }),
+        )
+        .await
+        .ok();
+    let site = id(&made["confirmed"][1]["node"]);
+
+    // What names resolve to is asked of something that can be told here.
+    let table: Arc<Mutex<HashMap<String, Option<Vec<String>>>>> = Arc::default();
+    let answers = Arc::clone(&table);
+    *app.state.resolver.write().unwrap() = Arc::new(move |name: String| {
+        let answer = answers.lock().unwrap().get(&name).cloned().flatten();
+        let answered: std::pin::Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send>> =
+            Box::pin(async move { answer });
+        answered
+    });
+    let set = |name: &str, addresses: Option<&[&str]>| {
+        table.lock().unwrap().insert(
+            name.to_owned(),
+            addresses.map(|addresses| {
+                addresses
+                    .iter()
+                    .map(|&address| address.to_owned())
+                    .collect()
+            }),
+        );
+    };
+    set("shop.example.com", Some(&["203.0.113.9"]));
+    set(
+        "www.shop.example.com",
+        Some(&["198.51.100.7", "198.51.100.8"]),
+    );
+    set("admin.example.com", None);
+    let before = app.events().await;
+    // The two names of the site; what could not be asked — the names of
+    // the sites that still wait — is not counted.
+    assert_eq!(
+        pilottree_server::discovery::resolve_sites(&app.state)
+            .await
+            .unwrap(),
+        2
+    );
+    let tree = owner.get("/api/v1/tree").await.ok();
+    let dns: Vec<&Value> = tree["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["type"] == "dns")
+        .collect();
+    assert_eq!(dns.len(), 1);
+    assert_eq!(
+        (&dns[0]["from_node"], &dns[0]["to_node"]),
+        (&json!(site), &json!(machine))
+    );
+    assert_eq!(app.event_types_since(before).await, ["edge.created"]);
+
+    // The same answers, in another order: nothing changed.
+    set(
+        "www.shop.example.com",
+        Some(&["198.51.100.8", "198.51.100.7"]),
+    );
+    let events = app.events().await;
+    pilottree_server::discovery::resolve_sites(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(app.events().await, events);
+    // Pointed somewhere else: a change on the site, of unknown origin.
+    set("shop.example.com", Some(&["192.0.2.66"]));
+    pilottree_server::discovery::resolve_sites(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(app.event_types_since(events).await, ["change.detected"]);
+    let state = map_state(&mut owner).await;
+    assert_eq!(state["unexplained"][site.to_string()]["count"], 1);
+    // Not being able to ask is not "resolves to nothing".
+    set("shop.example.com", None);
+    let events = app.events().await;
+    pilottree_server::discovery::resolve_sites(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(app.events().await, events);
+}

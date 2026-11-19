@@ -49,6 +49,9 @@ pub struct Inner {
     pub previews: crate::preview::Previews,
     /// When what is no longer kept was last looked for.
     pub retention: crate::retention::Looked,
+    /// How a name is looked up, and when the sites' names last were.
+    pub resolver: std::sync::RwLock<Resolver>,
+    pub resolved_at: std::sync::Mutex<Option<time::OffsetDateTime>>,
 }
 
 #[derive(Clone)]
@@ -101,6 +104,8 @@ impl AppState {
             policies_told: std::sync::atomic::AtomicI64::new(0),
             previews: crate::preview::Previews::default(),
             retention: crate::retention::Looked::default(),
+            resolver: std::sync::RwLock::new(Arc::new(system_resolver)),
+            resolved_at: std::sync::Mutex::new(None),
         }))
     }
 
@@ -148,6 +153,45 @@ fn relying_party(origin: &str) -> Option<webauthn_rs::Webauthn> {
         .rp_name(pilottree_core::PRODUCT_NAME)
         .build()
         .ok()
+}
+
+/// Looks a name up: its addresses, or `None` when it could not be asked.
+pub type Resolver = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// The machine's own way of looking a name up.
+fn system_resolver(
+    name: String,
+) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send>> {
+    Box::pin(async move {
+        let looked = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::net::lookup_host((name.as_str(), 0)),
+        )
+        .await;
+        match looked {
+            Ok(Ok(found)) => Some(found.map(|address| address.ip().to_string()).collect()),
+            // No such name is an answer; not being able to ask is not.
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            _ => None,
+        }
+    })
+}
+
+impl AppState {
+    /// What a name resolves to now.
+    pub async fn resolve(&self, name: &str) -> Option<Vec<String>> {
+        let resolver = Arc::clone(
+            &self
+                .resolver
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        resolver(name.to_owned()).await
+    }
 }
 
 #[cfg(test)]

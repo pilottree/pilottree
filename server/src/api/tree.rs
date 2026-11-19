@@ -211,6 +211,57 @@ fn name_taken(error: sqlx::Error) -> ApiError {
     }
 }
 
+/// A node to be made by something other than the form for one: a
+/// confirmed discovery, a template, an imported file.
+pub(crate) struct NodeSpec<'a> {
+    pub parent: Uuid,
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub status: &'a str,
+    pub source: &'a str,
+    pub environment: Option<&'a str>,
+    pub classification: &'a [String],
+    pub attrs: &'a Value,
+}
+
+/// Makes a node where the caller was already found to be allowed to: the
+/// same checks of its kind, its place and its name as the form's, and
+/// the same event.
+pub(crate) async fn insert_node(
+    conn: &mut PgConnection,
+    permit: &crate::authz::Permit,
+    spec: &NodeSpec<'_>,
+    now: OffsetDateTime,
+) -> ApiResult<Uuid> {
+    let name = clean_name(spec.name)?;
+    check_status(Some(spec.status))?;
+    if !spec.attrs.is_object() {
+        return Err(ApiError::bad_request("invalid_attrs", "attrs is an object"));
+    }
+    check_placement(conn, spec.kind, spec.parent).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO node (parent_id, type, name, status, source, environment, data_classification, attrs,
+                           created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id",
+    )
+    .bind(spec.parent)
+    .bind(spec.kind)
+    .bind(&name)
+    .bind(spec.status)
+    .bind(spec.source)
+    .bind(spec.environment)
+    .bind(spec.classification)
+    .bind(sqlx::types::Json(spec.attrs))
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(name_taken)?;
+    let payload =
+        json!({ "name": name, "type": spec.kind, "parent": spec.parent, "source": spec.source });
+    events::append(conn, permit, event::NODE_CREATED, Some(id), payload, now).await?;
+    Ok(id)
+}
+
 #[derive(Deserialize)]
 pub struct NewNode {
     parent_id: Uuid,

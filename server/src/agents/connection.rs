@@ -245,6 +245,9 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
         Ok(()) => {
             // What should exist on the machine, first thing: it may have
             // been away while that changed.
+            if let Err(error) = crate::discovery::push_watch(state, known.id).await {
+                tracing::error!(agent = %known.id, error = %error.message, "a machine could not be told which files to watch");
+            }
             if hello.limits.sessions.is_some() {
                 crate::sessions::push(state, known.id).await;
                 // A delivery it was asked about may have been lost with it.
@@ -686,6 +689,11 @@ async fn store_inventory(
     .bind(sqlx::types::Json(&inventory))
     .execute(&state.pool)
     .await?;
+    // What the report holds that a map is made of. A report is kept even
+    // when this cannot be worked out just now.
+    if let Err(error) = crate::discovery::observed(state, known.id, &inventory, now).await {
+        tracing::error!(agent = %known.id, error = %error.message, "a machine's report could not be read for the map");
+    }
     Ok(())
 }
 

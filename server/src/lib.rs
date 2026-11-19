@@ -10,6 +10,7 @@ pub mod config;
 pub mod crypto;
 pub mod deliveries;
 pub mod deploy;
+pub mod discovery;
 pub mod error;
 pub mod events;
 pub mod handover;
@@ -110,6 +111,9 @@ pub async fn background(state: AppState) {
         }
         if let Err(error) = deliveries::sweep(&state).await {
             tracing::error!(error = %error.message, "the deliveries could not be looked over");
+        }
+        if let Err(error) = discovery::sweep(&state).await {
+            tracing::error!(error = %error.message, "the sites' names could not be looked up");
         }
         if let Err(error) = handover::sweep(&state).await {
             tracing::error!(error = %error.message, "the work being handed over could not be looked over");

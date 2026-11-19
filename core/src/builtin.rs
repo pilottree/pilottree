@@ -305,6 +305,32 @@ pub mod event {
     /// What was said and printed longer ago than is kept was removed.
     pub const RETENTION_SWEPT: &str = "retention.swept";
 
+    /// Something was found on a machine that is on no map yet.
+    pub const DISCOVERY_FOUND: &str = "discovery.found";
+    pub const DISCOVERY_CONFIRMED: &str = "discovery.confirmed";
+    pub const DISCOVERY_IGNORED: &str = "discovery.ignored";
+    pub const DISCOVERY_RESTORED: &str = "discovery.restored";
+    /// What a node stands for is no longer there, or no longer runs.
+    pub const NODE_DRIFTED: &str = "node.drifted";
+    pub const NODE_RECOVERED: &str = "node.recovered";
+    /// Something that should not change by itself did: a container's
+    /// image, a watched file, what a name resolves to.
+    pub const CHANGE_DETECTED: &str = "change.detected";
+    pub const WATCH_CHANGED: &str = "watch.changed";
+
+    pub const ALERT_SOURCE_CREATED: &str = "alert.source_created";
+    pub const ALERT_SOURCE_DELETED: &str = "alert.source_deleted";
+    pub const ALERT_FIRED: &str = "alert.fired";
+    pub const ALERT_RESOLVED: &str = "alert.resolved";
+    pub const INCIDENT_OPENED: &str = "incident.opened";
+    pub const INCIDENT_UPDATED: &str = "incident.updated";
+    pub const INCIDENT_CLOSED: &str = "incident.closed";
+
+    pub const PACK_INSTALLED: &str = "pack.installed";
+    pub const PACK_REMOVED: &str = "pack.removed";
+    pub const TEMPLATE_APPLIED: &str = "template.applied";
+    pub const TREE_IMPORTED: &str = "tree.imported";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -441,6 +467,25 @@ pub mod event {
         HANDOVER_TAKEN,
         HANDOVER_WITHDRAWN,
         RETENTION_SWEPT,
+        DISCOVERY_FOUND,
+        DISCOVERY_CONFIRMED,
+        DISCOVERY_IGNORED,
+        DISCOVERY_RESTORED,
+        NODE_DRIFTED,
+        NODE_RECOVERED,
+        CHANGE_DETECTED,
+        WATCH_CHANGED,
+        ALERT_SOURCE_CREATED,
+        ALERT_SOURCE_DELETED,
+        ALERT_FIRED,
+        ALERT_RESOLVED,
+        INCIDENT_OPENED,
+        INCIDENT_UPDATED,
+        INCIDENT_CLOSED,
+        PACK_INSTALLED,
+        PACK_REMOVED,
+        TEMPLATE_APPLIED,
+        TREE_IMPORTED,
     ];
 }
 

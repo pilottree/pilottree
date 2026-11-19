@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 pub mod deliveries;
+pub mod discovery;
 pub mod grants;
 pub mod handover;
 pub mod home;
@@ -184,6 +185,13 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/turns/{id}/redact",               SignedIn, REAUTH, "Remove something from a turn's record, for everyone (transcript.manage)", timeline::redact)
         .route("GET",    "/api/v1/nodes/{id}/deploy/changes",       SignedIn, NO, "The deliveries between two versions deployed to a node (view)", timeline::changes_between)
         // Deliveries
+        .route("GET",    "/api/v1/discovery",                       SignedIn, NO, "What was found on machines the caller sees: waiting, left off, or on the map", discovery::list)
+        .route("POST",   "/api/v1/discovery/confirm",               SignedIn, NO, "Put found items on the map: each becomes a node or is tied to one (node.manage where it goes)", discovery::confirm)
+        .route("POST",   "/api/v1/discovery/ignore",                SignedIn, NO, "Leave found items off the map (node.manage on the machine)", discovery::ignore)
+        .route("POST",   "/api/v1/discovery/restore",               SignedIn, NO, "Offer items again that were left off (node.manage on the machine)", discovery::restore)
+        .route("GET",    "/api/v1/map/state",                       SignedIn, NO, "How the map differs from what is there, node by node", discovery::map_state)
+        .route("GET",    "/api/v1/nodes/{id}/watch",                SignedIn, NO, "The files a machine keeps an eye on, and what it last said of each (view)", discovery::watch)
+        .route("PUT",    "/api/v1/nodes/{id}/watch",                SignedIn, NO, "Say which files a machine keeps an eye on (node.manage)", discovery::put_watch)
         .route("GET",    "/api/v1/memory",                          SignedIn, NO, "Entries of the shared memory on nodes whose memory the caller may read", memory::list)
         .route("GET",    "/api/v1/memory/{id}",                     SignedIn, NO, "One entry, and who was handed it", memory::get)
         .route("POST",   "/api/v1/nodes/{id}/memory",               SignedIn, NO, "Write an entry to a node's memory: in effect at once or a proposal (memory.write)", memory::write)
