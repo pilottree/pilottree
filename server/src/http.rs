@@ -98,6 +98,11 @@ async fn resolve(
             .ok()
             .and_then(|v| v.strip_prefix("Bearer "))
             .unwrap_or_default();
+        // A monitoring tool's token for sending alerts is nobody's sign-in:
+        // the one address that takes it checks it itself.
+        if token.starts_with(crate::alerts::TOKEN_PREFIX) {
+            return Ok(None);
+        }
         return by_token(state, token, meta).await.map(Some);
     }
 

@@ -786,3 +786,351 @@ async fn a_name_that_resolves_to_a_machine_is_connected_to_it_and_a_change_is_no
         .unwrap();
     assert_eq!(app.events().await, events);
 }
+
+/// Whoever sends alerts: no cookie, a token of a source.
+fn monitoring<'a>(app: &'a TestApp, token: Option<&str>) -> Client<'a> {
+    Client {
+        app,
+        cookie: None,
+        bearer: token.map(str::to_owned),
+        origin: None,
+        ip: None,
+    }
+}
+
+#[tokio::test]
+async fn an_alert_is_matched_to_a_node_and_opens_an_incident() {
+    let app = TestApp::new().await;
+    let url = app.listen().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let (machine, _, _identity, mut link) =
+        enrolled(&app, &url, &mut owner, &olivia, "web-1", UpdateMode::Off).await;
+    tell(&mut link, report()).await;
+    let waiting = items(&mut owner, "pending", 7).await;
+    let made = owner
+        .post(
+            "/api/v1/discovery/confirm",
+            json!({ "items": [{ "id": named(&waiting, "shop/web")["id"] }] }),
+        )
+        .await
+        .ok();
+    let web = id(&made["confirmed"][0]["node"]);
+    let (mut mia, _) = app.join(&mut owner, "mia", &["member"]).await;
+    let (mut vic, _) = app.join(&mut owner, "vic", &[]).await;
+
+    // Where alerts come from is a platform administrator's to say. The
+    // token is shown once, and kept as a hash.
+    mia.post(
+        "/api/v1/admin/alert-sources",
+        json!({ "name": "prometheus" }),
+    )
+    .await
+    .refused(403, "not_platform_admin");
+    owner.reauth(&olivia).await;
+    let source = owner
+        .post(
+            "/api/v1/admin/alert-sources",
+            json!({ "name": "prometheus" }),
+        )
+        .await
+        .ok();
+    let token = source["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("pth_"));
+    let hook = format!("/api/v1/hooks/alerts/{}", id(&source["id"]));
+    assert!(source["address"].as_str().unwrap().ends_with(&hook));
+    owner
+        .post(
+            "/api/v1/admin/alert-sources",
+            json!({ "name": "prometheus" }),
+        )
+        .await
+        .refused(409, "already_exists");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_source WHERE token_hash = $1")
+        .bind(token.as_bytes())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+
+    // Only with the source's own token, and that token opens nothing else.
+    let alert = json!({
+        "title": "Latency high", "status": "firing", "severity": "page", "key": "latency-web",
+        "description": "p99 above two seconds for ten minutes", "labels": { "container": "shop-web-1" },
+    });
+    monitoring(&app, None)
+        .post(&hook, alert.clone())
+        .await
+        .refused(401, "invalid_hook_token");
+    monitoring(&app, Some("pth_not-the-token"))
+        .post(&hook, alert.clone())
+        .await
+        .refused(401, "invalid_hook_token");
+    monitoring(&app, Some(&token))
+        .post(
+            &format!("/api/v1/hooks/alerts/{}", Uuid::new_v4()),
+            alert.clone(),
+        )
+        .await
+        .refused(401, "invalid_hook_token");
+    monitoring(&app, Some(&token))
+        .get("/api/v1/tree")
+        .await
+        .refused(401, "not_signed_in");
+    monitoring(&app, Some(&token))
+        .post(&hook, json!({ "status": "firing" }))
+        .await
+        .refused(400, "invalid_alert");
+
+    // It names a container a node stands for: the alert is about that
+    // node, an incident is opened, and whoever manages the node is told.
+    let before = app.events().await;
+    let unread = owner.get("/api/v1/me/notifications").await.ok()["unread"]
+        .as_i64()
+        .unwrap();
+    let taken = monitoring(&app, Some(&token))
+        .post(&hook, alert.clone())
+        .await
+        .ok();
+    assert_eq!(taken, json!({ "alerts": 1, "matched": 1 }));
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["alert.fired", "incident.opened"]
+    );
+    assert_eq!(
+        owner.get("/api/v1/me/notifications").await.ok()["unread"],
+        unread + 1
+    );
+    let listed = mia.get("/api/v1/incidents").await.ok();
+    assert_eq!(listed["incidents"].as_array().unwrap().len(), 1);
+    let incident = &listed["incidents"][0];
+    assert_eq!(
+        (
+            incident["title"].as_str(),
+            incident["status"].as_str(),
+            incident["severity"].as_str(),
+            &incident["firing"]
+        ),
+        (Some("Latency high"), Some("open"), Some("page"), &json!(1))
+    );
+    assert_eq!(incident["nodes"], json!([{ "id": web, "name": "web" }]));
+    assert_eq!(incident["opened_by"], "alerts: prometheus");
+    assert_eq!(listed["alerts"][0]["node"]["id"], json!(web));
+    let incident = id(&incident["id"]);
+    let path = format!("/api/v1/incidents/{incident}");
+
+    // Told again while it fires: the same alert. Something else going
+    // wrong on the node meanwhile is part of the same incident.
+    let events = app.events().await;
+    monitoring(&app, Some(&token)).post(&hook, alert).await.ok();
+    assert_eq!(app.events().await, events);
+    // (By the address alone, for a tool that cannot send a header.)
+    monitoring(&app, None)
+        .post(
+            &format!("{hook}?token={token}"),
+            json!({ "title": "Errors above 5%", "node": web, "key": "errors-web" }),
+        )
+        .await
+        .ok();
+    let shown = mia.get(&path).await.ok();
+    let alerts = shown["alerts"].as_array().unwrap();
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(
+        (&alerts[0]["count"], alerts[0]["description"].as_str()),
+        (&json!(2), Some("p99 above two seconds for ten minutes"))
+    );
+    let said: Vec<&str> = shown["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|update| update["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(said, ["Firing: Latency high", "Firing: Errors above 5%"]);
+    assert_eq!(
+        mia.get("/api/v1/incidents").await.ok()["incidents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Alertmanager's own shape; its instance is the machine.
+    let group = json!({
+        "version": "4", "status": "firing",
+        "alerts": [
+            { "status": "firing", "fingerprint": "f00d", "labels": { "alertname": "DiskFull", "instance": "web-1:9100" },
+              "annotations": { "summary": "Disk almost full" }, "generatorURL": "http://prometheus.example.com/g" },
+            { "status": "firing", "fingerprint": "beef", "labels": { "alertname": "Mystery", "instance": "nowhere:1" },
+              "annotations": {} },
+        ],
+    });
+    let taken = monitoring(&app, Some(&token)).post(&hook, group).await.ok();
+    assert_eq!(taken, json!({ "alerts": 2, "matched": 1 }));
+    let listed = owner.get("/api/v1/incidents").await.ok();
+    assert_eq!(listed["incidents"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["incidents"][0]["nodes"][0]["id"], json!(machine));
+    // What names nothing known opens nothing; an administrator sees it.
+    let sources = owner.get("/api/v1/admin/alert-sources").await.ok();
+    assert_eq!(sources["sources"][0]["firing"], 4);
+    assert_eq!(sources["unmatched"].as_array().unwrap().len(), 1);
+    assert_eq!(sources["unmatched"][0]["title"], "Mystery");
+
+    // Resolved, one after the other: the incident says so, and stays open
+    // for a person to close.
+    let resolve = |key: &str| json!({ "key": key, "status": "resolved", "title": "x" });
+    monitoring(&app, Some(&token))
+        .post(&hook, resolve("latency-web"))
+        .await
+        .ok();
+    monitoring(&app, Some(&token))
+        .post(&hook, resolve("errors-web"))
+        .await
+        .ok();
+    monitoring(&app, Some(&token))
+        .post(&hook, resolve("never-fired"))
+        .await
+        .ok();
+    let shown = mia.get(&path).await.ok();
+    assert_eq!(
+        (&shown["firing"], shown["status"].as_str()),
+        (&json!(0), Some("open"))
+    );
+    let last = shown["updates"].as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        last.ends_with("No alert of this incident is firing any more."),
+        "{last}"
+    );
+    assert!(
+        shown["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|alert| alert["state"] == "resolved")
+    );
+
+    // Whoever sees a node it is about sees it, says something, changes it.
+    assert_eq!(shown["can"]["change"], true);
+    mia.patch(&path, json!({ "text": "Looking at the proxy." }))
+        .await
+        .ok();
+    mia.patch(&path, json!({ "status": "mitigated", "owner": olivia.id }))
+        .await
+        .ok();
+    for (bad, code) in [
+        (json!({ "status": "forgotten" }), "invalid_incident_status"),
+        (json!({ "title": "  " }), "invalid_title"),
+        (json!({ "owner": Uuid::new_v4() }), "invalid_owner"),
+    ] {
+        mia.patch(&path, bad).await.refused(400, code);
+    }
+    let events = app.events().await;
+    mia.patch(&path, json!({ "status": "closed", "summary": "A proxy timeout was too short.", "text": "Raised it." }))
+        .await
+        .ok();
+    assert_eq!(app.event_types_since(events).await, ["incident.closed"]);
+    let closed = mia.get(&path).await.ok();
+    assert_eq!(
+        (closed["status"].as_str(), closed["summary"].as_str()),
+        (Some("closed"), Some("A proxy timeout was too short."))
+    );
+    assert!(closed["closed_at"].is_string());
+    assert_eq!(closed["owner"]["id"], json!(olivia.id));
+    let updates = closed["updates"].as_array().unwrap();
+    let tail: Vec<(&str, &Value)> = updates[updates.len() - 3..]
+        .iter()
+        .map(|update| (update["text"].as_str().unwrap(), &update["status"]))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            ("Looking at the proxy.", &Value::Null),
+            ("", &json!("mitigated")),
+            ("Raised it.", &json!("closed"))
+        ]
+    );
+    // Closed ones are not listed unless asked for; one can be opened again.
+    assert_eq!(
+        mia.get("/api/v1/incidents").await.ok()["incidents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        mia.get("/api/v1/incidents?show=all").await.ok()["incidents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    mia.patch(&path, json!({ "status": "open" })).await.ok();
+    assert_eq!(mia.get(&path).await.ok()["closed_at"], Value::Null);
+
+    // Someone who sees none of its nodes: it is not there.
+    assert_eq!(
+        vic.get("/api/v1/incidents").await.ok(),
+        json!({ "incidents": [], "alerts": [] })
+    );
+    vic.get(&path).await.refused(404, "not_found");
+    vic.patch(&path, json!({ "text": "hello" }))
+        .await
+        .refused(404, "not_found");
+    vic.post("/api/v1/incidents", json!({ "title": "Mine", "node": web }))
+        .await
+        .refused(404, "not_found");
+    // A person opens one by hand; it is about at least one node.
+    let by_hand = mia
+        .post(
+            "/api/v1/incidents",
+            json!({ "title": "Checkout is slow", "node": web, "text": "Customers say so." }),
+        )
+        .await
+        .ok();
+    let by_hand = format!("/api/v1/incidents/{}", id(&by_hand["id"]));
+    assert_eq!(mia.get(&by_hand).await.ok()["opened_by"], "mia");
+    mia.post(&format!("{by_hand}/nodes"), json!({ "node": machine }))
+        .await
+        .ok();
+    assert_eq!(
+        mia.get(&by_hand).await.ok()["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    mia.delete(&format!("{by_hand}/nodes/{web}")).await.ok();
+    mia.delete(&format!("{by_hand}/nodes/{machine}"))
+        .await
+        .refused(409, "last_node");
+
+    // What an alert or a person said is in no event.
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM event WHERE payload::text LIKE '%two seconds%' OR payload::text LIKE '%Looking at%'
+            OR payload::text LIKE '%timeout was too short%'",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+    // A source that is removed takes its alerts with it; incidents stay.
+    owner.reauth(&olivia).await;
+    owner
+        .delete(&format!(
+            "/api/v1/admin/alert-sources/{}",
+            id(&source["id"])
+        ))
+        .await
+        .ok();
+    monitoring(&app, Some(&token))
+        .post(&hook, json!({ "title": "After" }))
+        .await
+        .refused(401, "invalid_hook_token");
+    assert_eq!(
+        owner.get("/api/v1/incidents?show=all").await.ok()["incidents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}

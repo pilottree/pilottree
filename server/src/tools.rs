@@ -188,7 +188,7 @@ fn number_of(arguments: &Value, name: &str, default: u32, max: u32) -> Result<u3
 }
 
 /// Every node, with its path from the root.
-async fn paths(conn: &mut PgConnection) -> ApiResult<Vec<(Uuid, String, PgRow)>> {
+pub(crate) async fn paths(conn: &mut PgConnection) -> ApiResult<Vec<(Uuid, String, PgRow)>> {
     let rows = sqlx::query(
         "SELECT id, parent_id, name, type, node_environment(id) AS environment, node_is_production(id) AS production
          FROM node ORDER BY sort_order, name",

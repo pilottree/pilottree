@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod grants;
 pub mod handover;
 pub mod home;
+pub mod incidents;
 pub mod me;
 pub mod memory;
 pub mod operations;
@@ -192,6 +193,16 @@ pub fn api() -> Api {
         .route("GET",    "/api/v1/map/state",                       SignedIn, NO, "How the map differs from what is there, node by node", discovery::map_state)
         .route("GET",    "/api/v1/nodes/{id}/watch",                SignedIn, NO, "The files a machine keeps an eye on, and what it last said of each (view)", discovery::watch)
         .route("PUT",    "/api/v1/nodes/{id}/watch",                SignedIn, NO, "Say which files a machine keeps an eye on (node.manage)", discovery::put_watch)
+        .route("GET",    "/api/v1/admin/alert-sources",             Platform, NO, "Where alerts come from, and the alerts that name no known node", incidents::sources)
+        .route("POST",   "/api/v1/admin/alert-sources",             Platform, REAUTH, "Add a place alerts come from; its token is shown once", incidents::create_source)
+        .route("DELETE", "/api/v1/admin/alert-sources/{id}",        Platform, REAUTH, "Remove a place alerts come from, and its alerts", incidents::delete_source)
+        .route("POST",   "/api/v1/hooks/alerts/{id}",               Public,   NO, "Where a monitoring tool sends alerts, with its source's token", incidents::hook)
+        .route("GET",    "/api/v1/incidents",                       SignedIn, NO, "Incidents about nodes the caller sees, and the alerts firing there", incidents::list)
+        .route("POST",   "/api/v1/incidents",                       SignedIn, NO, "Open an incident about a node (view)", incidents::create)
+        .route("GET",    "/api/v1/incidents/{id}",                  SignedIn, NO, "One incident: what was said, its alerts, its nodes", incidents::get)
+        .route("PATCH",  "/api/v1/incidents/{id}",                  SignedIn, NO, "Change an incident or say something on it", incidents::patch)
+        .route("POST",   "/api/v1/incidents/{id}/nodes",            SignedIn, NO, "Say an incident is about one more node", incidents::add_node)
+        .route("DELETE", "/api/v1/incidents/{id}/nodes/{node}",     SignedIn, NO, "Say an incident is not about a node after all", incidents::remove_node)
         .route("GET",    "/api/v1/memory",                          SignedIn, NO, "Entries of the shared memory on nodes whose memory the caller may read", memory::list)
         .route("GET",    "/api/v1/memory/{id}",                     SignedIn, NO, "One entry, and who was handed it", memory::get)
         .route("POST",   "/api/v1/nodes/{id}/memory",               SignedIn, NO, "Write an entry to a node's memory: in effect at once or a proposal (memory.write)", memory::write)
