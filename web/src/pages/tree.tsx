@@ -9,6 +9,7 @@ import { SecretsTab } from "./secrets";
 import { DeliveryTab, VersionChanges } from "./delivery";
 import { DeployTab, OperationsTab } from "./operations";
 import { SessionsTab } from "./sessions";
+import { FromTemplate, TreeFile, TreeViews, WatchedFiles } from "./map";
 import { MemoryTab } from "./memory";
 import { ActivityTab } from "./timeline";
 import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
@@ -62,12 +63,15 @@ export function TreePage({ session, path }: { session: Session; path: string }) 
   };
   const node = byId.get(selected);
   return (
-    <div className="split">
+    <>
+      <TreeViews current="tree" />
+      <div className="split">
       <aside className="tree" aria-label={t("nav.tree")}>
         <Branch context={context} parent={null} selected={selected} />
       </aside>
       <section>{node && <NodePanel key={node.id} context={context} node={node} tab={tab ?? "overview"} />}</section>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -127,6 +131,7 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       <Tabs tabs={tabs} current={current} />
       {current === "overview" && <Overview context={context} node={node} />}
       {current === "machine" && <AgentTab node={node} onChanged={context.reload} />}
+      {current === "machine" && <WatchedFiles node={node} />}
       {current === "sessions" && <SessionsTab node={node} canManage={Boolean(node.can?.node_manage)} />}
       {current === "activity" && <ActivityTab node={node} me={context.session.account.id} />}
       {current === "delivery" && <DeliveryTab node={node} nodeName={(id) => context.byId.get(id)?.name ?? t("tree.hidden")} />}
@@ -186,6 +191,16 @@ function Overview({ context, node }: { context: Context; node: TreeNode }) {
 
   return (
     <>
+      <section className="card">
+        <div className="actions spread">
+          <h2>{t("node.below")}</h2>
+          <div className="actions wrap">
+            {canManage && <FromTemplate node={node} onDone={context.reload} />}
+            <TreeFile node={node} canManage={canManage} onDone={context.reload} />
+          </div>
+        </div>
+        <p className="hint">{t("node.belowHint")}</p>
+      </section>
       <section className="card">
         <h2>{t("node.about")}</h2>
         <form

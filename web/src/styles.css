@@ -1022,3 +1022,137 @@ pre.prose {
 code.path {
   margin-right: 0.4rem;
 }
+
+/* ── the map ── */
+.map-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+
+.map-split.with-panel {
+  grid-template-columns: 1fr minmax(16rem, 22rem);
+}
+
+@media (max-width: 60rem) {
+  .map-split.with-panel {
+    grid-template-columns: 1fr;
+  }
+}
+
+.map {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2.5rem 3.5rem;
+  align-items: flex-start;
+  padding: 1rem;
+  min-height: 12rem;
+}
+
+.map-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.map-group {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem 0.75rem;
+  min-width: 13rem;
+  max-width: 22rem;
+}
+
+.map-group.machine {
+  border-width: 2px;
+}
+
+.map-group ul.plain {
+  margin: 0.25rem 0 0;
+}
+
+.map-group li {
+  margin: 0.25rem 0;
+}
+
+.map-head,
+.map-node {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.25rem 0.5rem;
+  min-height: 2rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.map-head {
+  background: none;
+  border-color: transparent;
+  font-weight: 600;
+  padding-left: 0;
+}
+
+.map-node.planned {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.map-node.drifted {
+  border-color: var(--danger);
+}
+
+.map-head.selected,
+.map-node.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.map-node .badge,
+.map-head .badge,
+.map-group > .badge {
+  margin-left: 0.375rem;
+}
+
+.badge.drift,
+.badge.alert-firing,
+.badge.incident-open {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.badge.incident-mitigated {
+  background: var(--approval-bg);
+  color: var(--warn);
+}
+
+.badge.incident-closed,
+.badge.alert-resolved {
+  color: var(--muted);
+}
+
+.map-legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 1.25rem;
+  height: 0.25rem;
+  border-radius: 2px;
+}
+
+.map-side h2 {
+  margin: 0;
+}

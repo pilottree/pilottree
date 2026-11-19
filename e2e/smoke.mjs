@@ -170,7 +170,7 @@ try {
     await owner.getByRole("button", { name: "Cancel" }).click();
 
     console.log("an invitation");
-    await owner.getByRole("link", { name: "Administration" }).click();
+    await owner.getByRole("link", { name: "Admin", exact: true }).click();
     await owner.getByRole("link", { name: "Invitations" }).click();
     await owner.getByLabel("Member").check();
     await owner.getByRole("button", { name: "Create the invitation" }).click();
@@ -187,7 +187,7 @@ try {
     await enroll(mia);
     await mia.getByRole("link", { name: "Tree", exact: true }).click();
     await mia.getByRole("heading", { name: "Demo project" }).waitFor();
-    expect(!(await mia.getByRole("link", { name: "Administration" }).isVisible()), "a member has no administration");
+    expect(!(await mia.getByRole("link", { name: "Admin", exact: true }).isVisible()), "a member has no administration");
     expect(!(await mia.getByRole("link", { name: "Permissions" }).isVisible()), "a member does not see the permissions of a node");
     await mia.screenshot({ path: "out/04-member-phone.png", fullPage: true });
 
@@ -979,7 +979,7 @@ try {
     await preview.close();
 
     console.log("a work item gathers what belongs to one aim");
-    await owner.getByRole("link", { name: "Work items", exact: true }).click();
+    await owner.getByRole("link", { name: "Work", exact: true }).click();
     await owner.getByRole("button", { name: "New work item" }).click();
     const make = owner.locator("dialog[open]");
     await field(make, "Title").fill("Notes in the shop");

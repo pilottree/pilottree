@@ -76,6 +76,9 @@ export interface TreeNode {
   data_classification?: string[];
   ai_policy?: string | null;
   effective_ai_policy?: string | null;
+  /** `manual`, `discovered` or `imported`. */
+  source?: string;
+  attrs?: Record<string, unknown>;
   can?: { node_manage: boolean; grant_manage: boolean; audit_read: boolean };
 }
 

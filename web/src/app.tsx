@@ -10,6 +10,7 @@ import { DeliveriesPage, DeliveryPage, WorkItemPage, WorkPage } from "./pages/de
 import { ApprovalsPage, OperationPage, StopBar } from "./pages/operations";
 import { RolesPage } from "./pages/roles";
 import { HomePage, SessionPage, TakeHandoverPage } from "./pages/sessions";
+import { FoundPage, IncidentPage, IncidentsPage, MapPage } from "./pages/map";
 import { MemoryEntryPage, MemoryPage } from "./pages/memory";
 import { TimelinePage, TurnPage } from "./pages/timeline";
 import { TreePage } from "./pages/tree";
@@ -91,6 +92,8 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   // What waits for this person's yes or no is said on every page.
   const queue = usePoll(() => get<{ waiting: { can: { decide: boolean } }[] }>("/api/v1/approvals"), [path], 8000);
   const toDecide = queue.data?.waiting.filter((op) => op.can.decide).length ?? 0;
+  const incidents = usePoll(() => get<{ incidents: unknown[] }>("/api/v1/incidents"), [path], 30000);
+  const openIncidents = incidents.data?.incidents.length ?? 0;
   // The cord for the whole project hangs from the root.
   const tree = useLoad(() => get<Tree>("/api/v1/tree"), []);
   const root = tree.data?.nodes.find((node) => node.id === tree.data?.root);
@@ -122,7 +125,8 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
     { to: "/deliveries", label: t("nav.deliveries"), on: section === "deliveries" || section === "delivery" },
     { to: "/work", label: t("nav.work"), on: section === "work" },
     { to: "/memory", label: t("nav.memory"), on: section === "memory" },
-    { to: "/tree", label: t("nav.tree"), on: section === "tree" || section === "node" },
+    { to: "/incidents", label: openIncidents > 0 ? `${t("nav.incidents")} (${openIncidents})` : t("nav.incidents"), on: section === "incidents" },
+    { to: "/tree", label: t("nav.tree"), on: ["tree", "node", "map", "found"].includes(section) },
     { to: "/roles", label: t("nav.roles"), on: section === "roles" },
     ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
     {
@@ -180,6 +184,14 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <WorkItemPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "work" ? (
           <WorkPage />
+        ) : section === "map" ? (
+          <MapPage />
+        ) : section === "found" ? (
+          <FoundPage key={path.split("/")[2] ?? ""} machine={path.split("/")[2] ?? ""} />
+        ) : section === "incidents" && path.split("/")[2] ? (
+          <IncidentPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
+        ) : section === "incidents" ? (
+          <IncidentsPage />
         ) : section === "memory" && path.split("/")[2] ? (
           <MemoryEntryPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "memory" ? (
