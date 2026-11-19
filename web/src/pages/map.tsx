@@ -124,14 +124,16 @@ export function MapPage() {
       const to = places.current.get(edge.to_node)?.getBoundingClientRect();
       if (!from || !to) continue;
       // From the side that faces the other end.
-      const leftToRight = from.left + from.width / 2 <= to.left + to.width / 2;
-      const x1 = (leftToRight ? from.right : from.left) - frame.left;
-      const x2 = (leftToRight ? to.left : to.right) - frame.left;
       const y1 = from.top + from.height / 2 - frame.top;
       const y2 = to.top + to.height / 2 - frame.top;
-      const bend = Math.max(24, Math.abs(x2 - x1) / 2);
-      const c1 = leftToRight ? x1 + bend : x1 - bend;
-      const c2 = leftToRight ? x2 - bend : x2 + bend;
+      // One above the other, as in one box: around their right-hand side.
+      const stacked = from.left < to.right && to.left < from.right;
+      const leftToRight = from.left + from.width / 2 <= to.left + to.width / 2;
+      const x1 = (stacked || leftToRight ? from.right : from.left) - frame.left;
+      const x2 = (stacked || !leftToRight ? to.right : to.left) - frame.left;
+      const bend = stacked ? 36 : Math.max(24, Math.abs(x2 - x1) / 2);
+      const c1 = stacked || leftToRight ? x1 + bend : x1 - bend;
+      const c2 = stacked || !leftToRight ? x2 + bend : x2 - bend;
       next.push({ id: edge.id, d: `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`, color: colors.get(edge.type) ?? "#64748b", dashed: edge.status === "planned" });
     }
     setLines(next);
@@ -167,7 +169,7 @@ export function MapPage() {
           {drift && <span className="badge drift">{label(t, "map.drift", drift)}</span>}
           {changed && <span className="badge warn">{t("map.changed")}</span>}
         </button>
-        {members.some((member) => member.parent_id === node.id) && <ul className="plain">{members.filter((member) => member.parent_id === node.id).map((child) => chip(child, depth + 1, members))}</ul>}
+        {members.some((member) => member.parent_id === node.id) && <ul className="map-list">{members.filter((member) => member.parent_id === node.id).map((child) => chip(child, depth + 1, members))}</ul>}
       </li>
     );
   };
@@ -216,7 +218,7 @@ export function MapPage() {
                     {t("map.notOnMap", { count: waits })}
                   </Link>
                 )}
-                {members.length === 0 ? <p className="muted">{t("map.nothingHere")}</p> : <ul className="plain">{top.map((node) => chip(node, 0, members))}</ul>}
+                {members.length === 0 ? <p className="muted">{t("map.nothingHere")}</p> : <ul className="map-list">{top.map((node) => chip(node, 0, members))}</ul>}
               </section>
             );
           })}
@@ -336,12 +338,15 @@ export function FoundPage({ machine }: { machine: string }) {
     const top = item.machine.node ?? "";
     const local = nodes.filter((node) => node.id !== top && below(node, top) && node.type !== "site");
     const under = item.kind === "site" ? local : [byId.get(top)].filter((node): node is TreeNode => Boolean(node));
+    const leads = item.leads_to.find((lead) => lead.name)?.name;
     return [
+      // Under what its proxy leads to, wherever that ends up on the map.
+      ...(item.kind === "site" && leads ? [{ value: "auto", label: t("found.newUnder", { name: leads }) }] : []),
       ...under.map((node) => ({ value: `new:${node.id}`, label: t("found.newUnder", { name: node.name ?? "" }) })),
       ...(item.kind === "site" ? [] : local.map((node) => ({ value: `tie:${node.id}`, label: t("found.isNode", { name: node.name ?? "" }) }))),
     ];
   };
-  const chosen = (item: Item): string => where[item.id] ?? (item.suggest.parent ? `new:${item.suggest.parent}` : (choices(item)[0]?.value ?? ""));
+  const chosen = (item: Item): string => where[item.id] ?? (choices(item)[0]?.value ?? "");
   const toggle = (id: string) => {
     const next = new Set(picked);
     if (next.has(id)) next.delete(id);
@@ -359,7 +364,7 @@ export function FoundPage({ machine }: { machine: string }) {
       const body = selected.map((item) => {
         const [how, node] = chosen(item).split(":");
         const name = names[item.id]?.trim();
-        return how === "tie" ? { id: item.id, node } : { id: item.id, parent: node || undefined, name: name || undefined };
+        return how === "tie" ? { id: item.id, node } : { id: item.id, parent: how === "new" ? node : undefined, name: name || undefined };
       });
       await post("/api/v1/discovery/confirm", { items: body });
       done();
