@@ -1,0 +1,73 @@
+# An example content pack: how a small web service is organised.
+#
+# A pack is declarations and nothing that runs. Installing it adds the
+# kinds of node and connection it names and the rules below; a template
+# does something only when someone applies it under a node, and then
+# nothing they could not have done by hand.
+
+[pack]
+id = "web-service"
+name = "A small web service"
+version = "1.0.0"
+description = "A service, the site in front of it and its database."
+author = "PilotTree"
+license = "MIT"
+format = 1
+
+[[node_types]]
+key = "web-service.database"
+icon = "database"
+parents = ["server", "folder"]
+
+[[edge_types]]
+key = "web-service.reads"
+color = "#7c3aed"
+
+[[risk_rules]]
+name = "schema"
+patterns = ["**/prisma/**", "*.prisma"]
+
+[[templates]]
+key = "service-with-database"
+name = "A service with a database"
+description = "For {name}: the service, its site and its database."
+
+[[templates.params]]
+key = "name"
+label = "What the service is called"
+default = "app"
+
+[[templates.nodes]]
+ref = "service"
+type = "service"
+name = "{name}"
+status = "planned"
+
+[templates.nodes.manual]
+title = "{name}"
+body = "## What this is\n\nThe {name} service.\n"
+
+[[templates.nodes.memory]]
+kind = "convention"
+summary = "{name} is deployed with its compose file"
+body = "docker compose up -d, never by hand."
+
+[templates.nodes.deploy]
+deploy = ["docker", "compose", "up", "-d"]
+health = ["curl", "-fsS", "http://localhost:8080/health"]
+
+[[templates.nodes]]
+ref = "site"
+type = "site"
+name = "{name}.example.com"
+parent = "service"
+
+[[templates.nodes]]
+ref = "database"
+type = "web-service.database"
+name = "{name}-db"
+
+[[templates.edges]]
+from = "service"
+to = "database"
+type = "web-service.reads"

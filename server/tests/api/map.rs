@@ -1134,3 +1134,489 @@ async fn an_alert_is_matched_to_a_node_and_opens_an_incident() {
         3
     );
 }
+
+const PACK: &str = include_str!("../../../packs/web-service.toml");
+
+#[tokio::test]
+async fn a_content_pack_is_installed_and_nodes_are_made_from_its_template() {
+    let app = TestApp::new().await;
+    let (mut owner, olivia) = app.set_up().await;
+    let root = app.root().await;
+    let (mut mia, maria) = app.join(&mut owner, "mia", &["member"]).await;
+    let content = json!({ "content": PACK });
+
+    // Read through first: what it holds, and nothing is changed.
+    mia.post("/api/v1/admin/packs/inspect", content.clone())
+        .await
+        .refused(403, "not_platform_admin");
+    let read = owner
+        .post("/api/v1/admin/packs/inspect", content.clone())
+        .await
+        .ok();
+    assert_eq!(read["problems"], json!([]));
+    assert_eq!(
+        (read["pack"]["id"].as_str(), &read["installed"]),
+        (Some("web-service"), &Value::Null)
+    );
+    // The commands a template would have a node deployed with are shown.
+    assert_eq!(
+        read["pack"]["templates"][0]["nodes"][0]["deploy"]["deploy"],
+        json!(["docker", "compose", "up", "-d"])
+    );
+    let taking = PACK.replace("web-service.database", "service");
+    let wrong = owner
+        .post("/api/v1/admin/packs/inspect", json!({ "content": taking }))
+        .await
+        .ok();
+    assert!(wrong["problems"].as_array().unwrap().iter().any(|problem| {
+        problem
+            .as_str()
+            .unwrap()
+            .contains("is not `web-service.<name>`")
+    }));
+    let nonsense = owner
+        .post(
+            "/api/v1/admin/packs/inspect",
+            json!({ "content": "[pack]\nid = \"x\"\n[run]\ncommand = \"true\"" }),
+        )
+        .await
+        .ok();
+    assert_eq!(nonsense["pack"], Value::Null);
+    let kinds = |registry: &Value| -> Vec<String> {
+        registry["node_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        !kinds(&owner.get("/api/v1/registry").await.ok())
+            .contains(&"web-service.database".to_owned())
+    );
+
+    // Installed by a platform administrator; one that is wrong is not.
+    owner.reauth(&olivia).await;
+    owner
+        .post("/api/v1/admin/packs", json!({ "content": taking }))
+        .await
+        .refused(400, "invalid_pack");
+    let before = app.events().await;
+    let installed = owner
+        .post("/api/v1/admin/packs", content.clone())
+        .await
+        .ok();
+    assert_eq!(
+        installed,
+        json!({ "id": "web-service", "version": "1.0.0" })
+    );
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["registry.applied", "pack.installed"]
+    );
+    assert!(
+        kinds(&owner.get("/api/v1/registry").await.ok())
+            .contains(&"web-service.database".to_owned())
+    );
+    let listed = mia.get("/api/v1/packs").await.ok();
+    assert_eq!(
+        listed["packs"][0]["templates"][0]["key"],
+        "service-with-database"
+    );
+    assert_eq!(listed["packs"][0]["sha256"].as_str().unwrap().len(), 64);
+    let rules = owner.get("/api/v1/admin/settings").await.ok()["settings"]["risk_rules"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        rules.contains(
+            "# pack web-service\nschema: **/prisma/**, *.prisma\n# end pack web-service\n"
+        ),
+        "{rules}"
+    );
+    assert_eq!(
+        owner
+            .post("/api/v1/admin/packs/inspect", content.clone())
+            .await
+            .ok()["installed"],
+        "1.0.0"
+    );
+
+    // A template makes its nodes under a node, for whoever could have
+    // made them by hand — all of them or none.
+    let shops = owner.node(root, "folder", "shops").await;
+    let apply = format!("/api/v1/nodes/{shops}/from-template");
+    let ask = |name: &str| json!({ "pack": "web-service", "template": "service-with-database", "params": { "name": name } });
+    mia.reauth(&maria).await;
+    mia.post(&apply, ask("shop"))
+        .await
+        .refused(403, "forbidden");
+    for (bad, status, code) in [
+        (
+            json!({ "pack": "web-service", "template": "service-with-database", "params": { "name": "a; rm -rf /" } }),
+            400,
+            "invalid_params",
+        ),
+        (
+            json!({ "pack": "web-service", "template": "service-with-database", "params": { "host": "x" } }),
+            400,
+            "invalid_params",
+        ),
+        (
+            json!({ "pack": "web-service", "template": "nothing" }),
+            404,
+            "not_found",
+        ),
+        (
+            json!({ "pack": "nothing", "template": "service-with-database" }),
+            404,
+            "not_found",
+        ),
+    ] {
+        owner.post(&apply, bad).await.refused(status, code);
+    }
+    let before = app.events().await;
+    let made = owner.post(&apply, ask("shop")).await.ok();
+    let nodes = made["nodes"].as_array().unwrap();
+    let names: Vec<&str> = nodes
+        .iter()
+        .map(|node| node["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["shop", "shop.example.com", "shop-db"]);
+    assert_eq!(made["deploy_definitions"], 1);
+    // The owner could have published the page and approved the entry.
+    assert_eq!(made["pages"], json!({ "published": 1, "drafted": 0 }));
+    assert_eq!(made["memory"], json!({ "in_effect": 1, "proposed": 0 }));
+    assert_eq!(made["skipped"], json!([]));
+    let (service, site, database) = (
+        id(&nodes[0]["id"]),
+        id(&nodes[1]["id"]),
+        id(&nodes[2]["id"]),
+    );
+    let on_map = tree_node(&mut owner, service).await;
+    assert_eq!(
+        (
+            on_map["type"].as_str(),
+            on_map["status"].as_str(),
+            on_map["source"].as_str(),
+            &on_map["parent_id"]
+        ),
+        (
+            Some("service"),
+            Some("planned"),
+            Some("imported"),
+            &json!(shops)
+        )
+    );
+    assert_eq!(
+        on_map["attrs"]["template"],
+        json!({ "pack": "web-service", "template": "service-with-database" })
+    );
+    assert_eq!(
+        tree_node(&mut owner, site).await["parent_id"],
+        json!(service)
+    );
+    assert_eq!(
+        tree_node(&mut owner, database).await["type"],
+        "web-service.database"
+    );
+    let tree = owner.get("/api/v1/tree").await.ok();
+    let edge = &tree["edges"][0];
+    assert_eq!(
+        (&edge["from_node"], &edge["to_node"], edge["type"].as_str()),
+        (&json!(service), &json!(database), Some("web-service.reads"))
+    );
+    let page = owner
+        .get(&format!("/api/v1/nodes/{service}/manual"))
+        .await
+        .ok();
+    assert_eq!(page["page"]["title"], "shop");
+    assert!(
+        page["page"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("The shop service.")
+    );
+    let remembered = owner
+        .get(&format!("/api/v1/memory?node={service}"))
+        .await
+        .ok();
+    assert_eq!(
+        remembered["entries"][0]["summary"],
+        "shop is deployed with its compose file"
+    );
+    let deploy = owner
+        .get(&format!("/api/v1/nodes/{service}/deploy"))
+        .await
+        .ok();
+    assert_eq!(
+        deploy["definition"]["deploy"],
+        json!(["docker", "compose", "up", "-d"])
+    );
+    let kinds_seen = app.event_types_since(before).await;
+    for kind in [
+        "node.created",
+        "edge.created",
+        "deploy.definition_saved",
+        "template.applied",
+        "manual.published",
+        "memory.added",
+    ] {
+        assert!(
+            kinds_seen.iter().any(|seen| seen == kind),
+            "{kind} in {kinds_seen:?}"
+        );
+    }
+    // The same again: a name is taken, and nothing of it is made.
+    let count = owner.get("/api/v1/tree").await.ok()["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+    owner
+        .post(&apply, ask("shop"))
+        .await
+        .refused(409, "name_taken");
+    assert_eq!(
+        owner.get("/api/v1/tree").await.ok()["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        count
+    );
+
+    // Someone who manages a node and decides nothing about its memory:
+    // the nodes are made, the page and the entry wait for someone.
+    let hers = owner.node(root, "folder", "hers").await;
+    owner
+        .grant(hers, ("account", maria.id), "node.manage", "allow")
+        .await
+        .ok();
+    let made = mia
+        .post(&format!("/api/v1/nodes/{hers}/from-template"), ask("blog"))
+        .await
+        .ok();
+    assert_eq!(made["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(made["pages"], json!({ "published": 0, "drafted": 1 }));
+    assert_eq!(made["memory"], json!({ "in_effect": 0, "proposed": 1 }));
+
+    // While something is of a kind it defines, a pack stays.
+    owner.reauth(&olivia).await;
+    owner
+        .delete("/api/v1/admin/packs/web-service")
+        .await
+        .refused(409, "pack_in_use");
+    mia.delete("/api/v1/admin/packs/web-service")
+        .await
+        .refused(403, "not_platform_admin");
+    for node in [database, id(&made["nodes"][2]["id"])] {
+        owner.delete(&format!("/api/v1/nodes/{node}")).await.ok();
+    }
+    owner.delete("/api/v1/admin/packs/web-service").await.ok();
+    assert_eq!(owner.get("/api/v1/packs").await.ok()["packs"], json!([]));
+    assert!(
+        !kinds(&owner.get("/api/v1/registry").await.ok())
+            .contains(&"web-service.database".to_owned())
+    );
+    let rules = owner.get("/api/v1/admin/settings").await.ok()["settings"]["risk_rules"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!rules.contains("pack web-service"), "{rules}");
+    // What was made from it stays.
+    assert_eq!(tree_node(&mut owner, service).await["name"], "shop");
+    owner
+        .delete("/api/v1/admin/packs/web-service")
+        .await
+        .refused(404, "not_found");
+}
+
+#[tokio::test]
+async fn the_tree_is_written_to_a_file_and_read_back() {
+    let app = TestApp::new().await;
+    let (mut owner, _olivia) = app.set_up().await;
+    let root = app.root().await;
+    let shop = owner.node(root, "folder", "shop").await;
+    let api = owner
+        .post(
+            "/api/v1/nodes",
+            json!({ "parent_id": shop, "type": "service", "name": "api", "environment": null,
+                    "attrs": { "service": { "manager": "container", "name": "shop-api-1" } } }),
+        )
+        .await
+        .ok();
+    let api = id(&api["id"]);
+    let www = owner.node(api, "site", "www").await;
+    owner
+        .post(
+            "/api/v1/edges",
+            json!({ "from_node": www, "to_node": api, "type": "http", "status": "planned" }),
+        )
+        .await
+        .ok();
+    let (mut mia, _) = app.join(&mut owner, "mia", &["member"]).await;
+    let (mut vic, _) = app.join(&mut owner, "vic", &[]).await;
+
+    // Whoever sees the nodes can have them as a file.
+    let exported = mia
+        .get(&format!("/api/v1/nodes/{root}/tree-file"))
+        .await
+        .ok();
+    assert_eq!(exported["nodes"], 3);
+    let text = exported["content"].as_str().unwrap().to_owned();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["format"], "pilottree.tree/1");
+    assert_eq!(
+        file["nodes"],
+        json!([{ "name": "shop", "type": "folder", "children": [
+            { "name": "api", "type": "service",
+              "attrs": { "service": { "manager": "container", "name": "shop-api-1" } },
+              "children": [{ "name": "www", "type": "site" }] },
+        ] }])
+    );
+    assert_eq!(
+        file["edges"],
+        json!([{ "from": "shop/api/www", "to": "shop/api", "type": "http", "status": "planned" }])
+    );
+    vic.get(&format!("/api/v1/nodes/{root}/tree-file"))
+        .await
+        .refused(404, "not_found");
+
+    // Read back somewhere else: first only said, then done.
+    let copy = owner.node(root, "folder", "copy").await;
+    let import = format!("/api/v1/nodes/{copy}/tree-file");
+    mia.post(&import, json!({ "content": text }))
+        .await
+        .refused(403, "forbidden");
+    owner
+        .post(
+            &import,
+            json!({ "content": text.replace("pilottree.tree/1", "something/9") }),
+        )
+        .await
+        .refused(400, "invalid_tree_file");
+    owner
+        .post(&import, json!({ "content": "not json" }))
+        .await
+        .refused(400, "invalid_tree_file");
+    let count = owner.get("/api/v1/tree").await.ok()["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+    let plan = owner
+        .post(
+            &format!("{import}?dry_run=true"),
+            json!({ "content": text }),
+        )
+        .await
+        .ok();
+    assert_eq!(plan["applied"], false);
+    assert_eq!(plan["create"], json!(["shop", "shop/api", "shop/api/www"]));
+    assert_eq!(plan["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["problems"], json!([]));
+    assert_eq!(
+        owner.get("/api/v1/tree").await.ok()["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        count
+    );
+    let before = app.events().await;
+    let done = owner.post(&import, json!({ "content": text })).await.ok();
+    assert_eq!(
+        (&done["applied"], done["create"].as_array().unwrap().len()),
+        (&json!(true), 3)
+    );
+    assert_eq!(
+        app.event_types_since(before).await,
+        [
+            "node.created",
+            "node.created",
+            "node.created",
+            "edge.created",
+            "tree.imported"
+        ]
+    );
+    // What comes out of the copy is what went in.
+    let again = owner
+        .get(&format!("/api/v1/nodes/{copy}/tree-file"))
+        .await
+        .ok();
+    assert_eq!(again["content"], json!(text));
+    // Read a second time, nothing is left to do.
+    let twice = owner.post(&import, json!({ "content": text })).await.ok();
+    assert_eq!(
+        (
+            &twice["create"],
+            &twice["update"],
+            &twice["unchanged"],
+            &twice["edges"]
+        ),
+        (&json!([]), &json!([]), &json!(3), &json!([]))
+    );
+
+    // Changed in the file: what differs is changed, what is new is made,
+    // and what the file no longer names is left as it is.
+    let mut changed = file.clone();
+    changed["nodes"][0]["children"][0]["status"] = json!("planned");
+    changed["nodes"][0]["children"][0]["attrs"]["port"] = json!(8080);
+    changed["nodes"][0]["children"][0]["children"] = json!([]);
+    changed["nodes"][0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "worker", "type": "service" }));
+    changed["edges"] = json!([]);
+    let done = owner
+        .post(&import, json!({ "content": changed.to_string() }))
+        .await
+        .ok();
+    assert_eq!(done["applied"], true);
+    assert_eq!(done["create"], json!(["shop/worker"]));
+    assert_eq!(
+        done["update"],
+        json!([{ "path": "shop/api", "fields": ["status", "attrs"] }])
+    );
+    assert_eq!(done["unchanged"], 1);
+    let after: Value = serde_json::from_str(
+        owner
+            .get(&format!("/api/v1/nodes/{copy}/tree-file"))
+            .await
+            .ok()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let api_now = &after["nodes"][0]["children"][0];
+    assert_eq!(
+        (api_now["status"].as_str(), &api_now["attrs"]["port"]),
+        (Some("planned"), &json!(8080))
+    );
+    // Nothing the node had is taken away, and nothing is deleted.
+    assert_eq!(api_now["attrs"]["service"]["name"], "shop-api-1");
+    assert_eq!(api_now["children"][0]["name"], "www");
+    assert_eq!(after["edges"].as_array().unwrap().len(), 1);
+
+    // Something in the file cannot be: nothing of the file is done.
+    let mut wrong = changed.clone();
+    wrong["nodes"][0]["type"] = json!("server");
+    wrong["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "late", "type": "folder" }));
+    let refused = owner
+        .post(&import, json!({ "content": wrong.to_string() }))
+        .await
+        .ok();
+    assert_eq!(refused["applied"], false);
+    assert_eq!(
+        refused["problems"],
+        json!(["shop: is a folder, the file says server"])
+    );
+    let tree = owner.get("/api/v1/tree").await.ok();
+    assert!(
+        !tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["name"] == "late")
+    );
+}

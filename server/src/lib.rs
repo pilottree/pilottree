@@ -20,6 +20,7 @@ pub mod keys;
 pub mod manuals;
 pub mod memory;
 pub mod operations;
+pub mod packs;
 pub mod preview;
 pub mod registry;
 pub mod retention;

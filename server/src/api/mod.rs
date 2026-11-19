@@ -15,6 +15,7 @@ pub mod me;
 pub mod memory;
 pub mod operations;
 pub mod ops;
+pub mod packs;
 pub mod passkeys;
 pub mod reports;
 pub mod secrets;
@@ -203,6 +204,13 @@ pub fn api() -> Api {
         .route("PATCH",  "/api/v1/incidents/{id}",                  SignedIn, NO, "Change an incident or say something on it", incidents::patch)
         .route("POST",   "/api/v1/incidents/{id}/nodes",            SignedIn, NO, "Say an incident is about one more node", incidents::add_node)
         .route("DELETE", "/api/v1/incidents/{id}/nodes/{node}",     SignedIn, NO, "Say an incident is not about a node after all", incidents::remove_node)
+        .route("GET",    "/api/v1/packs",                           SignedIn, NO, "The content packs that are installed, and their templates", packs::list)
+        .route("POST",   "/api/v1/admin/packs/inspect",             Platform, NO, "Read a content pack and say what it holds and what is wrong with it", packs::inspect)
+        .route("POST",   "/api/v1/admin/packs",                     Platform, REAUTH, "Install a content pack, or a newer version of one", packs::install)
+        .route("DELETE", "/api/v1/admin/packs/{id}",                Platform, REAUTH, "Remove a content pack nothing is made from any more", packs::remove)
+        .route("POST",   "/api/v1/nodes/{id}/from-template",        SignedIn, REAUTH, "Make the nodes of a pack's template under a node (node.manage)", packs::apply)
+        .route("GET",    "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "The nodes below a node and their connections, as a file (view)", packs::export)
+        .route("POST",   "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "Read a file of nodes back under a node: creates and changes, never deletes (node.manage)", packs::import)
         .route("GET",    "/api/v1/memory",                          SignedIn, NO, "Entries of the shared memory on nodes whose memory the caller may read", memory::list)
         .route("GET",    "/api/v1/memory/{id}",                     SignedIn, NO, "One entry, and who was handed it", memory::get)
         .route("POST",   "/api/v1/nodes/{id}/memory",               SignedIn, NO, "Write an entry to a node's memory: in effect at once or a proposal (memory.write)", memory::write)
