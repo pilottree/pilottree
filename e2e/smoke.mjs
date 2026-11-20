@@ -1642,21 +1642,30 @@ try {
     // A delivery sent back with a remark; its owner has their own AI told
     // what the review asked for — and nobody else can.
     const { page: owner, save } = await ownerPage(browser);
-    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
-    const { page: quin, save: keepQuin } = await memberPage(browser, "quin");
-    await quin.goto(`${base}/session/${ids.quin}`);
-    await quin.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
-    await terminalShows(quin, ">");
-    await typeIn(quin, "write review.txt first try && describe feature Something to review");
-    await terminalShows(quin, "wrote review.txt");
-    await quin.getByTestId("turn-row").filter({ hasText: "Something to review" }).waitFor({ timeout: 60000 });
-    await quin.getByRole("button", { name: "Deliver…" }).click();
-    const deliver = quin.locator("dialog[open]");
+    const { page: pam, save: keepPam } = await memberPage(browser, "pam");
+    await pam.goto(`${base}/tree`);
+    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await pam.getByRole("button", { name: "New session" }).click();
+    const starting = pam.locator("dialog[open]");
+    await field(starting, "Name").fill("pam's work for review");
+    await field(starting, "AI runtime").selectOption({ label: "Stand-in runtime (no AI)" });
+    await starting.getByRole("button", { name: "Start" }).click();
+    await pam.waitForURL(/\/session\//, { timeout: 30000 });
+    const session = pam.url();
+    await terminalShows(pam, "stand-in runtime", 120000);
+    await pam.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 30000 });
+    await terminalShows(pam, ">");
+    await typeIn(pam, "write review.txt first try && describe feature Something to review");
+    await terminalShows(pam, "wrote review.txt");
+    await pam.getByTestId("turn-row").filter({ hasText: "Something to review" }).waitFor({ timeout: 60000 });
+    await pam.getByRole("button", { name: "Deliver…" }).click();
+    const deliver = pam.locator("dialog[open]");
     await field(deliver, "What is being delivered").fill("A file to review");
     await deliver.getByRole("button", { name: "Submit" }).click();
-    await quin.getByRole("link", { name: "A file to review" }).click();
-    await quin.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 180000 });
-    const delivery = quin.url();
+    await pam.getByRole("link", { name: "A file to review" }).click();
+    await pam.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 180000 });
+    const delivery = pam.url();
 
     console.log("a reviewer remarks on a line, and sends it back");
     await owner.goto(delivery);
@@ -1674,8 +1683,8 @@ try {
     await owner.locator("h1 .badge", { hasText: "sent back" }).waitFor({ timeout: 30000 });
 
     console.log("its owner reads the instruction, and sends it to their own AI");
-    await quin.goto(delivery);
-    const mine = quin.getByTestId("review");
+    await pam.goto(delivery);
+    const mine = pam.getByTestId("review");
     await mine.getByText("This delivery was sent back.").waitFor({ timeout: 30000 });
     await mine.getByRole("button", { name: "Show what my AI would be told", exact: true }).click();
     const words = mine.locator("blockquote.instruction");
@@ -1683,13 +1692,13 @@ try {
     const text = await words.innerText();
     expect(text.includes('The delivery "A file to review" was sent back by olivia') && text.includes("on review.txt, line 1") && text.includes("Call it the second try."),
       "she is shown, word for word, what would be typed into her session — the reviewer's remark in it, marked as the reviewer's");
-    await quin.screenshot({ path: "out/57-review-back.png", fullPage: true });
+    await pam.screenshot({ path: "out/57-review-back.png", fullPage: true });
     await mine.getByRole("button", { name: "Tell my AI" }).click();
     await mine.getByText("Typed into your session.").waitFor({ timeout: 60000 });
-    await quin.goto(`${base}/session/${ids.quin}`);
-    await terminalShows(quin, 'The delivery "A file to review" was sent back by olivia', 60000);
+    await pam.goto(session);
+    await terminalShows(pam, 'The delivery "A file to review" was sent back by olivia', 60000);
     expect(true, "by her word it was typed into her session, as an instruction to her AI");
-    await keepQuin();
+    await keepPam();
     await save();
   } else if (phase === "task") {
     // A task that runs by itself: an identity nobody is behind, granted

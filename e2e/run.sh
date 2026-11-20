@@ -536,6 +536,7 @@ browser batch
 [ "$(docker exec "$DEV" sh -c 'wc -l < /srv/app/batch.log')" = 2 ] || { echo "the batch did not run once on each of its two nodes"; exit 1; }
 echo "  ok  on dev-1 the batch's command ran twice: once for each node"
 browser windows
+echo "  (sessions now: $(sql "COPY (SELECT string_agg(a.username || ':' || s.desired || '/' || s.state, ' ' ORDER BY s.created_at) FROM session s JOIN account a ON a.id = s.owner_id) TO STDOUT"))"
 browser review
 browser task
 docker exec "$DEV" sh -ec '
