@@ -89,6 +89,9 @@ max = 1
 ports = "52400-52403"
 address = "$gateway"
 bind = "$gateway"
+# On the walk-through's own network: the browser reaches the server there,
+# as a real one reaches what its owner works with.
+network = "$NETWORK"
 TOML
 # As root in its container: the socket is root's. On a machine the agent's
 # own user is put in the socket's group instead.
@@ -111,12 +114,9 @@ case "$open" in *"8080"*|*"9222"*) echo "its screen or its control channel is pu
 step "what an AI's tools do, on a real page"
 # For this check only, the control channel is let out of the container to
 # the walk-through's network: PilotTree itself never does that.
-address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
-docker network connect "$NETWORK" "$container"
 inside=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$container")
 docker exec -d "$container" socat TCP-LISTEN:9333,fork,reuseaddr TCP:127.0.0.1:9222
 browser scripts -e CONTROL="http://$inside:9333"
-: "$address"
 
 step "stopped, and what it held kept; removed, and nothing left"
 browser stop

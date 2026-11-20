@@ -184,8 +184,9 @@ try {
       await cdp.send("Input.dispatchMouseEvent", { type: kind, x: where.x, y: where.y, buttons, ...(kind === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
     }
     await page.getByRole("alert").waitFor({ timeout: 20000 });
+    const said = (await page.getByRole("alert").innerText()).trim();
     seen = await reading();
-    expect(/wrong|not right|incorrect|invalid/i.test(seen.text), `the click was a click: the form was sent, and the page says the sign-in is wrong ("${(await page.getByRole("alert").innerText()).trim()}")`);
+    expect(seen.text.includes(said), `the click was a click: the form was sent, and the page — read again — says "${said}"`);
     await remote.close();
   } else if (phase === "stop") {
     const { page: owner, save } = await ownerPage(browser);

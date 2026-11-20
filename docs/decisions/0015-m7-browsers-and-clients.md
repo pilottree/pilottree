@@ -129,7 +129,10 @@ are recorded, nothing typed and nothing shown; an administrator can
 switch it off.
 
 - Kept: scheme, host and path. **Not what follows a `?` or a `#`, nor a
-  name and password before the host** — that is where tokens are.
+  name and password before the host** — that is where tokens are. **Nor
+  what the page calls itself**: a title is what a page shows, and until a
+  page has one a browser gives its whole address for it (the check with
+  the real image found that).
 - Read by the owner, and by platform administrators — whose reading is an
   event (`browser.visits_read`).
 - **On as installed** (`browser_visit_log`), and said on every Browser
@@ -247,14 +250,22 @@ server's data is its own.
   browser, each has a container and a volume, nothing of either listens
   on the machine, both stop when idle, one is the same when opened
   again, one goes with its account; and one client between two servers.
-- **By hand, 2026-11-20**: `deploy/browser` built on Docker; the image
-  run with the environment the agent gives it — Chromium 155 answers on
-  its control channel from inside the container through `socat`, and not
-  from another container; it opened on the address named; neko's sign-in
-  takes the owner's secret and refuses another; it says who is connected
-  when asked with the token the server derives.
-- **Not verified**: the picture itself, end to end, in a person's
-  browser — the stand-in has none; the agent's requests against Docker
-  rather than Podman; an AI's tools against a real page (the control
-  channel was reached, the scripts were run only against the played
-  one); a real Claude Code, still.
+- **With the real image, 2026-11-20** (`e2e/real-browser.sh`, run by
+  hand on Docker; not part of `make e2e`, because it needs the image —
+  two gigabytes — and Docker's own socket): the agent made the container
+  through Docker with the limits and the one port its configuration
+  named, on the network it named; thirteen seconds after a browser that
+  did not exist was asked for, **its picture was moving in the console**,
+  signed in to by the address alone; a page was opened in it from the
+  console through the control channel, and where it went was recorded
+  without what followed the `?`; the scripts an AI's tools run were run
+  on a real page of that Chromium (155) — it was read, a field typed
+  into, a password field's content in no reading, a button found and
+  clicked with the form sent; stopped from the console the container
+  was stopped and its volume there; removed, nothing was left. The
+  control channel answered from inside the container and from nowhere
+  else.
+- **Not verified**: the picture across a real network — the check ran on
+  one host; an AI's tools from a session to a real page in one piece
+  (the tools were run against the played channel, and their scripts
+  against the real browser, separately); a real Claude Code, still.
