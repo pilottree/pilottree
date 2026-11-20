@@ -415,6 +415,57 @@ fn the_rules_about_commands_are_set_by_whoever_sets_the_ai_policy() {
     assert!(check(&world, human(2), 3).is_err());
 }
 
+#[test]
+fn when_deployments_happen_and_what_runs_by_itself_are_said_by_whoever_sets_the_ai_policy() {
+    // A period in which nothing is deployed holds for everyone; a task
+    // that runs by itself is an AI with nobody at its terminal. Both are
+    // the say of whoever says what an AI may do on the node — never of an
+    // AI, and never of someone who only works there.
+    let mut world = world();
+    use pilottree_core::authz::{NodeId, Snapshot};
+    type Check = fn(&Snapshot, Actor, NodeId, time::OffsetDateTime) -> Result<(), Refusal>;
+    let rules: [(&str, Check); 2] = [
+        ("deploy windows", |snapshot, actor, node, now| {
+            snapshot.check_deploy_window_change(actor, node, now)
+        }),
+        ("automations", |snapshot, actor, node, now| {
+            snapshot.check_automation_change(actor, node, now)
+        }),
+    ];
+    for (name, check) in rules {
+        let snapshot = world.snapshot();
+        assert_eq!(check(&snapshot, human(1), node(2), now()), Ok(()), "{name}");
+        assert_eq!(
+            check(&snapshot, human(2), node(2), now()),
+            Err(Refusal::NoGrantManage(node(2))),
+            "{name}"
+        );
+        assert_eq!(
+            check(&snapshot, ai(1), node(2), now()),
+            Err(Refusal::NotHuman),
+            "{name}"
+        );
+    }
+    // Being allowed everything else there changes nothing.
+    for capability in [SESSION_MANAGE, NODE_MANAGE, EXEC] {
+        world.grant(user(2), 2, capability, Effect::Allow);
+    }
+    world.grant(user(3), 1, GRANT_MANAGE, Effect::Allow);
+    for (name, check) in rules {
+        let snapshot = world.snapshot();
+        assert!(
+            check(&snapshot, human(2), node(2), now()).is_err(),
+            "{name}"
+        );
+        // Granted the say over grants above: it holds below.
+        assert_eq!(check(&snapshot, human(3), node(2), now()), Ok(()), "{name}");
+        assert!(
+            check(&snapshot, human(3), node(3), now()).is_err(),
+            "{name}"
+        );
+    }
+}
+
 // ───────────────────────── inside a session ─────────────────────────
 
 /// A session of account 2 about node `about`, on machine `machine`.

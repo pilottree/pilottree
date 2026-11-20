@@ -17,3 +17,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Times written as they are read, in the tests.
+time = { workspace = true, features = ["macros"] }

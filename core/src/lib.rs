@@ -4,6 +4,7 @@
 
 pub mod authz;
 pub mod builtin;
+pub mod calendar;
 pub mod registry;
 pub mod timeline;
 

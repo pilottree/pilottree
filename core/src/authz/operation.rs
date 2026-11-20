@@ -162,6 +162,33 @@ impl Snapshot {
         self.check_ai_policy_change(actor, node, now)
     }
 
+    /// Whether `actor` may say when deployments happen on a node and below
+    /// — a period in which none does, the hours in which they are let
+    /// through — and end what was said: the same people who set its AI
+    /// policy. What they say holds for everyone, themselves included.
+    pub fn check_deploy_window_change(
+        &self,
+        actor: Actor,
+        node: NodeId,
+        now: OffsetDateTime,
+    ) -> Result<(), Refusal> {
+        self.check_ai_policy_change(actor, node, now)
+    }
+
+    /// Whether `actor` may define, change or remove a task that runs by
+    /// itself on a node — an AI started there with nobody at its
+    /// terminal: the same people who set the node's AI policy. What the
+    /// task's AI may then do is what the identity it runs as was granted,
+    /// under that same policy; defining a task grants nothing.
+    pub fn check_automation_change(
+        &self,
+        actor: Actor,
+        node: NodeId,
+        now: OffsetDateTime,
+    ) -> Result<(), Refusal> {
+        self.check_ai_policy_change(actor, node, now)
+    }
+
     /// What the AI inside a session may do where the session is.
     pub fn session_ai(
         &self,

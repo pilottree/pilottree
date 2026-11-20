@@ -246,6 +246,15 @@ pub mod event {
 
     pub const DEPLOY_DEFINITION_SAVED: &str = "deploy.definition_saved";
     pub const DEPLOY_DEFINITION_DELETED: &str = "deploy.definition_deleted";
+    /// When deployments happen on a node and below was said, or taken
+    /// back; nodes that are deployed together were named, or no longer
+    /// are; a deployment of such a group began, and ended.
+    pub const DEPLOY_WINDOW_SET: &str = "deploy.window_set";
+    pub const DEPLOY_WINDOW_LIFTED: &str = "deploy.window_lifted";
+    pub const DEPLOY_GROUP_SAVED: &str = "deploy.group_saved";
+    pub const DEPLOY_GROUP_DELETED: &str = "deploy.group_deleted";
+    pub const DEPLOY_GROUP_STARTED: &str = "deploy.group_started";
+    pub const DEPLOY_GROUP_FINISHED: &str = "deploy.group_finished";
     pub const DEPLOY_STARTED: &str = "deploy.started";
     pub const DEPLOY_SUCCEEDED: &str = "deploy.succeeded";
     pub const DEPLOY_FAILED: &str = "deploy.failed";
@@ -266,6 +275,11 @@ pub mod event {
     pub const DELIVERY_CHECKED: &str = "delivery.checked";
     pub const DELIVERY_APPROVED: &str = "delivery.approved";
     pub const DELIVERY_REJECTED: &str = "delivery.rejected";
+    /// Someone remarked on a delivery.
+    pub const DELIVERY_COMMENTED: &str = "delivery.commented";
+    /// An instruction was typed into a session's runtime for its person:
+    /// by its owner's word, or by a task that runs by itself.
+    pub const SESSION_TOLD: &str = "session.told";
     pub const DELIVERY_WITHDRAWN: &str = "delivery.withdrawn";
     pub const DELIVERY_MERGED: &str = "delivery.merged";
     pub const DELIVERY_FAILED: &str = "delivery.failed";
@@ -330,6 +344,21 @@ pub mod event {
     pub const PACK_REMOVED: &str = "pack.removed";
     pub const TEMPLATE_APPLIED: &str = "template.applied";
     pub const TREE_IMPORTED: &str = "tree.imported";
+
+    /// A service identity was made; a task that runs by itself was
+    /// defined, changed or removed; a run of one began, and ended.
+    pub const SERVICE_CREATED: &str = "service.created";
+    pub const AUTOMATION_SAVED: &str = "automation.saved";
+    pub const AUTOMATION_DELETED: &str = "automation.deleted";
+    pub const AUTOMATION_STARTED: &str = "automation.started";
+    pub const AUTOMATION_FINISHED: &str = "automation.finished";
+
+    /// The same thing done to several nodes: started, the first went
+    /// well and it waits to be gone on with, gone on with, over.
+    pub const BATCH_STARTED: &str = "batch.started";
+    pub const BATCH_WAITING: &str = "batch.waiting";
+    pub const BATCH_CONFIRMED: &str = "batch.confirmed";
+    pub const BATCH_FINISHED: &str = "batch.finished";
 
     /// An extension module was installed or removed, switched on or off
     /// for a machine.
@@ -449,6 +478,12 @@ pub mod event {
         AI_HALT_LOCAL,
         DEPLOY_DEFINITION_SAVED,
         DEPLOY_DEFINITION_DELETED,
+        DEPLOY_WINDOW_SET,
+        DEPLOY_WINDOW_LIFTED,
+        DEPLOY_GROUP_SAVED,
+        DEPLOY_GROUP_DELETED,
+        DEPLOY_GROUP_STARTED,
+        DEPLOY_GROUP_FINISHED,
         DEPLOY_STARTED,
         DEPLOY_SUCCEEDED,
         DEPLOY_FAILED,
@@ -464,6 +499,8 @@ pub mod event {
         DELIVERY_CHECKED,
         DELIVERY_APPROVED,
         DELIVERY_REJECTED,
+        DELIVERY_COMMENTED,
+        SESSION_TOLD,
         DELIVERY_WITHDRAWN,
         DELIVERY_MERGED,
         DELIVERY_FAILED,
@@ -509,6 +546,15 @@ pub mod event {
         PACK_REMOVED,
         TEMPLATE_APPLIED,
         TREE_IMPORTED,
+        SERVICE_CREATED,
+        AUTOMATION_SAVED,
+        AUTOMATION_DELETED,
+        AUTOMATION_STARTED,
+        AUTOMATION_FINISHED,
+        BATCH_STARTED,
+        BATCH_WAITING,
+        BATCH_CONFIRMED,
+        BATCH_FINISHED,
         EXTENSION_INSTALLED,
         EXTENSION_REMOVED,
         EXTENSION_ENABLED,
