@@ -169,8 +169,15 @@ use crate::operations::COLUMNS;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskBody {
-    /// `exec`, `read_file`, `write_file`, `service`, `logs`.
+    /// `exec`, `read_file`, `write_file`, `service`, `logs`, or
+    /// `extension`: an operation of an extension module.
     kind: String,
+    /// For `extension`: the operation, by its capability
+    /// (`ext.<module>.<operation>`), and what it is told.
+    #[serde(default)]
+    operation: String,
+    #[serde(default)]
+    params: serde_json::Map<String, Value>,
     #[serde(default)]
     argv: Vec<String>,
     #[serde(default)]
@@ -216,7 +223,15 @@ pub async fn ask(
                 )
             })
     };
-    let (capability, action, lock) = match body.kind.as_str() {
+    let (capability, action, lock): (&str, Action, bool) = match body.kind.as_str() {
+        "extension" => {
+            let mut conn = state.pool.acquire().await?;
+            let action =
+                crate::extensions::action_for(&mut conn, node, &body.operation, &body.params)
+                    .await?;
+            // One thing at a time to a node, of what a module does to it.
+            (body.operation.as_str(), action, true)
+        }
         "exec" => (
             cap::EXEC,
             Action::Exec {
@@ -274,13 +289,13 @@ pub async fn ask(
         _ => {
             return Err(ApiError::bad_request(
                 "invalid_operation",
-                "kind is exec, read_file, write_file, service or logs",
+                "kind is exec, read_file, write_file, service, logs or extension",
             ));
         }
     };
     let asked = Asked {
         node,
-        capability,
+        capability: capability.to_owned(),
         action,
         purpose: body.purpose,
         request_key: body.request_key,

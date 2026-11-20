@@ -32,7 +32,14 @@ pt — PilotTree
   pt healthcheck     exit 0 if the server on this host answers (for containers)
   pt version         print the version
 
+Making an extension module (these need no server):
+EXT_USAGE
+
 Configuration is read from PILOTTREE_* environment variables; see the installation guide.";
+
+fn usage() -> String {
+    USAGE.replace("EXT_USAGE", crate::authoring::USAGE)
+}
 
 async fn connect(config: &Config) -> Result<PgPool, Failure> {
     Ok(PgPoolOptions::new()
@@ -51,16 +58,17 @@ pub async fn run(args: &[String]) -> Result<i32, Failure> {
         ["restore", file, options @ ..] => restore(file, options).await.map(|()| 0),
         ["doctor"] => doctor().await,
         ["healthcheck"] => Ok(healthcheck()),
+        ["ext", rest @ ..] => crate::authoring::run(rest),
         ["version" | "--version" | "-V"] => {
             println!("pt {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         [] | ["help" | "--help" | "-h"] => {
-            println!("{USAGE}");
+            println!("{}", usage());
             Ok(0)
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             Ok(2)
         }
     }
@@ -269,7 +277,7 @@ async fn restore(file: &str, options: &[&str]) -> Result<(), Failure> {
         }
         ["--identity-file", path] => Unlock::IdentityFile(path.into()),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             return Err(
                 "restore takes a file and at most one of --passphrase-file, --identity-file".into(),
             );

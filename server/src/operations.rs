@@ -100,7 +100,7 @@ impl Asker {
 #[derive(Clone, Debug)]
 pub struct Asked {
     pub node: Uuid,
-    pub capability: &'static str,
+    pub capability: String,
     pub action: Action,
     /// Why, in the asker's words.
     pub purpose: String,
@@ -209,6 +209,28 @@ pub fn summary(action: &Action) -> String {
         Action::WriteFile { path, .. } => format!("write {path}"),
         Action::Service { name, verb, .. } => format!("{verb} {name}"),
         Action::Logs { name, lines, .. } => format!("last {lines} lines of {name}"),
+        Action::Extension {
+            extension,
+            operation,
+            target,
+            params,
+            ..
+        } => {
+            let told: Vec<String> = params
+                .iter()
+                .map(|(key, value)| match value {
+                    Value::String(text) => format!("{key}={text}"),
+                    other => format!("{key}={other}"),
+                })
+                .collect();
+            format!(
+                "{extension}: {operation} {} {}",
+                target.name,
+                told.join(" ")
+            )
+            .trim_end()
+            .to_owned()
+        }
         Action::Unknown => String::new(),
     };
     text.chars().take(500).collect()
@@ -251,7 +273,10 @@ pub fn risk(
         }
         Action::WriteFile { .. } => tags.push("write".to_owned()),
         Action::Service { .. } => tags.push("service".to_owned()),
-        Action::ReadFile { .. } | Action::Logs { .. } | Action::Unknown => {}
+        Action::ReadFile { .. }
+        | Action::Logs { .. }
+        | Action::Extension { .. }
+        | Action::Unknown => {}
     }
     tags.extend(classification.iter().map(|tag| format!("data:{tag}")));
     tags
@@ -435,6 +460,7 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
         .validate()
         .map_err(|reason| ApiError::bad_request("invalid_operation", reason))?;
     let purpose: String = asked.purpose.trim().chars().take(1000).collect();
+    let capability = asked.capability.as_str();
     let snapshot = state.snapshot().await?;
     let mut tx = state.pool.begin().await?;
 
@@ -469,14 +495,14 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
     let request = Request {
         actor: asker.actor(),
         node: NodeId(asked.node),
-        capability: asked.capability,
+        capability,
         now,
     };
-    let command = command_of(asked.capability, &asked.action);
+    let command = command_of(capability, &asked.action);
     let decision = snapshot.decide_operation(&request, command)?;
     // A token narrows what its account may do, here as everywhere.
     let token_stops = match asker {
-        Asker::Person(me) => !me.token_covers(&snapshot, asked.node, asked.capability),
+        Asker::Person(me) => !me.token_covers(&snapshot, asked.node, capability),
         Asker::Ai { .. } => false,
     };
     let effect = if token_stops {
@@ -491,7 +517,7 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
         let why = if token_stops {
             "this token does not reach that capability on this node".to_owned()
         } else {
-            explain(&mut tx, &decision, asked.capability).await?
+            explain(&mut tx, &decision, capability).await?
         };
         Some(("forbidden", why))
     } else {
@@ -500,6 +526,33 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
                 "no_machine",
                 "no machine with an agent stands behind this node".to_owned(),
             )),
+            // A module's operation: the machine's word on it is whether it
+            // has the module, not a capability its configuration lists.
+            Some(machine) if matches!(asked.action, Action::Extension { .. }) => {
+                let halted = (asker.is_ai() && machine.local_halt).then(|| (
+                    "halted",
+                    format!(
+                        "an emergency stop is set on the machine {} itself: no AI acts there until it is lifted there",
+                        machine.name
+                    ),
+                ));
+                let Action::Extension {
+                    extension, version, ..
+                } = &asked.action
+                else {
+                    unreachable!("matched above")
+                };
+                crate::extensions::not_ready(
+                    &mut tx,
+                    machine.agent,
+                    &machine.name,
+                    extension,
+                    version,
+                )
+                .await?
+                .map(|why| ("not_allowed_here", why))
+                .or(halted)
+            }
             Some(machine) => match &machine.exec {
                 None => Some((
                     "not_allowed_here",
@@ -508,11 +561,11 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
                         machine.name
                     ),
                 )),
-                Some(limits) if !limits.capabilities.contains(asked.capability) => Some((
+                Some(limits) if !limits.capabilities.contains(capability) => Some((
                     "not_allowed_here",
                     format!(
                         "the machine {} does not allow `{}`: its own configuration decides that",
-                        machine.name, asked.capability
+                        machine.name, capability
                     ),
                 )),
                 Some(_) if asker.is_ai() && machine.local_halt => Some((
@@ -529,13 +582,22 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
 
     let id = Uuid::new_v4();
     let classification: Vec<String> = node.get("data_classification");
-    let risk = risk(
+    let mut risk = risk(
         &asked.action,
-        asked.capability,
+        capability,
         node.get("production"),
         asker.is_ai(),
         &classification,
     );
+    if let Action::Extension {
+        extension,
+        operation,
+        ..
+    } = &asked.action
+    {
+        // What the module's own description says of the operation.
+        risk.extend(crate::extensions::risk_of(&mut tx, extension, operation).await?);
+    }
     let (session, session_name) = match asker {
         Asker::Ai {
             session,
@@ -546,6 +608,9 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
     };
     let timeout = match &asked.action {
         Action::Exec {
+            timeout_seconds, ..
+        }
+        | Action::Extension {
             timeout_seconds, ..
         } => i32::try_from(*timeout_seconds).unwrap_or(i32::MAX),
         _ => 120,
@@ -558,7 +623,7 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
         None if waits => (
             "waiting",
             "",
-            explain(&mut tx, &decision, asked.capability).await?,
+            explain(&mut tx, &decision, capability).await?,
         ),
         // May go ahead, and is not with the machine yet: `dispatch` sends it.
         None => ("accepted", "", String::new()),
@@ -574,7 +639,7 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
     .bind(asked.node)
     .bind(node.get::<String, _>("name"))
     .bind(machine.as_ref().map(|machine| machine.agent))
-    .bind(asked.capability)
+    .bind(capability)
     .bind(asked.action.kind())
     .bind(sqlx::types::Json(&asked.action))
     .bind(summary(&asked.action))
@@ -634,7 +699,7 @@ pub async fn ask(state: &AppState, asker: &Asker, asked: Asked) -> ApiResult<Ans
         let facts = OperationFacts {
             requester: asker.actor(),
             node: NodeId(asked.node),
-            capability: asked.capability,
+            capability,
             command,
         };
         let standing = match session {

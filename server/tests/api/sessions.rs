@@ -86,6 +86,20 @@ impl Machine {
         name: &str,
         exec: Option<&str>,
     ) -> Self {
+        Self::with_modules(app, url, owner, olivia, name, exec, None).await
+    }
+
+    /// A machine that also runs extension modules, within `extensions`:
+    /// the `[extensions]` part of its configuration.
+    pub async fn with_modules(
+        app: &TestApp,
+        url: &str,
+        owner: &mut Client<'_>,
+        olivia: &Person,
+        name: &str,
+        exec: Option<&str>,
+        extensions: Option<&str>,
+    ) -> Self {
         let root = app.root().await;
         let node = owner.node(root, "server", name).await;
         let prepared = prepare(owner, olivia, node).await;
@@ -114,6 +128,7 @@ observe = false
 [modules]
 sessions = true
 exec = {operations}
+extensions = {modules}
 [sessions]
 isolation = "none"
 home = "{dir}/home"
@@ -127,9 +142,13 @@ dir = "{dir}/secrets"
 age_key_file = "{dir}/age.key"
 [exec]
 {exec}
+[extensions]
+{extensions}
 "#,
             dir = dir.display(),
             operations = exec.is_some(),
+            modules = extensions.is_some(),
+            extensions = extensions.unwrap_or_default(),
             exec = exec
                 .unwrap_or_default()
                 .replace("{dir}", &dir.display().to_string()),
@@ -928,7 +947,15 @@ async fn a_secret_reaches_the_session_and_neither_the_screen_nor_the_server() {
     let before = app.events().await;
     let shown = owner.post(&reveal, ask).await.ok();
     assert_eq!(shown["value"], SECRET);
-    assert_eq!(app.event_types_since(before).await, ["secret.revealed"]);
+    // (A turn of the session's conversation is recorded when it ends,
+    // whenever that is.)
+    let kinds: Vec<String> = app
+        .event_types_since(before)
+        .await
+        .into_iter()
+        .filter(|kind| !kind.starts_with("turn."))
+        .collect();
+    assert_eq!(kinds, ["secret.revealed"]);
 
     // The server kept nothing of it: not in an event, not in any table.
     let everything: Vec<String> = sqlx::query_scalar(

@@ -8,6 +8,7 @@ pub mod backups;
 pub mod browser;
 pub mod deliveries;
 pub mod discovery;
+pub mod extensions;
 pub mod grants;
 pub mod handover;
 pub mod home;
@@ -209,6 +210,16 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/admin/packs/inspect",             Platform, NO, "Read a content pack and say what it holds and what is wrong with it", packs::inspect)
         .route("POST",   "/api/v1/admin/packs",                     Platform, REAUTH, "Install a content pack, or a newer version of one", packs::install)
         .route("DELETE", "/api/v1/admin/packs/{id}",                Platform, REAUTH, "Remove a content pack nothing is made from any more", packs::remove)
+        .route("GET",    "/api/v1/extensions",                      SignedIn, NO, "The extension modules that are installed, and what each adds", extensions::list)
+        .route("POST",   "/api/v1/admin/extensions/inspect",        Platform, NO, "Read a module's package and say what it is, what it asks for and who signed it", extensions::inspect)
+        .route("POST",   "/api/v1/admin/extensions",                Platform, REAUTH, "Install an extension module, or another version of one", extensions::install)
+        .route("GET",    "/api/v1/admin/extension-index",           Platform, NO, "The modules the index named in the settings lists", extensions::index)
+        .route("POST",   "/api/v1/admin/extension-index/inspect",   Platform, NO, "Fetch a module the index lists and say what it is", extensions::inspect_listed)
+        .route("POST",   "/api/v1/admin/extension-index/install",   Platform, REAUTH, "Fetch a module the index lists and install it", extensions::install_listed)
+        .route("DELETE", "/api/v1/admin/extensions/{id}",           Platform, REAUTH, "Remove an extension module from the server and every machine", extensions::remove)
+        .route("PUT",    "/api/v1/admin/extensions/{id}/machines/{agent}", Platform, REAUTH, "Switch a module on for one machine", extensions::enable)
+        .route("DELETE", "/api/v1/admin/extensions/{id}/machines/{agent}", Platform, NO, "Switch a module off for one machine", extensions::disable)
+        .route("GET",    "/api/v1/nodes/{id}/extension-operations", SignedIn, NO, "What extension modules can be asked to do to a node (view)", extensions::offered)
         .route("POST",   "/api/v1/nodes/{id}/from-template",        SignedIn, REAUTH, "Make the nodes of a pack's template under a node (node.manage)", packs::apply)
         .route("GET",    "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "The nodes below a node and their connections, as a file (view)", packs::export)
         .route("POST",   "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "Read a file of nodes back under a node: creates and changes, never deletes (node.manage)", packs::import)

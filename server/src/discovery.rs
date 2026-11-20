@@ -666,6 +666,151 @@ pub async fn connect_item(
     Ok(())
 }
 
+/// Takes in what a machine's extension modules say they found there.
+/// Each is an item of the kind `module`, waiting like everything else
+/// that is found; what a module that looks no longer mentions is no
+/// longer there. Only a module switched on for the machine is heard, and
+/// only of kinds of its own.
+pub async fn found_by_modules(
+    state: &AppState,
+    agent: Uuid,
+    states: &[pilottree_proto::extension::ExtensionState],
+    now: OffsetDateTime,
+) -> ApiResult<()> {
+    let permit = Permit::agent(agent, None);
+    let mut tx = state.pool.begin().await?;
+    let mut fresh = 0;
+    for said in states {
+        if said.state != pilottree_proto::extension::ExtensionRun::Ready {
+            continue;
+        }
+        let looks: Option<bool> = sqlx::query_scalar(
+            "SELECT (e.manifest -> 'discovery' ->> 'every_minutes')::int > 0
+             FROM extension e JOIN extension_machine m ON m.extension_id = e.id
+             WHERE e.id = $1 AND m.agent_id = $2",
+        )
+        .bind(&said.id)
+        .bind(agent)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if looks != Some(true) {
+            continue;
+        }
+        let prefix = format!("{}.", crate::extensions::source(&said.id));
+        let mut seen = Vec::new();
+        for item in said.found.iter().take(MAX_ITEMS) {
+            if !item.kind.starts_with(&prefix) || item.key.is_empty() || item.key.len() > 300 {
+                continue;
+            }
+            let key = format!("{}:{}", said.id, item.key);
+            let name: String = if item.name.trim().is_empty() {
+                &item.key
+            } else {
+                &item.name
+            }
+            .chars()
+            .take(200)
+            .collect();
+            let facts = json!({ "module": said.id, "type": item.kind, "attrs": item.attrs });
+            let known = sqlx::query(
+                "SELECT id, node_id, present FROM discovery_item
+                 WHERE agent_id = $1 AND kind = 'module' AND key = $2 FOR UPDATE",
+            )
+            .bind(agent)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(known) = known {
+                sqlx::query(
+                    "UPDATE discovery_item SET facts = $2, present = true, running = true, last_seen = $3,
+                         missing_since = NULL, stopped_since = NULL,
+                         state = CASE WHEN state = 'bound' AND node_id IS NULL THEN 'pending' ELSE state END
+                     WHERE id = $1",
+                )
+                .bind(known.get::<Uuid, _>("id"))
+                .bind(sqlx::types::Json(&facts))
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                if let (Some(node), false) = (
+                    known.get::<Option<Uuid>, _>("node_id"),
+                    known.get::<bool, _>("present"),
+                ) {
+                    let payload = json!({ "what": "back", "kind": "module", "key": key });
+                    events::append(
+                        &mut tx,
+                        &permit,
+                        event::NODE_RECOVERED,
+                        Some(node),
+                        payload,
+                        now,
+                    )
+                    .await?;
+                }
+            } else {
+                sqlx::query(
+                    "INSERT INTO discovery_item (id, agent_id, kind, key, name, facts, state, present, running,
+                         first_seen, last_seen)
+                     VALUES ($1, $2, 'module', $3, $4, $5, 'pending', true, true, $6, $6)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(agent)
+                .bind(&key)
+                .bind(&name)
+                .bind(sqlx::types::Json(&facts))
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                fresh += 1;
+            }
+            seen.push(key);
+        }
+        let gone = sqlx::query(
+            "UPDATE discovery_item SET present = false, missing_since = $4
+             WHERE agent_id = $1 AND kind = 'module' AND present AND starts_with(key, $2) AND NOT (key = ANY($3))
+             RETURNING key, node_id",
+        )
+        .bind(agent)
+        .bind(format!("{}:", said.id))
+        .bind(&seen)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in gone {
+            if let Some(node) = row.get::<Option<Uuid>, _>("node_id") {
+                let payload = json!({ "what": "missing", "kind": "module", "key": row.get::<String, _>("key") });
+                events::append(
+                    &mut tx,
+                    &permit,
+                    event::NODE_DRIFTED,
+                    Some(node),
+                    payload,
+                    now,
+                )
+                .await?;
+            }
+        }
+    }
+    let machine: Option<Uuid> = sqlx::query_scalar("SELECT node_id FROM agent WHERE id = $1")
+        .bind(agent)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+    if let (Some(machine), true) = (machine, fresh > 0) {
+        events::append(
+            &mut tx,
+            &permit,
+            event::DISCOVERY_FOUND,
+            Some(machine),
+            json!({ "count": fresh, "by": "module" }),
+            now,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Tells a machine which files to keep an eye on: the whole list, each
 /// time the list changes and each time the machine connects. A machine
 /// that connects, has nothing to watch and — by its last report — watches

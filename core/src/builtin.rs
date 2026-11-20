@@ -331,6 +331,13 @@ pub mod event {
     pub const TEMPLATE_APPLIED: &str = "template.applied";
     pub const TREE_IMPORTED: &str = "tree.imported";
 
+    /// An extension module was installed or removed, switched on or off
+    /// for a machine.
+    pub const EXTENSION_INSTALLED: &str = "extension.installed";
+    pub const EXTENSION_REMOVED: &str = "extension.removed";
+    pub const EXTENSION_ENABLED: &str = "extension.enabled";
+    pub const EXTENSION_DISABLED: &str = "extension.disabled";
+
     /// A person's own browser was asked to run, was stopped, was removed
     /// with what it held.
     pub const BROWSER_STARTED: &str = "browser.started";
@@ -502,6 +509,10 @@ pub mod event {
         PACK_REMOVED,
         TEMPLATE_APPLIED,
         TREE_IMPORTED,
+        EXTENSION_INSTALLED,
+        EXTENSION_REMOVED,
+        EXTENSION_ENABLED,
+        EXTENSION_DISABLED,
         BROWSER_STARTED,
         BROWSER_STOPPED,
         BROWSER_REMOVED,

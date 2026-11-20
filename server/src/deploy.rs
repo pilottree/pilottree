@@ -417,7 +417,7 @@ async fn step(
     env.insert(ENV_PREVIOUS.to_owned(), previous.to_owned());
     let asked = Asked {
         node,
-        capability: cap::DEPLOY_SCRIPT,
+        capability: cap::DEPLOY_SCRIPT.to_owned(),
         action: Action::Exec {
             argv: argv.to_vec(),
             cwd: definition.cwd.clone(),

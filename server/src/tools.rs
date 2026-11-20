@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 mod browsing;
 mod knowledge;
+mod modules;
 
 use crate::deploy;
 use crate::error::{ApiError, ApiResult};
@@ -71,7 +72,17 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-/// The tools, as `tools/list` gives them.
+/// The tools, as `tools/list` gives them: PilotTree's own, and one for
+/// each operation of an installed extension module that an AI may be let do.
+pub async fn list_for(state: &AppState) -> Value {
+    let mut all = list();
+    if let Some(tools) = all["tools"].as_array_mut() {
+        tools.extend(modules::list(state).await);
+    }
+    all
+}
+
+/// PilotTree's own tools.
 #[must_use]
 pub fn list() -> Value {
     let node = json!({ "type": "string", "description": "The node to act on: its path as node_list shows it, or its id." });
@@ -385,6 +396,11 @@ async fn told(state: &AppState, row: &PgRow) -> Value {
                     clip(&String::from_utf8_lossy(&bytes))
                 }
                 "write_file" => "written".to_owned(),
+                // What the module said it came to, then what there is to read.
+                "extension" => {
+                    let stdout = output["stdout"].as_str().unwrap_or_default();
+                    clip(format!("{reason}\n{stdout}").trim())
+                }
                 _ => {
                     let (stdout, stderr) = (
                         output["stdout"].as_str().unwrap_or_default(),
@@ -528,6 +544,11 @@ async fn call(
     }
     // What its owner's own browser shows, and what is done in it.
     if let Some(answer) = browsing::call(state, &snapshot, asker, name, arguments).await {
+        return answer;
+    }
+
+    // What an extension module does to a node.
+    if let Some(answer) = modules::call(state, &snapshot, asker, this, name, arguments).await {
         return answer;
     }
 
@@ -688,7 +709,7 @@ async fn call(
     }
     let asked = Asked {
         node,
-        capability,
+        capability: capability.to_owned(),
         action,
         purpose,
         request_key: None,
@@ -747,7 +768,7 @@ pub fn take(
                     .to_owned(),
             }),
             Ok(Some(asker)) => match method.as_str() {
-                "tools/list" => Ok(list()),
+                "tools/list" => Ok(list_for(&state).await),
                 "tools/call" => match params["name"].as_str() {
                     Some(name) => call(&state, &asker, this, name, &params["arguments"]).await,
                     None => Err(wrong("a call names a tool")),

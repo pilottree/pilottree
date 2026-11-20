@@ -82,6 +82,9 @@ pub struct Settings {
     /// `on`: where a browser goes is kept — the address without what
     /// follows a `?`, and when. `off`: it is not.
     pub browser_visit_log: String,
+    /// Where an index of extension modules is: an http(s) address.
+    /// Empty: modules are installed from files only.
+    pub extension_index: String,
 }
 
 /// The risks as installed. They name what is common; an administrator
@@ -133,6 +136,7 @@ impl Default for Settings {
             browser_host: String::new(),
             browser_idle_minutes: 30,
             browser_visit_log: "on".to_owned(),
+            extension_index: String::new(),
         }
     }
 }
@@ -269,6 +273,15 @@ impl Settings {
             return Err(ApiError::bad_request(
                 "invalid_setting",
                 "browser_visit_log must be on or off",
+            ));
+        }
+        if !(self.extension_index.is_empty()
+            || self.extension_index.len() <= 500
+                && crate::extensions::index::valid_address(&self.extension_index))
+        {
+            return Err(ApiError::bad_request(
+                "invalid_setting",
+                "extension_index must be an http(s) address, or empty",
             ));
         }
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {

@@ -116,7 +116,12 @@ pub async fn list(
                 Some(machine.to_string())
             };
             item["leads_to"] = json!(leads_to);
-            item["suggest"] = json!({ "type": if site { "site" } else { "service" }, "parent": parent });
+            // What a module found is of the kind the module says.
+            let kind = match item["facts"]["type"].as_str() {
+                Some(kind) if item["kind"] == "module" => kind.to_owned(),
+                _ => if site { "site" } else { "service" }.to_owned(),
+            };
+            item["suggest"] = json!({ "type": kind, "parent": parent });
             item["can"] = json!({
                 "decide": me.token.is_none() && me.allowed(&snapshot, machine, NODE_MANAGE, meta.now),
             });
@@ -253,10 +258,18 @@ pub async fn confirm(
             let permit = me.permit_node(&snapshot, known, NODE_MANAGE, now)?;
             let attrs = match (&service, kind.as_str()) {
                 (Some(service), _) => json!({ "service": service }),
+                // What its module said of it: what the module is told
+                // again when it is asked to do something to the node.
+                (None, "module") if facts["attrs"].is_object() => facts["attrs"].clone(),
+                (None, "module") => json!({}),
                 (None, _) => json!({ "domains": facts["domains"] }),
             };
             let name = asked.name.unwrap_or_else(|| row.get("name"));
-            let default = if kind == "site" { "site" } else { "service" };
+            let default = match kind.as_str() {
+                "site" => "site",
+                "module" => facts["type"].as_str().unwrap_or("service"),
+                _ => "service",
+            };
             let spec = NodeSpec {
                 parent,
                 kind: asked.r#type.as_deref().unwrap_or(default),
