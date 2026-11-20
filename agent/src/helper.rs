@@ -453,6 +453,10 @@ pub async fn serve(options: Options) -> Result<(), String> {
 
 // ───────────────────────── the agent's side ─────────────────────────
 
+/// What the Linux users of extension modules are named. No account's
+/// sessions run as a user so named.
+pub const MODULE_USER_PREFIX: &str = "pt-x-";
+
 /// How the agent reaches what a session runs as.
 #[derive(Clone, Debug)]
 pub enum Runner {
@@ -504,8 +508,25 @@ impl Runner {
         }
     }
 
-    /// The user an account's sessions run as, made if need be.
+    /// The user an account's sessions run as, made if need be. Never one
+    /// of the names kept for extension modules, whatever the server asks:
+    /// a person's session must not run as a module's user, nor a module as
+    /// a person's.
     pub async fn ensure_user(&self, name: &str) -> Result<UserInfo, String> {
+        if name.starts_with(MODULE_USER_PREFIX) {
+            return Err(format!(
+                "`{name}` is a name kept for extension modules: no session runs as it"
+            ));
+        }
+        self.ensure(name).await
+    }
+
+    /// The user an extension module runs as, made if need be.
+    pub async fn ensure_module_user(&self, module: &str) -> Result<UserInfo, String> {
+        self.ensure(&format!("{MODULE_USER_PREFIX}{module}")).await
+    }
+
+    async fn ensure(&self, name: &str) -> Result<UserInfo, String> {
         match self {
             Runner::Direct { home, runtime_dir } => {
                 let mut me = exec::myself();
@@ -542,6 +563,9 @@ impl Runner {
     }
 
     pub async fn lock_user(&self, name: &str) -> Result<(), String> {
+        if name.starts_with(MODULE_USER_PREFIX) {
+            return Err(format!("`{name}` is no account's user"));
+        }
         match self {
             Runner::Direct { .. } => Ok(()),
             Runner::Helper { socket } => {

@@ -562,6 +562,14 @@ impl Agent {
                         Down::Kept { key } => self.tell(Command::Kept(key)).await,
                         Down::TurnRevert { revert } => self.tell(Command::TurnRevert(revert)).await,
                         Down::Deliver { deliver } => self.tell(Command::Deliver(deliver)).await,
+                        Down::Tell { request, session, text } => {
+                            if self.sessions.is_some() {
+                                self.tell(Command::Tell { request, session, text }).await;
+                            } else {
+                                let error = "this machine hosts no sessions".to_owned();
+                                send!(Up::Told { request, session, error });
+                            }
+                        }
                         Down::BranchPush { request, session } => {
                             self.tell(Command::BranchPush { request, session }).await;
                         }

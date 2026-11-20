@@ -106,6 +106,35 @@ pub struct SessionSpec {
 
 /// The most a runtime is told when it starts.
 pub const MAX_CONTEXT: usize = 9000;
+/// The most that is typed into a runtime as one instruction
+/// ([`crate::message::Down::Tell`]).
+pub const MAX_TOLD: usize = 8000;
+
+/// An instruction as it is typed into a runtime: one line, with nothing
+/// in it that a terminal would take for a key. `None`: nothing is left
+/// to say.
+#[must_use]
+pub fn told_line(text: &str) -> Option<String> {
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let word: String = word.chars().filter(|c| !c.is_control()).collect();
+        if word.is_empty() {
+            continue;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&word);
+    }
+    if line.len() > MAX_TOLD {
+        let mut end = MAX_TOLD;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+    }
+    Some(line).filter(|line| !line.is_empty())
+}
 
 /// What a machine says about one session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +276,24 @@ pub fn valid_env_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_is_typed_into_a_runtime_is_one_line_and_no_keys() {
+        assert_eq!(
+            told_line("  Change the title.\n\nThen\ttell me.\r\n").as_deref(),
+            Some("Change the title. Then tell me.")
+        );
+        // Nothing a terminal takes for a key: an escape, a bell, a delete.
+        assert_eq!(
+            told_line("a\u{1b}[2Jb \u{7}c\u{7f}").as_deref(),
+            Some("a[2Jb c")
+        );
+        assert_eq!(told_line(" \n\t "), None);
+        assert_eq!(told_line("\u{1b}"), None);
+        let long = "é".repeat(MAX_TOLD);
+        let cut = told_line(&long).unwrap();
+        assert!(cut.len() <= MAX_TOLD && cut.chars().all(|c| c == 'é'));
+    }
 
     #[test]
     fn a_session_from_a_newer_server_is_still_a_session() {

@@ -206,6 +206,13 @@ pub enum Up {
         #[serde(default)]
         error: String,
     },
+    /// The answer to [`Down::Tell`]: typed, or `error` says why not.
+    Told {
+        request: Uuid,
+        session: Uuid,
+        #[serde(default)]
+        error: String,
+    },
     /// How every browser on this machine is. Said after each
     /// [`Down::Browsers`], and whenever one changes by itself.
     Browsers {
@@ -451,6 +458,14 @@ pub enum Down {
     BranchPush {
         request: Uuid,
         session: Uuid,
+    },
+    /// Type an instruction into a session's runtime, as its person would
+    /// at its terminal: one line, then the key that sends it. Only for a
+    /// kind of runtime that takes instructions; never for a plain shell.
+    Tell {
+        request: Uuid,
+        session: Uuid,
+        text: String,
     },
     /// Every browser that should exist on this machine, and whether it is
     /// to run. One that is not listed is stopped; what it is signed in to

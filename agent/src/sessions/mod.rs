@@ -143,6 +143,12 @@ pub enum Command {
         request: Uuid,
         session: Uuid,
     },
+    /// Type an instruction into a session's runtime.
+    Tell {
+        request: Uuid,
+        session: Uuid,
+        text: String,
+    },
     TunnelOpen {
         tunnel: Uuid,
         session: Uuid,
@@ -503,6 +509,23 @@ impl Inner {
                 let inner = Arc::clone(self);
                 tokio::spawn(async move { inner.push_branch(request, session).await });
             }
+            Command::Tell {
+                request,
+                session,
+                text,
+            } => {
+                let inner = Arc::clone(self);
+                tokio::spawn(async move {
+                    let error = inner.tell(session, &text).await.err().unwrap_or_default();
+                    inner
+                        .send(Up::Told {
+                            request,
+                            session,
+                            error,
+                        })
+                        .await;
+                });
+            }
             Command::TunnelOpen {
                 tunnel,
                 session,
@@ -579,6 +602,44 @@ impl Inner {
                 .await;
             tracing::warn!(session = %id, "a session's AI was interrupted by an emergency stop");
         });
+    }
+
+    /// Types an instruction into a session's runtime, as its person would
+    /// at its terminal: the line, then the key that sends it. Only into a
+    /// kind of runtime that takes instructions, and only one that is there.
+    async fn tell(&self, id: Uuid, text: &str) -> Result<(), String> {
+        let (user, runtime) = {
+            let book = locked(&self.book);
+            let entry = book
+                .sessions
+                .get(&id)
+                .ok_or("this machine has no such session")?;
+            (entry.user.clone(), entry.spec.runtime.clone())
+        };
+        if !runtime::adapter(&runtime).is_some_and(|adapter| adapter.takes_instructions()) {
+            return Err("a session of this kind is not told anything this way".to_owned());
+        }
+        let user = user.ok_or("the session has not been started here")?;
+        let line = pilottree_proto::session::told_line(text).ok_or("there is nothing to say")?;
+        if !self.tmux_state(&user, id).await?.0 {
+            return Err("the session is not running".to_owned());
+        }
+        let name = tmux_name(id);
+        // The line as it is, key names in it meaning nothing; then Enter.
+        for keys in [
+            vec!["send-keys", "-t", &name, "-l", "--", &line],
+            vec!["send-keys", "-t", &name, "Enter"],
+        ] {
+            let out = self
+                .runner
+                .run(&user, Self::tmux(id, &keys).timeout(10))
+                .await?;
+            if !out.ok() {
+                return Err(format!("it could not be typed in: {}", out.reason()));
+            }
+        }
+        tracing::info!(session = %id, chars = line.chars().count(), "an instruction was typed into a session for its person");
+        Ok(())
     }
 
     /// Makes the machine agree with the list, one session at a time each.

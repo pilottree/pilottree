@@ -124,6 +124,12 @@ pub trait Adapter: Sync {
     fn asks_person(&self, _input: &str, _gate: Gate) -> bool {
         false
     }
+    /// Whether an instruction can be typed into it for its person: a
+    /// line, then the key that sends it. Never a plain shell, where a
+    /// line is a command.
+    fn takes_instructions(&self) -> bool {
+        false
+    }
     /// Whether its commands are set up once for the whole machine rather
     /// than for each session: then they are also run where there is no
     /// session, and must stay out of the way there.
@@ -272,6 +278,10 @@ impl Adapter for ClaudeCode {
     }
 
     fn reports_state(&self) -> bool {
+        true
+    }
+
+    fn takes_instructions(&self) -> bool {
         true
     }
 
@@ -573,6 +583,10 @@ impl Adapter for Codex {
         true
     }
 
+    fn takes_instructions(&self) -> bool {
+        true
+    }
+
     /// The hooks page, "Tool coverage": a command arrives as `Bash`, a
     /// patch as `apply_patch`.
     fn tool_class(&self, tool: &str) -> ToolClass {
@@ -860,6 +874,10 @@ impl Adapter for Fake {
     }
 
     fn reports_state(&self) -> bool {
+        true
+    }
+
+    fn takes_instructions(&self) -> bool {
         true
     }
 

@@ -13,7 +13,8 @@
 //! 2. what a module's operation is — whether it only reads, whether an AI
 //!    may be let do it — is read from the package that was signed, never
 //!    from what the server says of it;
-//! 3. a module runs as a Linux user of its own (`pt-x-<id>`, made by the
+//! 3. a module runs as a Linux user of its own (`pt-x-<id>` — a name no
+//!    account's sessions are ever run as — made by the
 //!    privileged helper) where the machine has the helper: it reaches
 //!    nothing of the agent's and nothing of anyone's session. Without the
 //!    helper it runs as the agent's own user, and the server is told so.
@@ -136,12 +137,6 @@ fn sh(script: &str) -> Cmd {
     Cmd::new(["/bin/sh", "-c", script])
 }
 
-/// The Linux user a module runs as, where it has one of its own.
-#[must_use]
-pub fn user_name(id: &str) -> String {
-    format!("pt-x-{id}")
-}
-
 impl Shared {
     fn isolated(&self) -> bool {
         self.helper.is_some()
@@ -214,7 +209,7 @@ impl Shared {
             return Err("the package is not the one that was named".to_owned());
         }
         let runner = self.runner(&package.id);
-        let user = runner.ensure_user(&user_name(&package.id)).await?;
+        let user = runner.ensure_module_user(&package.id).await?;
         let run = |script: &'static str, stdin: Option<String>| {
             let mut cmd = sh(script).env("PT_V", &package.version).timeout(120);
             cmd.stdin = stdin;
@@ -809,7 +804,7 @@ impl Inner {
         for (spec, manifest) in kept.installed {
             let package = spec.package.clone();
             let runner = self.shared().runner(&package.id);
-            let user = match runner.ensure_user(&user_name(&package.id)).await {
+            let user = match runner.ensure_module_user(&package.id).await {
                 Ok(user) => user,
                 Err(error) => {
                     tracing::warn!(module = %package.id, error, "a module that was in place cannot be run any more");

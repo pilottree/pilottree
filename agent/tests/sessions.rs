@@ -703,3 +703,25 @@ async fn a_call_of_pilottrees_tools_goes_to_the_server_and_its_answer_comes_back
     assert_eq!(reply, "");
     assert!(machine.calls.is_empty());
 }
+
+#[tokio::test]
+async fn no_session_runs_as_a_user_kept_for_extension_modules_whatever_the_server_says() {
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let mut spec = machine.spec("x-bench");
+    assert_eq!(spec.user, "pt-x-bench");
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    let failed = machine.in_state(id, "failed").await;
+    assert!(
+        failed.detail.contains("kept for extension modules"),
+        "{}",
+        failed.detail
+    );
+    assert!(!machine.tmux_alive(id));
+    // The same account under a name of its own runs.
+    spec.user = "pt-user-x-bench".to_owned();
+    spec.attempt = 2;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+}
