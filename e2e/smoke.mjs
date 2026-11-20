@@ -1563,6 +1563,168 @@ try {
     expect(true, "the runtime reaches PilotTree's tools, which are told which session it is by variables named, not written");
     expect(errors.length === 0, `no page error: ${errors.join("; ")}`);
     await save();
+  } else if (phase === "batch") {
+    // The same thing on two nodes: the first alone, the other once
+    // whoever asked has looked and says to go on.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/approvals`);
+    await owner.getByRole("link", { name: "Do the same thing to several nodes…" }).click();
+    const form = owner.getByTestId("batch-new");
+    await form.waitFor();
+    for (const name of ["dev-1", "shop"]) await form.getByTestId("batch-nodes").getByRole("checkbox", { name, exact: true }).check();
+    await form.getByText("First, alone: dev-1. Then: shop.").waitFor();
+    await form.getByTestId("batch-command").fill(["sh", "-c", "echo done >> /srv/app/batch.log"].join("\n"));
+    await field(form, "What it is for").fill("the same line on both");
+    await form.getByRole("button", { name: "Do the first one" }).click();
+    const batch = owner.getByTestId("batch").first();
+    await batch.locator("h2 .badge", { hasText: "waits for you" }).waitFor({ timeout: 90000 });
+    const rows = batch.getByTestId("batch-members").locator("tr");
+    expect((await rows.nth(0).innerText()).includes("done") && (await rows.nth(1).innerText()).includes("waiting"),
+      "the first node is done and the second has not been touched: the batch waits to be gone on with");
+    await owner.screenshot({ path: "out/55-batch-waits.png", fullPage: true });
+    await batch.getByRole("button", { name: "Go on with the rest" }).click();
+    await batch.locator("h2 .badge", { hasText: "done" }).waitFor({ timeout: 90000 });
+    expect((await rows.nth(1).innerText()).includes("done"), "gone on with, the second node was done too — an operation of its own on its own node");
+    await save();
+  } else if (phase === "windows") {
+    // A period in which nothing is deployed: it holds for whoever set it too.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: /shop$/ }).first().click();
+    await owner.getByRole("heading", { name: "shop", exact: true }).waitFor();
+    await owner.getByRole("link", { name: "Deploy", exact: true }).click();
+    const windows = owner.getByTestId("deploy-windows");
+    await windows.getByText("Nothing is set: a deployment may be started at any time.").waitFor({ timeout: 30000 });
+    await windows.getByText("Say when deployments happen").click();
+    const local = (hours) => owner.evaluate((ahead) => {
+      const at = new Date(Date.now() + ahead * 3600 * 1000);
+      const two = (n) => String(n).padStart(2, "0");
+      return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+    }, hours);
+    await windows.getByTestId("window-from").fill(await local(-1));
+    await windows.getByTestId("window-to").fill(await local(24));
+    await field(windows, "Why").fill("the sale");
+    await windows.getByRole("button", { name: "Set it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByTestId("deploy-held"));
+    expect((await owner.getByTestId("deploy-held").innerText()).includes("Nothing is deployed on shop and below until"), "the node says that nothing is deployed there, and until when");
+    const deployForm = owner.locator("section.card", { hasText: "Live now:" });
+    const before = await owner.getByTestId("live-version").innerText();
+    await field(deployForm, "Version").fill("2.0");
+    await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+    await deployForm.getByText("Deployments are held back here right now.").waitFor({ timeout: 30000 });
+    expect((await owner.getByTestId("live-version").innerText()) === before, "a deployment is refused — for the project's owner, who set the period, too");
+    await owner.screenshot({ path: "out/56-deployments-held.png", fullPage: true });
+    await windows.getByRole("button", { name: "Take back" }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Take back" }).click();
+    await confirmIfAsked(owner, secret, windows.getByText("Nothing is set: a deployment may be started at any time."));
+    await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+    await owner.getByTestId("live-version").getByText("2.0").waitFor({ timeout: 120000 });
+    expect(true, "taken back by who set it, the deployment goes through");
+    await save();
+  } else if (phase === "review") {
+    // A delivery sent back with a remark; its owner has their own AI told
+    // what the review asked for — and nobody else can.
+    const { page: owner, save } = await ownerPage(browser);
+    const ids = JSON.parse(readFileSync("out/sessions.json", "utf8"));
+    const { page: quin, save: keepQuin } = await memberPage(browser, "quin");
+    await quin.goto(`${base}/session/${ids.quin}`);
+    await quin.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 120000 });
+    await terminalShows(quin, ">");
+    await typeIn(quin, "write review.txt first try && describe feature Something to review");
+    await terminalShows(quin, "wrote review.txt");
+    await quin.getByTestId("turn-row").filter({ hasText: "Something to review" }).waitFor({ timeout: 60000 });
+    await quin.getByRole("button", { name: "Deliver…" }).click();
+    const deliver = quin.locator("dialog[open]");
+    await field(deliver, "What is being delivered").fill("Something to review");
+    await deliver.getByRole("button", { name: "Submit" }).click();
+    await quin.getByRole("link", { name: "Something to review" }).first().click();
+    await quin.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 180000 });
+    const delivery = quin.url();
+
+    console.log("a reviewer remarks on a line, and sends it back");
+    await owner.goto(delivery);
+    const review = owner.getByTestId("review");
+    await field(review, "About").selectOption("review.txt");
+    await field(review, "Line").fill("1");
+    await review.getByTestId("remark-body").fill("Call it the second try.");
+    await review.getByRole("button", { name: "Add the remark" }).click();
+    await review.getByTestId("remarks").getByText("Call it the second try.").waitFor({ timeout: 30000 });
+    expect((await review.getByRole("button", { name: /Show what my AI would be told/ }).count()) === 0, "the reviewer is not offered to have someone else's AI told anything");
+    await owner.getByRole("button", { name: "Send back" }).click();
+    const sending = owner.locator("dialog[open]");
+    await field(sending, "Why not").fill("nearly");
+    await sending.getByRole("button", { name: "Send back" }).click();
+    await owner.locator("h1 .badge", { hasText: "sent back" }).waitFor({ timeout: 30000 });
+
+    console.log("its owner reads the instruction, and sends it to their own AI");
+    await quin.goto(delivery);
+    const mine = quin.getByTestId("review");
+    await mine.getByText("This delivery was sent back.").waitFor({ timeout: 30000 });
+    await mine.getByRole("button", { name: "Show what my AI would be told", exact: true }).click();
+    const words = mine.locator("blockquote.instruction");
+    await words.waitFor();
+    const text = await words.innerText();
+    expect(text.includes('The delivery "Something to review" was sent back by olivia') && text.includes("on review.txt, line 1") && text.includes("Call it the second try."),
+      "she is shown, word for word, what would be typed into her session — the reviewer's remark in it, marked as the reviewer's");
+    await quin.screenshot({ path: "out/57-review-back.png", fullPage: true });
+    await mine.getByRole("button", { name: "Tell my AI" }).click();
+    await mine.getByText("Typed into your session.").waitFor({ timeout: 60000 });
+    await quin.goto(`${base}/session/${ids.quin}`);
+    await terminalShows(quin, 'The delivery "Something to review" was sent back by olivia', 60000);
+    expect(true, "by her word it was typed into her session, as an instruction to her AI");
+    await keepQuin();
+    await save();
+  } else if (phase === "task") {
+    // A task that runs by itself: an identity nobody is behind, granted
+    // what it needs like anyone, an AI told one thing and stopped.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    console.log("a service identity");
+    await owner.goto(`${base}/admin/services`);
+    await owner.getByText("There is none.").waitFor();
+    const making = owner.locator("section.card", { hasText: "Make a service identity" });
+    await field(making, "Username").fill("nightly");
+    await field(making, "What it is for").fill("Nightly checks");
+    await making.getByRole("button", { name: "Make it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByTestId("services").locator("tr", { hasText: "nightly" }));
+    expect(true, "an account nobody is behind: it has nothing to sign in with");
+
+    console.log("granted what the task needs, like anyone");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("Demo project").click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    const who = await owner.getByLabel("Who").locator("option", { hasText: "nightly" }).getAttribute("value");
+    for (const capability of ["view", "session.manage"]) {
+      await owner.getByLabel("Who").selectOption(who);
+      await owner.getByLabel("Capability").selectOption(capability);
+      await owner.getByLabel("Reason").fill(`the nightly task: ${capability}`);
+      await owner.getByRole("button", { name: "Add a grant" }).click();
+      await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: `the nightly task: ${capability}` }));
+    }
+
+    console.log("a task on the repository, run now");
+    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await owner.getByRole("link", { name: "Sessions", exact: true }).click();
+    const tasks = owner.getByTestId("tasks");
+    await tasks.getByRole("button", { name: "Define a task" }).click();
+    const editor = owner.locator("dialog[open]");
+    await field(editor, "Name").fill("look around");
+    await editor.getByTestId("task-prompt").fill("write nightly.txt nothing odd && describe investigation Nightly look");
+    await field(editor, "On the machine").selectOption({ label: "dev-1" });
+    await field(editor, "AI runtime").selectOption({ label: "Stand-in runtime (no AI)" });
+    await field(editor, "Every so many minutes").fill("1440");
+    await editor.getByRole("button", { name: "Save" }).click();
+    const task = tasks.getByTestId("task").filter({ hasText: "look around" });
+    await confirmIfAsked(owner, secret, task);
+    expect((await task.innerText()).includes("as nightly, on dev-1") && (await task.innerText()).includes("every 1440 minutes"), "the task says as whom it runs, where and when");
+    await task.getByRole("button", { name: "Run now" }).click();
+    const ran = task.getByTestId("task-runs").locator("tr").first();
+    await ran.locator(".badge", { hasText: "done" }).waitFor({ timeout: 240000 });
+    expect((await ran.innerText()).includes("by hand"), "its run started a session as nightly, told the AI the task's words, and stopped it when it was done");
+    await owner.screenshot({ path: "out/58-task.png", fullPage: true });
+    await ran.getByRole("link", { name: "what it did" }).click();
+    await owner.getByTestId("turn-prompt").filter({ hasText: "write nightly.txt nothing odd" }).waitFor({ timeout: 30000 });
+    expect((await owner.getByTestId("turn-prompt").innerText()).includes("Nobody is at this terminal"), "the turn it came to is on the timeline like any other, with what it was told");
+    await save();
   } else if (phase === "servers") {
     // Two servers, one client: the list of servers travels along, each
     // server keeps its own sign-in, and nothing of one is shown at the other.

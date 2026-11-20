@@ -530,6 +530,34 @@ docker exec "$DEV" sh -ec '
 '
 echo "  ok  on dev-1 the second runtime's turn is a commit on its session's branch, in its owner's name; outside a session the machine's hooks stay out of the way"
 
+step "the same on several nodes; deployments held back; a review and back; a task that runs by itself"
+browser batch
+[ "$(docker exec "$DEV" sh -c 'wc -l < /srv/app/batch.log')" = 2 ] || { echo "the batch did not run once on each of its two nodes"; exit 1; }
+echo "  ok  on dev-1 the batch's command ran twice: once for each node"
+browser windows
+browser review
+browser task
+docker exec "$DEV" sh -ec '
+    id pt-nightly >/dev/null
+    found=""
+    for dir in /home/pt-nightly/pilottree/sessions/*/; do
+        if [ -f "$dir/nightly.txt" ]; then found=$dir; fi
+    done
+    [ -n "$found" ] || { echo "no session of the service identity holds what the task wrote"; exit 1; }
+    cd "$found"
+    git log -1 --format=%B | grep -q "^PilotTree-Turn: "
+    test -z "$(git status --porcelain)"
+    # Its Linux user is its own, as every account has one of its own.
+    test "$(stat -c %a /home/pt-nightly)" = 700
+    ! runuser -u pt-nightly -- ls /home/pt-olivia >/dev/null 2>&1
+'
+echo "  ok  on dev-1 the task ran as pt-nightly, a user of its own; what it changed is a commit on its session's branch"
+kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'batch.finished') || ' ' || count(*) FILTER (WHERE type = 'deploy.window_set')
+    || ' ' || count(*) FILTER (WHERE type = 'delivery.commented') || ' ' || count(*) FILTER (WHERE type = 'session.told')
+    || ' ' || count(*) FILTER (WHERE type = 'automation.finished') FROM event) TO STDOUT")
+echo "  ok  the event log holds the batch, the period, the remark, what was typed for someone, and the task's run: $kept"
+case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+
 step "a second server: one client goes from one to the other"
 second up -d --wait >/dev/null
 docker network connect --alias server-b "$NETWORK" "${PROJECT_B}-server-1"
