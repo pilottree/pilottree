@@ -25,7 +25,9 @@ use crate::tunnel::{self, Tunnel};
 
 /// How long one question may take.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// How long after a failure a browser is listened to again.
+/// How long after a failure a browser is listened to again: soon at
+/// first, for one that is still starting.
+const SOON: Duration = Duration::from_secs(2);
 const AGAIN: Duration = Duration::from_secs(15);
 
 /// A conversation with a browser.
@@ -217,6 +219,7 @@ pub fn watch(state: &AppState, browser: Uuid, agent: Uuid) {
     let state = state.clone();
     tokio::spawn(async move {
         let mut complained = false;
+        let mut failed = 0u32;
         loop {
             let still: Option<bool> = sqlx::query_scalar(
                 "SELECT desired = 'running' AND state = 'running' FROM browser_instance WHERE id = $1 AND agent_id = $2",
@@ -230,12 +233,18 @@ pub fn watch(state: &AppState, browser: Uuid, agent: Uuid) {
             if still != Some(true) || !state.agents.is_online(agent) {
                 break;
             }
-            if let Err(error) = listen(&state, browser, agent).await
-                && !std::mem::replace(&mut complained, true)
-            {
-                tracing::info!(%browser, error, "where a browser goes is not being recorded");
+            match listen(&state, browser, agent).await {
+                Ok(()) => failed = 0,
+                Err(error) => {
+                    failed += 1;
+                    // A browser that has just started is not there yet;
+                    // one that never is, is said once.
+                    if failed == 5 && !std::mem::replace(&mut complained, true) {
+                        tracing::info!(%browser, error, "where a browser goes is not being recorded");
+                    }
+                }
             }
-            tokio::time::sleep(AGAIN).await;
+            tokio::time::sleep(if failed <= 5 { SOON } else { AGAIN }).await;
         }
         locked(&state.browsers.watching).remove(&browser);
     });
@@ -246,14 +255,29 @@ pub fn watch(state: &AppState, browser: Uuid, agent: Uuid) {
 async fn listen(state: &AppState, browser: Uuid, agent: Uuid) -> Result<(), String> {
     let mut cdp = Cdp::connect(state, agent, browser).await?;
     // Where each page was last seen to be. What is open as listening
-    // begins is where the browser is, not somewhere it went just now: a
-    // connection made again must not record every open page again.
-    let mut at: HashMap<String, String> = cdp
-        .pages()
-        .await?
-        .into_iter()
-        .filter_map(|(id, _, url)| Some((id, super::address(&url)?)))
-        .collect();
+    // begins was gone to while nobody listened — a browser runs for a
+    // moment before it can be listened to — unless it is on record
+    // already from this run: a connection made again must not record
+    // every open page again.
+    let mut at: HashMap<String, String> = HashMap::new();
+    for (id, _, url) in cdp.pages().await? {
+        let Some(address) = super::address(&url) else {
+            continue;
+        };
+        let on_record: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM browser_visit v JOIN browser_instance b ON b.id = v.instance_id
+                            WHERE v.instance_id = $1 AND v.url = $2 AND v.at >= COALESCE(b.asked_at, b.created_at))",
+        )
+        .bind(browser)
+        .bind(&address)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(true);
+        if !on_record {
+            record(state, browser, &address).await;
+        }
+        at.insert(id, address);
+    }
     cdp.call(
         None,
         "Target.setDiscoverTargets",
@@ -299,28 +323,13 @@ async fn listen(state: &AppState, browser: Uuid, agent: Uuid) -> Result<(), Stri
                 let Some(address) = super::address(url) else {
                     continue;
                 };
-                let title: String = target["title"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(200)
-                    .collect();
+                // Only where: what a page calls itself is what it shows —
+                // and, until it has a name, its whole address.
                 if at.get(id) == Some(&address) {
-                    // The same page, now with its title.
-                    let _ = sqlx::query(
-                        "UPDATE browser_visit SET title = $3
-                         WHERE seq = (SELECT max(seq) FROM browser_visit WHERE instance_id = $1 AND url = $2)
-                           AND title <> $3",
-                    )
-                    .bind(browser)
-                    .bind(&address)
-                    .bind(&title)
-                    .execute(&state.pool)
-                    .await;
                     continue;
                 }
                 at.insert(id.to_owned(), address.clone());
-                record(state, browser, &address, &title).await;
+                record(state, browser, &address).await;
             }
             _ => {}
         }
@@ -328,21 +337,18 @@ async fn listen(state: &AppState, browser: Uuid, agent: Uuid) -> Result<(), Stri
 }
 
 /// Keeps where a browser went, if the platform keeps that.
-async fn record(state: &AppState, browser: Uuid, address: &str, title: &str) {
+async fn record(state: &AppState, browser: Uuid, address: &str) {
     let kept = async {
         let mut conn = state.pool.acquire().await?;
         if crate::settings::load(&mut conn).await?.browser_visit_log != "on" {
             return Ok(());
         }
-        sqlx::query(
-            "INSERT INTO browser_visit (instance_id, url, title, at) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(browser)
-        .bind(address)
-        .bind(title)
-        .bind(state.now())
-        .execute(&mut *conn)
-        .await?;
+        sqlx::query("INSERT INTO browser_visit (instance_id, url, at) VALUES ($1, $2, $3)")
+            .bind(browser)
+            .bind(address)
+            .bind(state.now())
+            .execute(&mut *conn)
+            .await?;
         Ok::<_, crate::error::ApiError>(())
     };
     if let Err(error) = kept.await {

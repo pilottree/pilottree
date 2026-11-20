@@ -580,19 +580,20 @@ pub async fn answer(
 }
 
 async fn visits_json(conn: &mut PgConnection, id: Uuid) -> ApiResult<Vec<Value>> {
-    Ok(sqlx::query("SELECT url, title, at FROM browser_visit WHERE instance_id = $1 ORDER BY seq DESC LIMIT 500")
-        .bind(id)
-        .fetch_all(conn)
-        .await?
-        .iter()
-        .map(|row| {
-            json!({
-                "url": row.get::<String, _>("url"),
-                "title": row.get::<String, _>("title"),
-                "at": opt_rfc3339(Some(row.get("at"))),
-            })
+    Ok(sqlx::query(
+        "SELECT url, at FROM browser_visit WHERE instance_id = $1 ORDER BY seq DESC LIMIT 500",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "url": row.get::<String, _>("url"),
+            "at": opt_rfc3339(Some(row.get("at"))),
         })
-        .collect())
+    })
+    .collect())
 }
 
 /// Where one's own browser went, as the platform has kept it.

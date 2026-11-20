@@ -1089,7 +1089,7 @@ async fn where_a_browser_goes_is_kept_without_what_may_be_a_secret() {
     goes(
         "p1",
         "https://registrar.example.com/login?next=%2Fdomains&token=abc#top",
-        "Sign in",
+        "registrar.example.com/login?next=%2Fdomains&token=abc",
     );
     goes("p1", "https://registrar.example.com/domains", "Domains");
     goes("p2", "chrome://settings/", "Settings");
@@ -1105,25 +1105,23 @@ async fn where_a_browser_goes_is_kept_without_what_may_be_a_secret() {
     })
     .await["visits"]
         .clone();
-    let listed: Vec<(&str, &str)> = kept
+    let listed: Vec<&str> = kept
         .as_array()
         .unwrap()
         .iter()
-        .map(|visit| {
-            (
-                visit["url"].as_str().unwrap(),
-                visit["title"].as_str().unwrap(),
-            )
-        })
+        .map(|visit| visit["url"].as_str().unwrap())
         .collect();
     assert_eq!(
         listed,
         [
-            ("https://chat.example.com/team/town-square", "Town Square"),
-            ("https://registrar.example.com/domains", "Domains"),
-            ("https://registrar.example.com/login", "Sign in"),
+            "https://chat.example.com/team/town-square",
+            "https://registrar.example.com/domains",
+            "https://registrar.example.com/login",
         ]
     );
+    // Not what a page calls itself either: until it has a name of its
+    // own, that is its whole address.
+    assert!(!kept.to_string().contains("Town Square") && !kept.to_string().contains("next="));
     assert!(!kept.to_string().contains("token") && !kept.to_string().contains("hunter2"));
 
     // Her own record is hers; an administrator may read it, and that is recorded.

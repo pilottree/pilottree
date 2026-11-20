@@ -55,12 +55,12 @@ CREATE TABLE browser_open (
 CREATE INDEX browser_open_instance_idx ON browser_open (instance_id);
 
 -- Where a browser went: the address without what follows a `?` or a `#`,
--- and when. Not what was typed, not what was shown.
+-- and when. Not what was typed, not what was shown — not even what the
+-- page called itself.
 CREATE TABLE browser_visit (
     seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     instance_id  uuid NOT NULL REFERENCES browser_instance ON DELETE CASCADE,
     url          text NOT NULL,
-    title        text NOT NULL DEFAULT '',
     at           timestamptz NOT NULL
 );
 CREATE INDEX browser_visit_instance_idx ON browser_visit (instance_id, seq DESC);

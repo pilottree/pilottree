@@ -50,7 +50,6 @@ interface Other {
 
 interface Visit {
   url: string;
-  title: string;
   at: string;
 }
 
@@ -336,7 +335,6 @@ function Visits({ path, zone, onClose }: { path: string; zone: string; onClose: 
                   </td>
                   <td>
                     <code>{visit.url}</code>
-                    {visit.title && <div className="hint">{visit.title}</div>}
                   </td>
                 </tr>
               ))}
