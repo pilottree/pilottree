@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { del, get, patch, post, put } from "../api";
 import { label, useI18n } from "../i18n";
+import { ModuleOperations } from "./extensions";
 import {
   Button,
   ConfirmButton,
@@ -740,6 +741,7 @@ export function OperationsTab({ node }: { node: { id: string; name?: string } })
           )}
         </section>
       )}
+      <ModuleOperations node={node} onAsked={reload} />
       <section className="card">
         <h2>{t("op.history")}</h2>
         {!history.data ? (

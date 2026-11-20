@@ -8,6 +8,7 @@ import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Loading, Tabs, TextInput, Time, useAction, useLoad } from "../ui";
 import { Agents, Backups } from "./fleet";
 import { EventTable } from "./tree";
+import { ExtensionsAdmin } from "./extensions";
 import { AlertSources, PacksAdmin } from "./map";
 
 interface Account {
@@ -27,7 +28,7 @@ interface Account {
 export function AdminPage({ session, path }: { session: Session; path: string }) {
   const { t } = useI18n();
   const tab = path.split("/")[2] ?? "accounts";
-  const tabs = ["accounts", "invites", "agents", "packs", "alerts", "backups", "settings", "events", "health"].map((id) => ({
+  const tabs = ["accounts", "invites", "agents", "packs", "extensions", "alerts", "backups", "settings", "events", "health"].map((id) => ({
     id,
     label: t(`admin.tab.${id}`),
     to: id === "accounts" ? "/admin" : `/admin/${id}`,
@@ -41,6 +42,7 @@ export function AdminPage({ session, path }: { session: Session; path: string })
       {tab === "invites" && <Invites session={session} />}
       {tab === "agents" && <Agents />}
       {tab === "packs" && <PacksAdmin />}
+      {tab === "extensions" && <ExtensionsAdmin />}
       {tab === "alerts" && <AlertSources />}
       {tab === "backups" && <Backups />}
       {tab === "settings" && <Settings />}
@@ -390,6 +392,9 @@ function Settings() {
             </select>
           </Field>
         </div>
+        <Field label={label(t, "setting", "extension_index")} hint={label(t, "settingHint", "extension_index")}>
+          <TextInput value={value("extension_index")} onChange={(text) => setDraft({ ...draft, extension_index: text })} placeholder="https://…/index.json" />
+        </Field>
         {RULE_SETTINGS.map((key) => (
           <Field key={key} label={label(t, "setting", key)} hint={label(t, "settingHint", key)}>
             <textarea value={value(key)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} rows={7} spellCheck={false} className="rules" />

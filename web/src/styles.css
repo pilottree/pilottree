@@ -717,6 +717,17 @@ textarea {
   background: #e0e7ff;
   color: #3730a3;
 }
+.badge.ext-ready {
+  background: #dcfce7;
+  color: #166534;
+}
+.badge.ext-waiting,
+.badge.ext-fetching {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+.badge.ext-refused,
+.badge.ext-failed,
 .badge.session-failed,
 .badge.session-away {
   background: #fee2e2;
