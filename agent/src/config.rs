@@ -30,6 +30,7 @@ pub struct Config {
     pub secrets: Secrets,
     pub exec: Exec,
     pub browser: Browser,
+    pub extensions: Extensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -45,6 +46,24 @@ pub struct Modules {
     /// People's own browsers run on this machine, a container each.
     /// Needs `observe = false`, a container runtime and an image.
     pub browser: bool,
+    /// Extension modules — programs someone else wrote — are run here
+    /// when the server asks with a ticket. Needs `observe = false`, and
+    /// `[extensions]` to say whose.
+    pub extensions: bool,
+}
+
+/// Extension modules on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Extensions {
+    /// The public keys whose packages are run here. A package signed by
+    /// anyone else is not unpacked, whatever the server says.
+    pub signers: Vec<String>,
+    /// Take no package from the server: only what someone put in the
+    /// agent's `extensions` directory by hand.
+    pub placed_by_hand: bool,
+    /// The most an AI may do through a module here.
+    pub ai: AiCap,
 }
 
 /// People's own browsers on this machine.
@@ -272,6 +291,7 @@ impl Default for Config {
             secrets: Secrets::default(),
             exec: Exec::default(),
             browser: Browser::default(),
+            extensions: Extensions::default(),
         }
     }
 }
@@ -283,6 +303,7 @@ impl Default for Modules {
             sessions: false,
             exec: false,
             browser: false,
+            extensions: false,
         }
     }
 }
@@ -603,7 +624,39 @@ impl Config {
                 );
             }
         }
+        for key in &config.extensions.signers {
+            if pilottree_proto::decode_key(key).is_none() {
+                return Err(format!("extensions.signers: `{key}` is not a public key"));
+            }
+        }
+        if config.modules.extensions {
+            if config.observe {
+                return Err(
+                    "modules.extensions needs `observe = false`: a machine that only reports runs nothing"
+                        .to_owned(),
+                );
+            }
+            if config.extensions.signers.is_empty() && !config.extensions.placed_by_hand {
+                return Err(
+                    "modules.extensions needs `extensions.signers` — whose packages are run here — or `extensions.placed_by_hand = true`"
+                        .to_owned(),
+                );
+            }
+        }
         Ok(config)
+    }
+
+    /// Whether extension modules are run here.
+    #[must_use]
+    pub fn runs_extensions(&self) -> bool {
+        self.modules.extensions && !self.observe
+    }
+
+    /// Whether modules here run as users of their own: where accounts
+    /// are kept apart and the helper that makes users is there.
+    #[must_use]
+    pub fn isolates_extensions(&self) -> bool {
+        self.sessions.isolation == Isolation::Users && self.sessions.helper_socket.exists()
     }
 
     /// Whether people's own browsers run here.
@@ -676,6 +729,14 @@ impl Config {
                 address: self.browser.address.clone(),
             }
         });
+        let extensions = self.runs_extensions().then(|| {
+            modules.insert("extensions".to_owned());
+            pilottree_proto::extension::ExtensionLimits {
+                signers: self.extensions.signers.clone(),
+                placed_by_hand: self.extensions.placed_by_hand,
+                isolated: self.isolates_extensions(),
+            }
+        });
         Limits {
             observe: self.observe,
             modules,
@@ -686,6 +747,7 @@ impl Config {
             sessions,
             exec,
             browsers,
+            extensions,
         }
     }
 }
@@ -745,6 +807,10 @@ exec = {exec}
 # People's own browsers run on this machine, a container each, made from
 # the image named in [browser] below.
 browser = false
+# Extension modules — programs someone else wrote, for what PilotTree does
+# not know by itself — are run here when the server asks with a signed
+# ticket. Whose is in [extensions] below.
+extensions = false
 
 [inventory]
 # The container runtime's API socket (Docker's, or Podman's
@@ -836,6 +902,19 @@ bind = ""
 # yours to make, to decide what a browser can reach. Empty: the runtime's own.
 network = ""
 screen = "1280x720@30"
+
+[extensions]
+# The public keys whose packages are run here. The server cannot have a
+# package signed by anyone else run on this machine.
+signers = []
+# true: take no package from the server at all. A module is used only
+# when someone has put its package, the very file the server names, in
+# the agent's own `extensions` directory.
+placed_by_hand = false
+# The most an AI may do through a module here: "off", "read" (only
+# operations the module's own description says only read), "approval",
+# "full".
+ai = "approval"
 "#
     )
 }

@@ -10,6 +10,7 @@ pub mod agent;
 pub mod browser;
 pub mod config;
 pub mod exec;
+pub mod extensions;
 pub mod halt;
 pub mod helper;
 pub mod identity;

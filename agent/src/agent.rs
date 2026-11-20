@@ -11,6 +11,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::browser;
 use crate::config::{Config, Paths};
+use crate::extensions;
 use crate::halt::Halt;
 use crate::identity::Identity;
 use crate::inventory::Collector;
@@ -59,6 +60,8 @@ pub struct Agent {
     ops: Option<ops::Handle>,
     /// People's own browsers, where this machine runs any.
     browsers: Option<browser::Handle>,
+    /// Extension modules, where this machine runs any.
+    extensions: Option<extensions::Handle>,
     /// The machine's own emergency stop, and whether the server has been
     /// told how it stands.
     halt: Halt,
@@ -118,6 +121,7 @@ impl Agent {
             sessions: None,
             ops: None,
             browsers: None,
+            extensions: None,
             halt_said: None,
             server_ahead: time::Duration::ZERO,
         }
@@ -126,6 +130,13 @@ impl Agent {
     /// Hands a message of the server's to the operations.
     async fn ask(&self, command: ops::Command) {
         if let Some(handle) = &self.ops {
+            let _ = handle.commands.send(command).await;
+        }
+    }
+
+    /// Hands a message of the server's to the extension modules.
+    async fn extend(&self, command: extensions::Command) {
+        if let Some(handle) = &self.extensions {
             let _ = handle.commands.send(command).await;
         }
     }
@@ -233,7 +244,12 @@ impl Agent {
 
         // From here on the sessions are looked after, connected or not.
         self.sessions = sessions::start(&self.config, &self.paths, &self.identity, &self.exe);
-        self.ops = ops::start(&self.config, &self.paths, &self.identity);
+        self.extensions = extensions::start(&self.config, &self.paths);
+        let modules = self
+            .extensions
+            .as_ref()
+            .map(|handle| handle.modules.clone());
+        self.ops = ops::start(&self.config, &self.paths, &self.identity, modules);
         self.browsers = browser::start(&self.config);
         let boot = self.collector.host().boot_id;
         self.spool.push(
@@ -340,6 +356,7 @@ impl Agent {
             .await;
         self.tell(Command::Connected).await;
         self.ask(ops::Command::Connected).await;
+        self.extend(extensions::Command::Connected).await;
         self.halt_said = None;
         let ended = self
             .converse(&mut link, &welcome, terminate, interrupt)
@@ -403,6 +420,7 @@ impl Agent {
                 }
                 message = said(self.sessions.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
                 message = said(self.ops.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
+                message = said(self.extensions.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
                 message = said(self.browsers.as_mut().map(|handle| &mut handle.outbound)) => {
                     if let Up::TunnelClosed { tunnel, .. } = &message {
                         into_browsers.remove(tunnel);
@@ -554,6 +572,32 @@ impl Agent {
                                 let reason = "this machine hosts no sessions".to_owned();
                                 send!(Up::TunnelClosed { tunnel, reason });
                             }
+                        }
+                        Down::Extensions { extensions } => {
+                            if self.extensions.is_some() {
+                                self.extend(extensions::Command::Extensions(extensions)).await;
+                            } else if !extensions.is_empty() {
+                                // Said rather than left unanswered: this
+                                // machine's configuration runs none.
+                                let extensions = extensions
+                                    .into_iter()
+                                    .map(|spec| pilottree_proto::extension::ExtensionState {
+                                        id: spec.package.id,
+                                        version: spec.package.version,
+                                        state: pilottree_proto::extension::ExtensionRun::Refused,
+                                        code: "not_allowed_here".to_owned(),
+                                        error: "this machine's configuration runs no extension modules".to_owned(),
+                                        ..Default::default()
+                                    })
+                                    .collect();
+                                send!(Up::Extensions { extensions });
+                            }
+                        }
+                        Down::ExtensionChunk { id, version, offset, data, last } => {
+                            self.extend(extensions::Command::Chunk { id, version, offset, data, last }).await;
+                        }
+                        Down::ExtensionUnavailable { id, version } => {
+                            self.extend(extensions::Command::Unavailable { id, version }).await;
                         }
                         Down::Browsers { browsers } => {
                             if self.browsers.is_some() {

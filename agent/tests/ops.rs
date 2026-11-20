@@ -60,7 +60,7 @@ impl Machine {
             config: dir.join("agent.toml"),
             state: dir.join("state"),
         };
-        let handle = ops::start(&config, &paths, &identity).unwrap();
+        let handle = ops::start(&config, &paths, &identity, None).unwrap();
         Self {
             dir,
             config,
@@ -74,7 +74,7 @@ impl Machine {
 
     /// The agent starts again on the same machine.
     fn restart(&mut self) {
-        self.handle = ops::start(&self.config, &self.paths, &self.identity).unwrap();
+        self.handle = ops::start(&self.config, &self.paths, &self.identity, None).unwrap();
         self.started.clear();
         self.results.clear();
     }
@@ -367,6 +367,98 @@ async fn what_the_machine_does_not_allow_is_refused_whatever_the_ticket_says() {
     );
     let ticket = machine.ticket("read", read(machine.dir.join("private")));
     assert_eq!(refused(&machine.done(&ticket).await), no);
+}
+
+/// A ticket for an operation of an extension module.
+fn module_ticket(machine: &Machine) -> Ticket {
+    let action = Action::Extension {
+        extension: "serial".to_owned(),
+        version: "0.1.0".to_owned(),
+        operation: "flash".to_owned(),
+        target: pilottree_proto::extension::Target {
+            id: Uuid::from_u128(5),
+            name: "sensor".to_owned(),
+            kind: "ext.serial.device".to_owned(),
+            attrs: serde_json::json!({}),
+        },
+        params: serde_json::Map::new(),
+        timeout_seconds: 10,
+    };
+    machine.ticket("ext.serial.flash", action)
+}
+
+#[tokio::test]
+async fn a_modules_operation_is_done_only_where_the_machine_runs_modules_and_has_that_one() {
+    // A machine that takes PilotTree's own operations and runs no
+    // modules: a genuine ticket for one changes nothing.
+    let mut machine = Machine::new(EVERYTHING);
+    machine.tell(Command::Connected).await;
+    let ticket = module_ticket(&machine);
+    machine.send(&ticket).await;
+    let result = machine.result(ticket.id).await;
+    assert_eq!(result.outcome, Outcome::Refused);
+    assert_eq!(result.code, "not_allowed_here");
+    assert!(
+        result.reason.contains("runs no extension modules"),
+        "{}",
+        result.reason
+    );
+    // Nor does naming one of the machine's own capabilities on it.
+    let mut posing = module_ticket(&machine);
+    posing.capability = "exec".to_owned();
+    machine.send(&posing).await;
+    assert_eq!(machine.result(posing.id).await.outcome, Outcome::Refused);
+
+    // A machine that runs modules and takes none of PilotTree's own
+    // operations: tickets are heard, the module asked for is not there,
+    // and a program is still not run.
+    let dir = machine.dir.join("other");
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    let config = Config::parse(&format!(
+        "observe = false\n[modules]\nextensions = true\n[sessions]\nhelper_socket = \"{dir}/none.sock\"\n[extensions]\nplaced_by_hand = true\n[exec]\n{EVERYTHING}\n",
+        dir = dir.display()
+    ).replace("{dir}", &dir.display().to_string()))
+    .unwrap();
+    assert!(!config.takes_operations());
+    let paths = Paths {
+        config: dir.join("agent.toml"),
+        state: dir.join("state"),
+    };
+    let modules = pilottree_agent::extensions::start(&config, &paths).unwrap();
+    machine.handle = ops::start(
+        &config,
+        &paths,
+        &machine.identity,
+        Some(modules.modules.clone()),
+    )
+    .unwrap();
+    machine.tell(Command::Connected).await;
+    let ticket = module_ticket(&machine);
+    machine.send(&ticket).await;
+    let result = machine.result(ticket.id).await;
+    assert_eq!(
+        (result.outcome, result.code.as_str()),
+        (Outcome::Refused, "not_allowed_here")
+    );
+    assert!(
+        result
+            .reason
+            .contains("the module `serial` is not on this machine"),
+        "{}",
+        result.reason
+    );
+    let program = machine.ticket("exec", run(&["echo", "hello"]));
+    machine.send(&program).await;
+    let result = machine.result(program.id).await;
+    assert_eq!(
+        (result.outcome, result.code.as_str()),
+        (Outcome::Refused, "not_allowed_here")
+    );
+    assert!(
+        result.reason.contains("does not allow `exec`"),
+        "{}",
+        result.reason
+    );
 }
 
 #[tokio::test]

@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::config::{AiCap, Config, Exec, Paths, Sops};
 use crate::exec::{base_env, myself};
+use crate::extensions::Modules;
 use crate::halt::Halt;
 use crate::identity::{Identity, write_private};
 use crate::sessions::mask::Masker;
@@ -121,7 +122,9 @@ pub fn fits(capability: &str, action: &Action) -> bool {
         Action::ReadFile { .. } | Action::Logs { .. } => capability == READ,
         Action::WriteFile { .. } => capability == WRITE,
         Action::Service { .. } => capability == SERVICE_CONTROL,
-        Action::Unknown => false,
+        // A module's operation is the module's own to describe: see
+        // `extensions::Modules::allowed`.
+        Action::Extension { .. } | Action::Unknown => false,
     }
 }
 
@@ -200,7 +203,10 @@ pub fn allowed_here(config: &Exec, ticket: &Ticket) -> Result<(), Refusal> {
                 ));
             }
         }
-        Action::ReadFile { .. } | Action::WriteFile { .. } | Action::Unknown => {}
+        Action::ReadFile { .. }
+        | Action::WriteFile { .. }
+        | Action::Extension { .. }
+        | Action::Unknown => {}
     }
     Ok(())
 }
@@ -230,6 +236,8 @@ struct Running {
 
 struct Inner {
     config: Exec,
+    /// The extension modules in place here, where this machine runs any.
+    modules: Option<Modules>,
     sops: Sops,
     container_socket: String,
     /// Which agent this is and the key its tickets are signed with: known
@@ -262,11 +270,22 @@ fn known_of(identity: &Identity) -> (Option<Uuid>, Option<[u8; 32]>) {
     (identity.agent_id, key)
 }
 
-/// Starts taking operations, if this machine takes any.
+/// Starts taking operations, if this machine takes any: its own kinds,
+/// those of the extension modules it runs, or both.
 #[must_use]
-pub fn start(config: &Config, paths: &Paths, identity: &Identity) -> Option<Handle> {
-    if !config.takes_operations() {
+pub fn start(
+    config: &Config,
+    paths: &Paths,
+    identity: &Identity,
+    modules: Option<Modules>,
+) -> Option<Handle> {
+    if !config.takes_operations() && modules.is_none() {
         return None;
+    }
+    let mut exec = config.exec.clone();
+    if !config.takes_operations() {
+        // Only the modules' operations are done here.
+        exec.capabilities.clear();
     }
     let journal_path = paths.state.join("operations.json");
     let mut journal: Journal = std::fs::read(&journal_path)
@@ -296,7 +315,8 @@ pub fn start(config: &Config, paths: &Paths, identity: &Identity) -> Option<Hand
     let (commands, received) = mpsc::channel(256);
     let (out, outbound) = mpsc::channel(256);
     let inner = Arc::new(Inner {
-        config: config.exec.clone(),
+        config: exec,
+        modules,
         sops: config.secrets.sops.clone(),
         container_socket: config.inventory.container_socket.clone(),
         known: Mutex::new(known_of(identity)),
@@ -419,7 +439,15 @@ impl Inner {
             .action
             .validate()
             .map_err(|reason| (id, refuse("invalid", reason)))?;
-        allowed_here(&self.config, &ticket).map_err(|refusal| (id, refusal))?;
+        let allowed = match (&ticket.action, &self.modules) {
+            (Action::Extension { .. }, Some(modules)) => modules.allowed(&ticket),
+            (Action::Extension { .. }, None) => Err(refuse(
+                "not_allowed_here",
+                "this machine's configuration runs no extension modules",
+            )),
+            _ => allowed_here(&self.config, &ticket),
+        };
+        allowed.map_err(|refusal| (id, refusal))?;
         if ticket.actor.kind == ActorKind::Ai && self.halt.is_set() {
             return Err((
                 id,
@@ -506,7 +534,12 @@ impl Inner {
         let inner = Arc::clone(self);
         tokio::spawn(async move {
             let started_at = OffsetDateTime::now_utc();
-            let mut result = inner.perform(&ticket.action, cancelled).await;
+            let mut result = match (&ticket.action, &inner.modules) {
+                (Action::Extension { .. }, Some(modules)) => {
+                    modules.operate(&ticket, cancelled).await
+                }
+                _ => inner.perform(&ticket.action, cancelled).await,
+            };
             result.started_at = Some(started_at);
             result.finished_at = Some(OffsetDateTime::now_utc());
             locked(&inner.running).remove(&id);
@@ -692,6 +725,9 @@ impl Inner {
                 }
                 other => failed(format!("this agent does not know `{other}`")),
             },
+            Action::Extension { .. } => {
+                failed("this machine's configuration runs no extension modules".to_owned())
+            }
             Action::Unknown => failed("this agent does not know that kind of operation".to_owned()),
         }
     }
