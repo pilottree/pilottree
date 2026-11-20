@@ -2,16 +2,24 @@
 
 **Pre-alpha.** This installs the server (sign-in, the tree, grants, the
 simulation, the audit trail), the agents that report what is on each
-machine, and — on the machines you choose — people's sessions. An AI cannot
-yet act on other machines through PilotTree, and the schema may still
-change — a backup is made before every change to it.
+machine, and — on the machines you choose — people's sessions, the
+operations a person or a session's AI may ask for, and people's own
+browsers. The schema may still change — a backup is made before every
+change to it.
 
 - [The server](#the-server)
 - [Agents](#agents)
 - [Sessions](#sessions)
+- [Operations](#operations)
+- [The timeline](#the-timeline)
+- [Shared memory](#shared-memory)
+- [The map](#the-map)
+- [People's own browsers](#peoples-own-browsers)
+- [Several servers, and the console as an app](#several-servers-and-the-console-as-an-app)
 - [Backup and restore](#backup-and-restore)
 - [Upgrading](#upgrading)
 - [Configuration](#configuration)
+- [What you are trusting](#what-you-are-trusting)
 
 ## The server
 
@@ -150,7 +158,9 @@ not a silent default):
 
 (and, on a machine that hosts sessions, the `[sessions]` and `[secrets.sops]`
 sections described [below](#sessions); on one that takes operations, the
-`[exec]` section described under [Operations](#operations)).
+`[exec]` section described under [Operations](#operations); on one that
+runs people's browsers, the `[browser]` section described under
+[People's own browsers](#peoples-own-browsers)).
 
 With `trusted_keys` set, a program signed by the server alone is refused:
 that is how a machine stays out of reach of a server that has been taken
@@ -632,6 +642,152 @@ connections as JSON, to keep under version control; **Read a file back**
 makes what is not there and changes what differs — it shows first what it
 would do, never deletes, and carries no permission.
 
+## People's own browsers
+
+Each account may have **a browser of its own**: a browser that runs on one
+of your machines as a container and is shown in the console (**Browser**).
+In it a person signs in to what the project uses — the chat, the
+registrar, the dashboards — and stays signed in. Which passwords they can
+get at is your password manager's to say; PilotTree hands out none.
+
+Nobody but its owner is shown a browser: not the project's owner, not an
+administrator of the platform. Whoever manages the machine sees that it
+exists, and can stop or remove it.
+
+### A machine that runs browsers
+
+1. **Build the image** on the machine. PilotTree's is neko's Chromium
+   (<https://github.com/m1k1o/neko>) with a control channel that listens
+   inside the container only:
+
+       docker build -t pilottree-browser:1 deploy/browser
+
+   The agent fetches no image itself: what browsers are made from is
+   what you put on the machine.
+
+2. **Switch browsers on** in the machine's `/etc/pilottree/agent.toml`, and
+   restart the agent:
+
+       observe = false
+
+       [modules]
+       browser = true
+
+       [inventory]
+       container_socket = "/var/run/docker.sock"   # or Podman's
+
+       [browser]
+       image = "pilottree-browser:1"
+       max = 2                  # the most that run at once
+       memory = "2g"            # each; a browser someone looks at takes about a gigabyte
+       cpus = "2"
+       shm = "2g"
+       ports = "52000-52015"    # one each, UDP and TCP: where its picture is sent from
+       address = "203.0.113.7"  # the address people's own browsers reach this machine at
+       bind = ""                # the address of the machine's the ports are opened on; empty: all
+       network = ""             # a network of the runtime's to put browsers on; yours to make
+
+   The agent's user must be allowed to use the runtime's socket (the
+   `docker` group, or the socket's group for Podman). **That is as wide as
+   root on the machine**: an agent that runs browsers makes and removes
+   containers. It touches only those it labelled as someone's browser.
+
+3. **Open the ports** in `ports` to the people who will use browsers, on
+   `address`. The picture goes from the machine straight to the person's
+   own browser (WebRTC) and does not pass through PilotTree's server; a
+   machine reached only over a VPN is fine if the people are on it. A
+   connection there is of no use to anyone who was not handed the rest
+   through the browser's own sign-in.
+
+4. **Give the server an address to show browsers at** — as for previews,
+   never the console's own, and not the previews' either — in
+   `deploy/.env`:
+
+       PILOTTREE_BROWSER_URL=https://browser.pilottree.example.com
+       PILOTTREE_BROWSER_LISTEN=0.0.0.0:8082
+       PILOTTREE_BROWSER_BIND=127.0.0.1:8082
+
+   and have your reverse proxy send that name to `PILOTTREE_BROWSER_BIND`,
+   with WebSockets passed on. **Use a name under the same domain as the
+   console's** (`pilottree.example.com` and `browser.pilottree.example.com`):
+   the console shows a browser in a frame, and a person's own browser
+   keeps what opens it only for a frame of the same site. Under another
+   domain, **Open in a tab of its own** still works.
+
+5. **Name the machine** in the console: Admin → Settings → *People's
+   browsers are made on*. And **allow people a browser**: the capability
+   *Use the virtual browser* (`browser.use`), on the machine's node or
+   above. Nobody has it as installed.
+
+### What a browser is
+
+- **Made the first time its owner opens it**, on the machine named then,
+  with a volume of its own for what it is signed in to. One for an
+  account.
+- **Stopped when nobody has looked at it or acted in it** for as long as
+  the setting says (thirty minutes as installed). What it is signed in to
+  stays; it starts again when its owner opens it.
+- **Removed with everything it holds** when its owner says so, when
+  whoever manages the machine does, and when the account is disabled or
+  deleted. A machine that is away at the time is told when it is back.
+- **Nothing of a browser listens on the machine** but the one port its
+  picture is sent from. Its screen and its control channel are reached by
+  the agent running a program inside the container, so no other user of
+  the machine — a session's Linux user, say — can connect to either.
+- It **opens on Entrances**: where the nodes its owner sees are entered —
+  a site at its name, any node at the address in its attribute `url`.
+  The same nodes offer **Open in my browser** on the map and on their own
+  page.
+- **Where a browser goes is recorded**: the address without what follows a
+  `?` or a `#`, and when — nothing typed, nothing shown. Its owner and
+  platform administrators can read the record, and an administrator's
+  reading is itself recorded. Admin → Settings switches it off. **Tell
+  people before they use one**; what an employer may record differs from
+  place to place.
+- A hardware key or a passkey cannot be used through it; codes from an
+  app can. Copying between it and one's own computer, and files up or
+  down, are neko's own and not set up by PilotTree. Calls are out of
+  scope.
+
+### An AI in a browser
+
+A person who is allowed *Let AI drive the browser* (`browser.ai_control`)
+on the machine's node can **let their own sessions act in their own
+browser** — a tick on the Browser page, which lasts until they untick it
+or the browser stops. The session's AI then has six tools: list the
+pages, read one, go to an address, click, type, press a key.
+
+- It acts **as its owner, wherever they are signed in**. Only in the
+  browser of the session's owner; never in anyone else's.
+- How far is the strictest of three: the owner's grant, and the AI policy
+  of the node the session is about and of the browser's machine. **Where
+  that comes to "ask first", each thing it would do waits for its owner's
+  word** on the Browser page — the owner's, not an approver's — for two
+  minutes. Reading a page needs no asking once it is let in.
+- **Everything it did or asked is kept**: listed for the owner, and an
+  event on the node the session is about — what and where, never what was
+  typed, never what follows a `?`.
+- The tools do fixed things. The AI is handed no way to run a script of
+  its own in a page, and is never told what a password field holds. It is
+  told to type no password; it could still be asked to by a page it reads.
+  Let it in for a task, on pages you would hand a colleague.
+
+## Several servers, and the console as an app
+
+A project is a server, and nothing of one server is shown beside
+another's. Someone who works on several keeps **a list of servers** in
+their browser: the menu beside the language, and under the sign-in form.
+Choosing one opens that server's own console; each keeps its own sign-in,
+so going back and forth asks for none. The list is kept in the browser
+only, per server it is opened from, and travels along when one switches —
+in the part of the address no server is sent. Arriving with entries the
+place has not seen, one is asked before any is kept.
+
+**The console installs as an app** from the browser's own menu (*Install*,
+*Add to Home Screen*): its own window and icon, on a phone or a desktop —
+one for each server. It needs the connection it always needed: nothing
+works without the server.
+
 ## Backup and restore
 
 Everything PilotTree keeps is in two places: the database, and the data
@@ -767,6 +923,7 @@ everything that is wrong.
 | `PILOTTREE_MIGRATE_WITHOUT_BACKUP` | default `false` |
 | `PILOTTREE_TERMINAL_RECHECK_SECONDS` | default `20`: how often an open terminal, and an open preview, checks that it may still be open |
 | `PILOTTREE_PREVIEW_URL` and `PILOTTREE_PREVIEW_LISTEN` | the origin previews are opened at, and where the server listens for them (`0.0.0.0:8081` in the container). Both or neither; never the console's own |
+| `PILOTTREE_BROWSER_URL` and `PILOTTREE_BROWSER_LISTEN` | the origin people's own browsers are shown at, and where the server listens for them (`0.0.0.0:8082` in the container). Both or neither; never the console's own nor the previews' |
 | `PILOTTREE_AGENT_DIR` | the agent programs to hand out; set in the image |
 | `PILOTTREE_LISTEN` | default `0.0.0.0:8080` (inside the container) |
 | `PILOTTREE_WEB_DIR` | the built console; set in the image |
@@ -807,6 +964,14 @@ everything that is wrong.
   console's sign-in means nothing and from where the console's API cannot
   be used. Do not make the preview address the console's own; PilotTree
   refuses to start that way.
+- **A person's browser holds what they are signed in to.** It is on a
+  machine of yours: whoever has root there — or the runtime's socket, as
+  the agent does — can read its volume. Whoever controls the server can
+  have the agent open a connection into anyone's browser, and so see and
+  drive it; PilotTree's own code does that for nobody but its owner and
+  their sessions. Put browsers on a machine you would trust with those
+  sign-ins, and keep what matters most — the password manager itself —
+  behind a second step that a browser's cookie does not replace.
 - **The record of a turn holds what was typed and printed.** Secrets given
   to the session are replaced before it leaves the machine; anything else
   someone pastes is not. It is in the database and in every backup.

@@ -31,7 +31,12 @@ release notes from the records, and how long conversations are kept.
 M6: the map — what agents find on their machines waits until someone
 puts it on the map, the map says where it differs from what is there and
 what changed that nobody here changed — alerts from the monitoring you
-have, opening incidents; content packs; and the tree as a file.
+have, opening incidents; content packs; and the tree as a file. M7:
+people's own browsers — one for an account, run on a machine as a
+container, shown in the console to its owner and nobody else, stopped
+when nobody looks, in which the owner's own sessions may act once let in
+— and a client that keeps a list of servers and goes from one to another,
+installable as an app.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).
@@ -45,6 +50,7 @@ The host needs Docker and `make`, nothing else.
     make tools    # build the tools image (once)
     make check    # format, lint, licences and advisories, tests, console
     make e2e      # install from scratch and walk through it in a browser
+    sh e2e/real-browser.sh   # by hand: a person's browser from the real image, end to end
     make help     # the other targets
 
 | | |
@@ -54,7 +60,7 @@ The host needs Docker and `make`, nothing else.
 | `agent/` | `pt-agent`, the program on each managed machine |
 | `server/` | the API and the `pt` command |
 | `web/` | the console |
-| `deploy/` | the images, the compose files |
+| `deploy/` | the images, the compose files; `deploy/browser`, the image a person's browser is made from |
 | `e2e/` | the browser walk-through |
 
 ## Licence

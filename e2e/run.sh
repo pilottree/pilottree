@@ -4,8 +4,11 @@
 # five people working on it at once, and its restart; operations on it by a
 # person and by an AI that waits for one, the emergency stop, a deployment
 # and a rollback; the turns of a session recorded and one undone, a delivery
-# merged, a preview and a work item; two machines with agents and an update
-# of one; then a backup to a bucket and a restore from it on a clean host.
+# merged, a preview and a work item; what the machine holds put on a map;
+# people's own browsers, one each, stopped when nobody looks and gone with
+# the account; a second server, and one client going between the two; two
+# machines with agents and an update of one; then a backup to a bucket and
+# a restore from it on a clean host.
 # Leaves nothing behind.
 #
 #   make e2e            (or: sh e2e/run.sh)
@@ -13,6 +16,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 PROJECT=pilottree-e2e
+# A second installation, to go to and from.
+PROJECT_B=pilottree-e2e-b
 PLAYWRIGHT=1.65.1
 NETWORK="${PROJECT}_default"
 WEB="${PROJECT}-machine-web-1"
@@ -34,9 +39,21 @@ export PILOTTREE_BACKUP_S3_BUCKET="$BUCKET" PILOTTREE_BACKUP_S3_ENDPOINT=http://
     PILOTTREE_BACKUP_S3_ACCESS_KEY_ID="$S3_KEY" PILOTTREE_BACKUP_S3_PREFIX=walk-through
 # What sessions serve is shown at an address of its own.
 export PILOTTREE_PREVIEW_URL=http://preview:8081 PILOTTREE_PREVIEW_LISTEN=0.0.0.0:8081 PILOTTREE_PREVIEW_BIND=127.0.0.1:18081
+# People's own browsers are shown at another address of its own: the same
+# name as the console's, so that the console can show one in a frame.
+export PILOTTREE_BROWSER_URL=http://server:8082 PILOTTREE_BROWSER_LISTEN=0.0.0.0:8082 PILOTTREE_BROWSER_BIND=127.0.0.1:18082
 compose() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml "$@"; }
 # The same, with the agent programs the server hands out taken from $E2E_AGENTS.
 compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml -f e2e/compose.agents.yml "$@"; }
+# The second server: the same installation files, another project, its own
+# database and data, nothing shown at other addresses, no bucket.
+second() {
+    PILOTTREE_PUBLIC_URL=http://server-b:8080 PILOTTREE_BIND=127.0.0.1:18090 \
+        PILOTTREE_PREVIEW_URL= PILOTTREE_PREVIEW_LISTEN= PILOTTREE_PREVIEW_BIND=127.0.0.1: \
+        PILOTTREE_BROWSER_URL= PILOTTREE_BROWSER_LISTEN= PILOTTREE_BROWSER_BIND=127.0.0.1: \
+        PILOTTREE_BACKUP_S3_BUCKET= PILOTTREE_BACKUP_S3_ENDPOINT= PILOTTREE_BACKUP_S3_ACCESS_KEY_ID= PILOTTREE_BACKUP_S3_PREFIX= \
+        docker compose -p "$PROJECT_B" -f deploy/compose.yml "$@"
+}
 step() { printf '\n── %s\n' "$1"; }
 
 cleanup() {
@@ -51,6 +68,7 @@ cleanup() {
         echo "the server:"; compose logs --no-log-prefix --tail 40 server 2>&1 || true
     fi
     docker rm -f "$WEB" "$DB" "$DEV" "$DEVDB" >/dev/null 2>&1 || true
+    second down --volumes --remove-orphans >/dev/null 2>&1 || true
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
     # The secrets of an installation that no longer exists — unless they
     # were here before, and so are someone's real ones.
@@ -387,6 +405,61 @@ case "$found" in *" 0"*|"0 "*) echo "something that happened is not in the event
 edges=$(sql "COPY (SELECT string_agg(type, ' ' ORDER BY type) FROM edge WHERE attrs ->> 'discovered' = 'true') TO STDOUT")
 [ "$edges" = "dns http" ] || { echo "the connections found are: $edges"; exit 1; }
 echo "  ok  the connections on the map that nobody drew: the name to its machine, the site to its container"
+
+step "people's own browsers: one each and shown to nobody else, stopped when nobody looks, gone with the account"
+# A browser is a container of an image the machine's owner put there. The
+# real one is built from deploy/browser; here it is a stand-in — a page
+# served by a program already on the machine — run by the same runtime in
+# the same way. Nothing is pulled from anywhere.
+docker exec -i "$DEV" sh -e <<'SETUP'
+rm -rf /tmp/browser && mkdir -p /tmp/browser/bin /tmp/browser/www /tmp/browser/home/neko/.config/chromium
+cp /bin/busybox /tmp/browser/bin/busybox
+for name in sh httpd nc cat; do ln -sf busybox "/tmp/browser/bin/$name"; done
+echo '<!doctype html><title>stand-in</title><h1>A stand-in for a browser</h1>' > /tmp/browser/www/index.html
+tar -C /tmp/browser -c . | podman import -q --change 'CMD ["/bin/httpd","-f","-p","8080","-h","/www"]' - localhost/pilottree-browser:standin >/dev/null
+conf=/etc/pilottree/agent.toml
+# As installed, a machine runs no browsers.
+grep -q '^browser = false' "$conf" && grep -q '^image = ""' "$conf" && grep -q '^network = ""' "$conf"
+sed -i 's|^browser = false|browser = true|; s|^image = ""|image = "localhost/pilottree-browser:standin"|; s|^network = ""|network = "none"|' "$conf"
+# How this image is connected to from inside (the real one has socat).
+printf 'connect = ["/bin/nc", "127.0.0.1", "{port}"]\n' >> "$conf"
+systemctl restart pilottree-agent
+SETUP
+browser browser
+browsers() { docker exec "$DEV" podman ps "$@" --filter label=pilottree.browser --format '{{.Names}}'; }
+of() { docker exec "$DEV" podman ps -a -q --filter "label=pilottree.account=$1"; }
+[ "$(browsers | wc -l)" = 2 ] || { echo "two people opened a browser; running are: $(browsers | tr '\n' ' ')"; exit 1; }
+[ -n "$(of olivia)" ] && [ -n "$(of ned)" ] && [ "$(of olivia)" != "$(of ned)" ]
+[ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 2 ]
+# Nothing of a browser listens on the machine: its screen is reached from inside it.
+docker exec "$DEV" sh -ec 'test -r /proc/net/tcp && ! awk "NR > 1 && \$4 == \"0A\" { print \$2 }" /proc/net/tcp | grep -qiE ":(1F90|2406)\$"'
+# What olivia's is signed in to, as far as a stand-in can be.
+docker exec "$DEV" podman exec "$(of olivia)" sh -c 'echo signed-in > /home/neko/.config/chromium/kept'
+echo "  ok  on dev-1 each of the two has a container and a volume of their own, and nothing of either listens on the machine"
+browser browser-idle
+# (The console says so as soon as it is decided; the machine takes a moment.)
+for _ in $(seq 30); do [ -z "$(browsers)" ] && break; sleep 1; done
+[ -z "$(browsers)" ] || { echo "nobody was looking; still running: $(browsers | tr '\n' ' ')"; exit 1; }
+[ "$(browsers -a | wc -l)" = 2 ] && [ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 2 ]
+echo "  ok  on dev-1 both browsers were stopped for being idle, and are still there with what they hold"
+browser browser-gone
+[ "$(docker exec "$DEV" podman exec "$(of olivia)" cat /home/neko/.config/chromium/kept)" = signed-in ]
+for _ in $(seq 30); do [ -z "$(of ned)" ] && break; sleep 1; done
+[ -z "$(of ned)" ] || { echo "ned's account is disabled; his browser is still on dev-1"; exit 1; }
+[ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 1 ]
+echo "  ok  on dev-1 olivia's browser, opened again, holds what it held; ned's went with his account, volume and all"
+kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'browser.started') || ' ' || count(*) FILTER (WHERE type = 'browser.stopped' AND payload ->> 'reason' = 'idle')
+    || ' ' || count(*) FILTER (WHERE type = 'browser.removed' AND payload ->> 'reason' = 'account') FROM event) TO STDOUT")
+echo "  ok  the event log holds the browsers started, stopped for being idle, and removed with the account: $kept"
+case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+
+step "a second server: one client goes from one to the other"
+second up -d --wait >/dev/null
+docker network connect --alias server-b "$NETWORK" "${PROJECT_B}-server-1"
+code_b=$(second logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
+[ -n "$code_b" ] || { echo "no setup code in the second server's output"; second logs server; exit 1; }
+browser servers -e BASE_B=http://server-b:8080 -e SETUP_CODE_B="$code_b"
+second down --volumes >/dev/null 2>&1
 
 step "two machines that only report"
 browser agents-add

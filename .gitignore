@@ -8,3 +8,4 @@ dist/
 .DS_Store
 /deploy/secrets/
 /e2e/out/
+/e2e/out-real/

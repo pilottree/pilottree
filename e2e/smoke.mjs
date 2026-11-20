@@ -957,7 +957,13 @@ try {
     await typeIn(oto, "run (busybox httpd -f -p 127.0.0.1:$PORT -h . >/dev/null 2>&1 &)");
     await terminalShows(oto, "ran it (exit 0)");
     const [preview] = await Promise.all([oto.context().waitForEvent("page"), oto.getByRole("button", { name: "Open preview" }).click()]);
-    await preview.getByRole("heading", { name: "The shop as oto's session serves it" }).waitFor({ timeout: 60000 });
+    // What the session started a moment ago may not be listening yet: a
+    // person would load the page again, and so does this.
+    const served = preview.getByRole("heading", { name: "The shop as oto's session serves it" });
+    for (let attempt = 0; !(await served.isVisible()); attempt += 1) {
+      if (attempt >= 8) throw new Error(`the preview never showed the page; it shows: ${(await preview.content().catch(() => "(nothing)")).slice(0, 600)}`);
+      await served.waitFor({ timeout: 5000 }).catch(() => preview.reload().catch(() => {}));
+    }
     expect(new URL(preview.url()).origin === "http://preview:8081", "the page is shown at the preview's own address, not the console's");
     // The page is code PilotTree did not write: it cannot ask the console anything as oto.
     const reach = await preview.evaluate(async (url) => {
@@ -1292,6 +1298,194 @@ try {
     const file = await owner.getByTestId("tree-file").innerText();
     expect(file.includes('"pilottree.tree/1"') && file.includes('"blog-db"') && file.includes('"shop.test"'), "the tree comes out as a file that names the nodes made by hand, found, and made from the template");
     expect(errors.length === 0, `no errors in the browser: ${errors.join("; ")}`);
+    await save();
+  } else if (phase === "browser") {
+    // A machine is named for people's own browsers; two people each make
+    // theirs; each is shown their own and nobody else's.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("a machine is named for browsers");
+    await owner.goto(`${base}/browser`);
+    await owner.getByText("Browsers are not set up on this server.").waitFor();
+    expect(true, "until a machine is named, nobody is offered a browser");
+    // dev-1's own configuration switched them on a moment ago.
+    const host = owner.getByTestId("browser-host");
+    for (let attempt = 0; ; attempt += 1) {
+      await owner.goto(`${base}/admin/settings`);
+      await host.waitFor();
+      if ((await host.locator("option", { hasText: "dev-1" }).count()) > 0) break;
+      if (attempt > 40) throw new Error("dev-1 never said that it runs browsers");
+      await owner.waitForTimeout(2000);
+    }
+    await host.selectOption({ label: "dev-1 (runs up to 2 at once)" });
+    await field(owner.locator("main"), "A browser nobody looks at stops after \\(minutes\\)").fill("1");
+    await owner.getByRole("button", { name: "Save" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("Saved."));
+    expect(true, "browsers are made on dev-1, which says it runs two at once, and stop when nobody has looked for a minute");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("Demo project").click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    await owner.getByLabel("Who").selectOption({ label: "Member" });
+    await owner.getByLabel("Capability").selectOption({ label: "Use the virtual browser — changes" });
+    await owner.getByLabel("Reason").fill("a browser each");
+    await owner.getByRole("button", { name: "Add a grant" }).click();
+    await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: "a browser each" }));
+
+    console.log("one's own browser");
+    await owner.getByRole("link", { name: "Browser", exact: true }).click();
+    await owner.getByRole("heading", { name: "My browser" }).waitFor();
+    expect((await owner.getByTestId("browser-state").innerText()) === "Not made yet", "olivia has no browser until she makes one");
+    await owner.getByRole("button", { name: "Make my browser" }).click();
+    const screen = owner.frameLocator('[data-testid="browser-screen"]');
+    await screen.getByRole("heading", { name: "A stand-in for a browser" }).waitFor({ timeout: 120000 });
+    await owner.getByTestId("browser-state").filter({ hasText: "Running" }).waitFor({ timeout: 30000 });
+    const shownAt = await owner.getByTestId("browser-screen").getAttribute("src");
+    expect(shownAt.startsWith("http://server:8082/"), "her browser is shown in the console, from an address that is not the console's");
+    expect((await owner.getByTestId("browser").innerText()).includes("The addresses this browser goes to are recorded"), "and she is told what of it is recorded");
+    await owner.screenshot({ path: "out/47-browser.png", fullPage: true });
+    // The address worked once: opened again by anyone, it opens nothing.
+    const again = await owner.context().newPage();
+    const reply = await again.goto(shownAt);
+    expect(reply.status() === 401, "the address that opened it opens nothing a second time");
+    await again.close();
+
+    const { page: ned, save: keepNed } = await memberPage(browser, "ned");
+    await ned.goto(`${base}/browser`);
+    await ned.getByRole("button", { name: "Make my browser" }).click();
+    await ned.frameLocator('[data-testid="browser-screen"]').getByRole("heading", { name: "A stand-in for a browser" }).waitFor({ timeout: 120000 });
+    expect((await ned.getByTestId("browsers-others").count()) === 0, "ned has a browser of his own, and is shown nobody else's — not even that one exists");
+    await owner.reload();
+    const others = owner.getByTestId("browsers-others");
+    await others.locator("tr", { hasText: "ned" }).filter({ hasText: "Running" }).waitFor({ timeout: 30000 });
+    expect(!(await others.innerText()).includes("olivia"), "whoever manages the machine sees that ned's is there and running — with no way to look into it");
+
+    console.log("where nodes are entered");
+    await owner.goto(`${base}/entrances`);
+    await owner.getByTestId("entrances").locator("tr", { hasText: "shop.test" }).getByText("https://shop.test").waitFor();
+    expect(true, "the page a browser opens on lists where the nodes one sees are entered");
+    await owner.goto(`${base}/map`);
+    await owner.getByTestId("map-node").filter({ hasText: "shop.test" }).first().click();
+    const entrance = owner.getByTestId("map-side").getByTestId("entrance");
+    await entrance.getByRole("button", { name: "Open in my browser" }).click();
+    // The stand-in has no channel to be driven through: that is said.
+    await entrance.getByText(/could not be opened in the browser/).waitFor({ timeout: 60000 });
+    expect(true, "a node's entrance can be sent to one's own browser from the map — and a browser that cannot be driven says so");
+    expect(errors.length === 0, `no errors in the page (${errors.join("; ")})`);
+    await save();
+    await keepNed();
+  } else if (phase === "browser-idle") {
+    // Nobody looks: the browsers stop by themselves, and say why.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/browser`);
+    await owner.getByTestId("browser-state").filter({ hasText: "Stopped" }).waitFor({ timeout: 240000 });
+    await owner.getByText("stopped because nobody was looking").waitFor();
+    await owner.getByTestId("browsers-others").locator("tr", { hasText: "ned" }).filter({ hasText: "Stopped" }).waitFor({ timeout: 60000 });
+    expect(true, "with nobody looking for a minute, both browsers were stopped, and each says why");
+    await owner.screenshot({ path: "out/48-browser-stopped.png", fullPage: true });
+    await save();
+  } else if (phase === "browser-gone") {
+    // Opened again it is the same browser; an account that is disabled
+    // takes its browser with it.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    await owner.goto(`${base}/browser`);
+    await owner.getByRole("button", { name: "Open", exact: true }).click();
+    await owner.frameLocator('[data-testid="browser-screen"]').getByRole("heading", { name: "A stand-in for a browser" }).waitFor({ timeout: 120000 });
+    await owner.getByTestId("browser-state").filter({ hasText: "Running" }).waitFor({ timeout: 30000 });
+    expect(true, "opened again, olivia's browser runs again");
+    await owner.goto(`${base}/admin`);
+    await owner.locator("tr", { hasText: "ned" }).getByRole("button", { name: "Manage" }).click();
+    await owner.locator("dialog[open]").last().getByRole("button", { name: "Disable" }).click();
+    const asked = owner.locator("dialog[open]").last();
+    expect((await asked.innerText()).includes("Their browser, if they have one, is removed"), "disabling an account says what becomes of its browser");
+    await asked.getByRole("button", { name: "Disable" }).click();
+    await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: "ned" }).getByText("disabled"));
+    await owner.goto(`${base}/browser`);
+    await owner.getByRole("heading", { name: "My browser" }).waitFor();
+    await owner.getByTestId("browsers-others").waitFor({ state: "detached", timeout: 60000 });
+    expect(true, "ned's account is disabled, and his browser is no longer anyone's");
+    await save();
+  } else if (phase === "servers") {
+    // Two servers, one client: the list of servers travels along, each
+    // server keeps its own sign-in, and nothing of one is shown at the other.
+    const baseB = process.env.BASE_B;
+    const { page: owner, save } = await ownerPage(browser);
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("the console can be installed as an app");
+    const manifest = await owner.request.get(`${base}/manifest.webmanifest`);
+    const described = await manifest.json();
+    expect(manifest.ok() && described.name === "PilotTree" && described.display === "standalone" && described.icons.length >= 3,
+      "the console says how it is installed as an app of its own");
+    for (const icon of described.icons) {
+      const fetched = await owner.request.get(`${base}${icon.src}`);
+      if (!fetched.ok() || !String(fetched.headers()["content-type"]).startsWith("image/")) throw new Error(`the icon ${icon.src} is not there`);
+    }
+    await owner.goto(base);
+    expect((await owner.locator('link[rel="manifest"]').getAttribute("href")) === "/manifest.webmanifest", "and its pages point at that");
+
+    console.log("another server is added to the list, and gone to");
+    const servers = owner.getByTestId("servers");
+    await servers.selectOption({ label: "Other servers…" });
+    let dialog = owner.locator("dialog[open]");
+    await field(dialog, "Address").fill("javascript:alert(1)");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await dialog.getByText("That is not the address of another server.").waitFor();
+    await field(dialog, "Address").fill(baseB);
+    await field(dialog, "Name \\(yours to choose\\)").fill("Second");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await dialog.getByTestId("servers-list").getByRole("link", { name: "Second" }).waitFor();
+    await owner.screenshot({ path: "out/49-servers.png" });
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await servers.selectOption({ label: "Second" });
+    await owner.waitForURL(`${baseB}/**`);
+
+    console.log("the second server: not set up yet, and told where one came from");
+    const offered = owner.locator("dialog[open]", { hasText: "Keep these servers in the list?" });
+    await offered.waitFor();
+    expect((await offered.getByTestId("servers-offered").innerText()).includes("http://server:8080"), "arriving, one is asked before the list that came along is kept");
+    await offered.getByRole("button", { name: "Keep them" }).click();
+    expect(!owner.url().includes("#"), "what came along with the address is gone from it");
+    await owner.getByRole("heading", { name: "Set up PilotTree" }).waitFor();
+    await owner.getByLabel("Setup code").fill(process.env.SETUP_CODE_B);
+    await owner.getByLabel("Project name").fill("Second project");
+    await owner.getByLabel("Username").fill("sam");
+    await owner.getByLabel("Name", { exact: true }).fill("Sam Second");
+    await owner.getByLabel("Password").fill(PASSWORD);
+    await owner.getByRole("button", { name: "Continue" }).click();
+    await owner.getByRole("heading", { name: "Set up your second step" }).waitFor();
+    await enroll(owner);
+    await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    await owner.getByRole("link", { name: "Tree", exact: true }).click();
+    await owner.getByRole("heading", { name: "Second project" }).waitFor();
+    expect(!(await owner.locator(".tree").innerText()).includes("Demo project"), "the second server is a project of its own: nothing of the first is in it");
+
+    console.log("and back");
+    await owner.getByTestId("servers").selectOption({ label: "server:8080" });
+    await owner.waitForURL(`${base}/**`);
+    await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    expect((await owner.locator("dialog[open]").count()) === 0, "back at the first server nothing is asked: it knows the second already");
+    await owner.getByRole("link", { name: "Tree", exact: true }).click();
+    await owner.getByRole("heading", { name: "Demo project" }).waitFor();
+    expect(true, "one is still signed in there as olivia, and it shows the first project");
+    await owner.getByTestId("servers").selectOption({ label: "Second" });
+    await owner.waitForURL(`${baseB}/**`);
+    await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    const me = await (await owner.request.get(`${baseB}/api/v1/me`)).json();
+    expect(me.username === "sam", "and at the second as sam, without signing in again: the same client, two servers");
+    // A phone, at the second server: its list of servers is there too.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 780 }, locale: "en-US", storageState: await owner.context().storageState() });
+    const small = await phone.newPage();
+    await small.goto(`${baseB}/`);
+    await small.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    const overflow = await small.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow <= 2, "the console fits a phone's screen with the list of servers in it");
+    await small.screenshot({ path: "out/50-phone.png", fullPage: true });
+    await owner.goto(base);
+    await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
+    expect(errors.length === 0, `no errors in the page (${errors.join("; ")})`);
     await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
