@@ -521,10 +521,11 @@ docker exec "$DEV" sh -ec '
         if [ -f "$dir/codex-notes.txt" ]; then found=$dir; fi
     done
     [ -n "$found" ] || { echo "no session of pam holds the file the second runtime wrote"; exit 1; }
-    cd "$found"
-    git log -1 --format=%B | grep -q "^PilotTree-Turn: "
-    git log -1 --format=%an | grep -q "Pam Member"
-    test -z "$(git status --porcelain)"
+    # (As its owner: git answers nobody else about a directory.)
+    mine() { runuser -u pt-pam -- git -C "$found" "$@"; }
+    mine log -1 --format=%B | grep -q "^PilotTree-Turn: "
+    mine log -1 --format=%an | grep -q "Pam Member"
+    mine cat-file -e HEAD:codex-notes.txt
     # Someone using that runtime on this machine outside any session is not in its way.
     echo "{}" | runuser -u pt-pam -- env -u PILOTTREE_HOOK_SOCKET pt-agent hook tool codex
 '
@@ -544,9 +545,9 @@ docker exec "$DEV" sh -ec '
         if [ -f "$dir/nightly.txt" ]; then found=$dir; fi
     done
     [ -n "$found" ] || { echo "no session of the service identity holds what the task wrote"; exit 1; }
-    cd "$found"
-    git log -1 --format=%B | grep -q "^PilotTree-Turn: "
-    test -z "$(git status --porcelain)"
+    mine() { runuser -u pt-nightly -- git -C "$found" "$@"; }
+    mine log -1 --format=%B | grep -q "^PilotTree-Turn: "
+    mine cat-file -e HEAD:nightly.txt
     # Its Linux user is its own, as every account has one of its own.
     test "$(stat -c %a /home/pt-nightly)" = 700
     ! runuser -u pt-nightly -- ls /home/pt-olivia >/dev/null 2>&1
