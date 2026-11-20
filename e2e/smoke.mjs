@@ -1545,9 +1545,21 @@ try {
     expect((await pam.locator("main").innerText()).includes("stand-in"), "the record says which model it was, as the runtime said");
     await pam.screenshot({ path: "out/54-second-runtime-turn.png", fullPage: true });
 
-    console.log("a command: on dev-1 an AI asks first, so its person is asked");
+    console.log("a command: where an AI asks first on the machine, its person is asked");
+    // (An earlier step left dev-1 at "full".)
+    const { page: owner, secret, save: keepOwner } = await ownerPage(browser);
+    const policy = async (name) => {
+      await owner.goto(`${base}/tree`);
+      await owner.locator(".tree").getByText("dev-1").click();
+      await owner.getByRole("link", { name: "Permissions" }).click();
+      await owner.getByRole("button", { name, exact: true }).click();
+    };
+    await policy("Ask first");
+    await confirmIfAsked(owner, secret, owner.getByText("waits for a person to approve it"));
     await pam.goto(`${base}/session/${id}`);
     await terminalShows(pam, "codex>");
+    // (The machine is told of a changed policy within a few seconds.)
+    await pam.waitForTimeout(8000);
     await typeIn(pam, "run cat codex-notes.txt");
     await terminalShows(pam, "Allow Bash? [y/n]");
     await pam.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 30000 });
@@ -1561,6 +1573,11 @@ try {
     await terminalShows(pam, "dev-1");
     await terminalShows(pam, "called node_list");
     expect(true, "the runtime reaches PilotTree's tools, which are told which session it is by variables named, not written");
+    // (As the steps that follow found it.)
+    await policy("Full");
+    await owner.locator("dialog[open]").getByRole("button", { name: "Yes, allow it" }).click();
+    await confirmIfAsked(owner, secret, owner.getByText("An AI may do what its owner may do, directly."));
+    await keepOwner();
     expect(errors.length === 0, `no page error: ${errors.join("; ")}`);
     await save();
   } else if (phase === "batch") {
