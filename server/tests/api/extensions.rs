@@ -941,12 +941,13 @@ async fn an_ai_is_offered_a_modules_operations_as_tools_and_asks_first_where_it_
     // for, it would be waiting here.)
     let asked = owner.get("/api/v1/approvals").await.ok();
     assert_eq!(asked["waiting"], json!([]), "{asked}");
-    let asked_for: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM operation WHERE capability = 'ext.serial.erase'")
-            .fetch_one(&app.pool)
-            .await
-            .unwrap();
-    assert_eq!(asked_for, 0);
+    let asked_for = sqlx::query_as::<_, (String, String, String, String, String)>(
+        "SELECT actor_type, via, state, summary, purpose FROM operation WHERE capability = 'ext.serial.erase'",
+    )
+    .fetch_all(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(asked_for, vec![], "an AI had the erasing asked for");
     let _ = sensor;
 }
 
