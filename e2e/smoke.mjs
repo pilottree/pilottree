@@ -1406,6 +1406,163 @@ try {
     await owner.getByTestId("browsers-others").waitFor({ state: "detached", timeout: 60000 });
     expect(true, "ned's account is disabled, and his browser is no longer anyone's");
     await save();
+  } else if (phase === "modules") {
+    // A module someone else wrote: read before it is installed, switched
+    // on for the one machine whose own configuration names its signer,
+    // what it finds put on the map, one of its operations done by someone
+    // who was granted it.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    const errors = [];
+    owner.on("pageerror", (error) => errors.push(String(error)));
+
+    console.log("a module's package is read before anything is installed");
+    await owner.goto(`${base}/admin/extensions`);
+    await owner.getByText("No module is installed.").waitFor();
+    await owner.getByTestId("extension-package").setInputFiles("out/bench-0.1.0.tar.gz");
+    await owner.getByTestId("extension-signature").setInputFiles("out/bench-0.1.0.tar.gz.sig");
+    const install = owner.locator("section.card", { hasText: "Install a module" });
+    await install.getByRole("button", { name: "Read it" }).click();
+    await install.getByTestId("extension-contents").waitFor({ timeout: 30000 });
+    const read = await install.innerText();
+    expect(read.includes("Signed by") && read.includes("python3 ./main.py") && read.includes("Programs: python3"),
+      "it says who signed it, what it is started with and what it says it needs");
+    expect(read.includes("ext.bench.device") && read.includes("ext.bench.flash") && read.includes("changes something") && read.includes("cannot be undone") && read.includes("firmware"),
+      "it says what it adds: a kind of node, and each operation with its capability and what it does");
+    const would = await install.getByTestId("extension-machines").locator("tr", { hasText: "dev-1" }).innerText();
+    expect(would.includes("lists who signed this") && would.includes("modules run as a user of their own there"),
+      "and what each machine would say: dev-1's own configuration names this signer, and runs modules as users of their own");
+    expect((await owner.getByTestId("extension").count()) === 0, "nothing is installed by looking");
+    await owner.screenshot({ path: "out/51-module-read.png", fullPage: true });
+
+    console.log("installed, and switched on for one machine");
+    await install.getByRole("button", { name: "Install", exact: true }).click();
+    const module = owner.getByTestId("extension").filter({ hasText: "Bench devices" });
+    await confirmIfAsked(owner, secret, module);
+    const machine = module.getByTestId("extension-machines").locator("tr", { hasText: "dev-1" });
+    await machine.getByRole("button", { name: "Switch on" }).click();
+    await confirmIfAsked(owner, secret, machine.getByRole("button", { name: "Switch off" }));
+    await machine.getByTestId("extension-state").filter({ hasText: "ready" }).waitFor({ timeout: 120000 });
+    expect(true, "dev-1 fetched the package, checked who signed it and has it ready");
+    await owner.screenshot({ path: "out/52-module-on.png", fullPage: true });
+
+    console.log("what the module found on the machine is put on the map");
+    await owner.goto(`${base}/map`);
+    await owner.getByTestId("map-group").filter({ hasText: "dev-1" }).getByText(/\d+ not on the map/).click({ timeout: 120000 });
+    await owner.getByRole("checkbox", { name: "sensor-1", exact: true }).check({ timeout: 60000 });
+    await owner.getByRole("button", { name: "Put on the map (1)" }).click();
+    await owner.getByRole("checkbox", { name: "sensor-1", exact: true }).waitFor({ state: "detached", timeout: 30000 });
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree a").filter({ hasText: "sensor-1" }).click();
+    await owner.getByRole("heading", { name: "sensor-1" }).waitFor();
+    expect((await owner.locator("main").innerText()).includes("ext.bench.device"), "the device is a node of the module's own kind");
+
+    console.log("nobody may use it until they are granted one of its capabilities");
+    await owner.getByRole("link", { name: "Operations", exact: true }).click();
+    await owner.getByRole("heading", { name: "What has been done here" }).waitFor({ timeout: 30000 }).catch(() => {});
+    expect((await owner.getByTestId("module-operations").count()) === 0, "the project's owner is offered none of the module's operations: installing granted nothing");
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Permissions" }).click();
+    for (const capability of ["ext.bench.identify", "ext.bench.flash"]) {
+      await owner.getByLabel("Who").selectOption({ label: "Member" });
+      await owner.getByLabel("Capability").selectOption(capability);
+      await owner.getByLabel("Reason").fill(`the bench: ${capability}`);
+      await owner.getByRole("button", { name: "Add a grant" }).click();
+      await confirmIfAsked(owner, secret, owner.locator("tr", { hasText: `the bench: ${capability}` }));
+    }
+    expect(true, "members are granted the module's two operations on dev-1 and below, like any capability");
+
+    console.log("a member does one of its operations");
+    const { page: pam, save: keepPam } = await memberPage(browser, "pam");
+    pam.on("pageerror", (error) => errors.push(String(error)));
+    await pam.goto(`${base}/tree`);
+    await pam.locator(".tree a").filter({ hasText: "sensor-1" }).click();
+    await pam.getByRole("link", { name: "Operations", exact: true }).click();
+    const offered = pam.getByTestId("module-operations");
+    await offered.waitFor({ timeout: 30000 });
+    await field(offered, "Operation").selectOption({ label: "Write firmware to the device — Bench devices (example)" });
+    await field(offered, "The firmware version to write").fill("1.5.0");
+    await field(offered, "What it is for").fill("the fix for the sensor");
+    await offered.getByRole("button", { name: "Run", exact: true }).click();
+    const done = pam.getByTestId("operation").first();
+    await done.locator(".badge", { hasText: "done" }).waitFor({ timeout: 60000 });
+    expect((await done.innerText()).includes("bench: flash sensor-1 verify=true version=1.5.0"), "the operation is in the node's history, with what it was told");
+    await done.getByRole("link").click();
+    await pam.locator("pre.output", { hasText: "erasing 1.4.0" }).waitFor({ timeout: 30000 });
+    const kept = await pam.locator("main").innerText();
+    expect(kept.includes("writing 1.5.0") && kept.includes("read back: the same") && kept.includes("extension module") && kept.includes("cannot be undone"),
+      "what the module said as it went is kept, and the operation carries the marks the module's own description gives it");
+    await pam.screenshot({ path: "out/53-module-operation.png", fullPage: true });
+    expect(errors.length === 0, `no page error: ${errors.join("; ")}`);
+    await keepPam();
+    await save();
+  } else if (phase === "codex-unready") {
+    // A second kind of AI runtime, on a machine that offers it and is not
+    // set up for it yet: nothing of it is started.
+    const { page: pam, save } = await memberPage(browser, "pam");
+    await pam.goto(`${base}/tree`);
+    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
+    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await pam.getByRole("button", { name: "New session" }).click();
+    const dialog = pam.locator("dialog[open]");
+    await field(dialog, "Name").fill("pam with the second runtime");
+    await field(dialog, "AI runtime").selectOption({ label: "Codex" });
+    await dialog.getByRole("button", { name: "Start" }).click();
+    await pam.waitForURL(/\/session\//, { timeout: 30000 });
+    writeFileSync("out/codex-session.txt", pam.url().split("/session/")[1]);
+    await terminalShows(pam, "this machine is not set up for Codex", 120000);
+    await terminalShows(pam, "pt-agent runtime-hooks codex > /etc/codex/hooks.json");
+    expect(true, "on a machine not set up for it the runtime is not started: the session says why, and what whoever looks after the machine does");
+    await pam.getByRole("button", { name: "Stop", exact: true }).click();
+    await pam.locator("dialog[open]").getByRole("button", { name: "Stop", exact: true }).click();
+    await pam.locator("h1 .badge", { hasText: "stopped" }).waitFor({ timeout: 30000 });
+    await save();
+  } else if (phase === "codex") {
+    // The machine is set up. The same session, started again: the
+    // runtime's turns are recorded like any other's, and it is held to
+    // the same policy.
+    const { page: pam, save } = await memberPage(browser, "pam");
+    const errors = [];
+    pam.on("pageerror", (error) => errors.push(String(error)));
+    const id = readFileSync("out/codex-session.txt", "utf8").trim();
+    await pam.goto(`${base}/session/${id}`);
+    await pam.getByRole("button", { name: "Start", exact: true }).click();
+    await terminalShows(pam, "Codex stand-in — sandbox read-only, approvals on-request", 120000);
+    await terminalShows(pam, "told at the start:");
+    await pam.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 60000 });
+    expect(true, "the runtime is started so that it asks before it changes anything, and is told where it is as it starts");
+
+    console.log("a file: the repository lets an AI change files, so it goes ahead when it asks");
+    await terminalShows(pam, "codex>");
+    await typeIn(pam, "edit codex-notes.txt written by the second runtime");
+    await terminalShows(pam, "apply_patch: allowed by the machine's hook");
+    await terminalShows(pam, "edited codex-notes.txt");
+    const turn = pam.getByTestId("turn-row").filter({ hasText: "1 files, +1 −0" });
+    await turn.waitFor({ timeout: 60000 });
+    expect(true, "its turn is on the session's timeline like any other, with what it changed");
+    await turn.getByRole("link").first().click();
+    await pam.getByTestId("turn-prompt").filter({ hasText: "edit codex-notes.txt written by the second runtime" }).waitFor();
+    await pam.getByTestId("turn-step").filter({ hasText: "apply_patch" }).waitFor();
+    expect((await pam.locator("main").innerText()).includes("stand-in"), "the record says which model it was, as the runtime said");
+    await pam.screenshot({ path: "out/54-second-runtime-turn.png", fullPage: true });
+
+    console.log("a command: on dev-1 an AI asks first, so its person is asked");
+    await pam.goto(`${base}/session/${id}`);
+    await terminalShows(pam, "codex>");
+    await typeIn(pam, "run cat codex-notes.txt");
+    await terminalShows(pam, "Allow Bash? [y/n]");
+    await pam.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 30000 });
+    expect(true, "PilotTree says nothing where the policy has a person asked: the runtime asks, and the session shows that it waits");
+    await typeIn(pam, "y");
+    await terminalShows(pam, "ran it: exit 0");
+    await pam.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 30000 });
+
+    console.log("PilotTree's own tools, through the server the runtime was told of");
+    await typeIn(pam, 'tool node_list {}');
+    await terminalShows(pam, "dev-1");
+    await terminalShows(pam, "called node_list");
+    expect(true, "the runtime reaches PilotTree's tools, which are told which session it is by variables named, not written");
+    expect(errors.length === 0, `no page error: ${errors.join("; ")}`);
+    await save();
   } else if (phase === "servers") {
     // Two servers, one client: the list of servers travels along, each
     // server keeps its own sign-in, and nothing of one is shown at the other.

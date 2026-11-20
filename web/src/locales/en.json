@@ -1305,6 +1305,7 @@
   "map.kind.container": "Container",
   "map.kind.unit": "Service unit",
   "map.kind.site": "Site",
+  "map.kind.module": "Found by a module",
   "map.drift.missing": "gone",
   "map.drift.stopped": "stopped",
   "map.driftNote.missing": "It is no longer on its machine. Last seen there before",

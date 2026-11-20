@@ -453,6 +453,82 @@ kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'browser.started') || ' '
 echo "  ok  the event log holds the browsers started, stopped for being idle, and removed with the account: $kept"
 case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
 
+step "an extension module someone else wrote: packed, signed, installed, switched on for one machine, used"
+# Whoever writes a module does this on their own computer (`pt ext` needs
+# no server): here with the server's image, because that is where `pt` is.
+SERVER_IMAGE=$(compose images -q server | head -1)
+ext() {
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/examples/extensions/bench:/bench:ro" -v "$OUT:/out" \
+        --entrypoint pt "$SERVER_IMAGE" ext "$@"
+}
+publisher=$(ext keygen /out/publisher.key | sed -n 's/^ \{4\}\([A-Za-z0-9_-]\{43\}\)$/\1/p')
+[ -n "$publisher" ] || { echo "no public key from pt ext keygen"; exit 1; }
+ext pack /bench -o /out/bench-0.1.0.tar.gz >/dev/null
+ext sign /out/bench-0.1.0.tar.gz --key /out/publisher.key >/dev/null
+ext verify /out/bench-0.1.0.tar.gz | grep -q "Signed by $publisher"
+echo "  ok  the example module is packed and signed with a key made for it, and reads back as signed by $publisher"
+# As installed, a machine runs no modules. Whoever looks after dev-1 says
+# whose it runs: the server could not.
+docker exec -i "$DEV" sh -e <<SETUP
+conf=/etc/pilottree/agent.toml
+grep -q '^extensions = false' "\$conf" && grep -q '^signers = \[\]' "\$conf" && grep -q '^placed_by_hand = false' "\$conf"
+sed -i 's|^extensions = false|extensions = true|; s|^signers = \[\]|signers = ["$publisher"]|' "\$conf"
+systemctl restart pilottree-agent
+SETUP
+browser modules
+# On the machine: the module runs as a user of its own, who is not the
+# agent and not anyone with a session; its files and what it keeps are that
+# user's and closed to the others.
+docker exec "$DEV" sh -ec '
+    id pt-x-bench >/dev/null
+    test "$(stat -c %U /home/pt-x-bench/0.1.0/main.py)" = pt-x-bench
+    test "$(stat -c %a /home/pt-x-bench)" = 700
+    grep -q "^1.5.0$" /home/pt-x-bench/devices/sensor-1/firmware
+    grep -q "flashed 1.5.0 (was 1.4.0)" /home/pt-x-bench/devices/sensor-1/log
+    # The agent keeps the package as it came, to itself.
+    test "$(stat -c %U:%a /var/lib/pilottree-agent/extensions/bench-0.1.0.tar.gz)" = pt-agent:600
+    ! runuser -u pt-x-bench -- ls /var/lib/pilottree-agent >/dev/null 2>&1
+    ! runuser -u pt-x-bench -- ls /home/pt-olivia >/dev/null 2>&1
+    ! runuser -u pt-olivia -- ls /home/pt-x-bench >/dev/null 2>&1
+'
+echo "  ok  on dev-1 the module ran as pt-x-bench: its files and what it keeps are its own, and it reaches neither the agent's files nor anyone's home"
+kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'extension.installed') || ' ' || count(*) FILTER (WHERE type = 'extension.enabled')
+    || ' ' || count(*) FILTER (WHERE type = 'operation.finished' AND payload ->> 'capability' = 'ext.bench.flash') FROM event) TO STDOUT")
+echo "  ok  the event log holds the module installed, switched on, and its operation done: $kept"
+case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+
+step "a second kind of AI runtime: refused where the machine is not set up for it, then its turns in the same timeline"
+# The program itself: a stand-in that does what that runtime's documentation
+# says it does where PilotTree touches it (e2e/codex-standin.py).
+docker cp e2e/codex-standin.py "$DEV":/usr/local/bin/codex >/dev/null
+docker exec -i "$DEV" sh -e <<'SETUP'
+chmod 755 /usr/local/bin/codex
+conf=/etc/pilottree/agent.toml
+sed -i 's|^runtimes = \["claude-code", "shell", "fake"\]|runtimes = ["claude-code", "codex", "shell", "fake"]|' "$conf"
+grep -q '"codex"' "$conf"
+systemctl restart pilottree-agent
+SETUP
+browser codex-unready
+# Whoever looks after the machine sets it up: the hooks are the machine's
+# own, in the one place where that runtime runs them without anyone being
+# asked to trust them.
+docker exec "$DEV" sh -ec 'mkdir -p /etc/codex && pt-agent runtime-hooks codex > /etc/codex/hooks.json 2>/dev/null && grep -q "hook tool codex" /etc/codex/hooks.json'
+browser codex
+docker exec "$DEV" sh -ec '
+    found=""
+    for dir in /home/pt-pam/pilottree/sessions/*/; do
+        if [ -f "$dir/codex-notes.txt" ]; then found=$dir; fi
+    done
+    [ -n "$found" ] || { echo "no session of pam holds the file the second runtime wrote"; exit 1; }
+    cd "$found"
+    git log -1 --format=%B | grep -q "^PilotTree-Turn: "
+    git log -1 --format=%an | grep -q "Pam Member"
+    test -z "$(git status --porcelain)"
+    # Someone using that runtime on this machine outside any session is not in its way.
+    echo "{}" | runuser -u pt-pam -- env -u PILOTTREE_HOOK_SOCKET pt-agent hook tool codex
+'
+echo "  ok  on dev-1 the second runtime's turn is a commit on its session's branch, in its owner's name; outside a session the machine's hooks stay out of the way"
+
 step "a second server: one client goes from one to the other"
 second up -d --wait >/dev/null
 docker network connect --alias server-b "$NETWORK" "${PROJECT_B}-server-1"

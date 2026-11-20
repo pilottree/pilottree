@@ -1305,6 +1305,7 @@
   "map.kind.container": "容器",
   "map.kind.unit": "systemd 服務",
   "map.kind.site": "網站",
+  "map.kind.module": "模組找到的",
   "map.drift.missing": "不見了",
   "map.drift.stopped": "已停止",
   "map.driftNote.missing": "主機上已經找不到它。消失時間：",
