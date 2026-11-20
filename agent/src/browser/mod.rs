@@ -154,23 +154,38 @@ fn container(config: &Browser, spec: &BrowserSpec, port: u16) -> Value {
     if !config.address.is_empty() {
         env.push(format!("NEKO_WEBRTC_NAT1TO1={}", config.address));
     }
-    let published = json!([{ "HostIp": "", "HostPort": port.to_string() }]);
+    let published = json!([{ "HostIp": config.bind, "HostPort": port.to_string() }]);
     let mut made = Sha256::new();
     made.update(config.image.as_bytes());
     for line in &env {
         made.update([0]);
         made.update(line.as_bytes());
     }
-    for limit in [&config.memory, &config.cpus, &config.shm, &config.profile] {
+    for limit in [
+        &config.memory,
+        &config.cpus,
+        &config.shm,
+        &config.profile,
+        &config.network,
+        &config.bind,
+    ] {
         made.update([0]);
         made.update(limit.as_bytes());
     }
     let made = data_encoding::HEXLOWER.encode(&made.finalize()[..16]);
+    // A browser on no network sends its picture nowhere: nothing to publish.
+    let reachable = config.network != "none";
     let mut host = json!({
         "Binds": [format!("{}:{}", name(spec.id), config.profile)],
-        "PortBindings": { format!("{port}/udp"): published, format!("{port}/tcp"): published },
         "RestartPolicy": { "Name": "no" },
     });
+    if reachable {
+        host["PortBindings"] =
+            json!({ format!("{port}/udp"): published, format!("{port}/tcp"): published });
+    }
+    if !config.network.is_empty() {
+        host["NetworkMode"] = json!(config.network);
+    }
     for (key, value) in [
         ("Memory", runtime::bytes(&config.memory)),
         ("NanoCpus", runtime::nano_cpus(&config.cpus)),
@@ -192,7 +207,11 @@ fn container(config: &Browser, spec: &BrowserSpec, port: u16) -> Value {
             LABEL_PORT: port.to_string(),
             "pilottree.account": spec.account,
         },
-        "ExposedPorts": { format!("{port}/udp"): {}, format!("{port}/tcp"): {} },
+        "ExposedPorts": if reachable {
+            json!({ format!("{port}/udp"): {}, format!("{port}/tcp"): {} })
+        } else {
+            json!({})
+        },
         "HostConfig": host,
     })
 }

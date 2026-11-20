@@ -459,6 +459,49 @@ async fn the_module_says_how_each_is_and_when_one_is_gone() {
 }
 
 #[test]
+fn a_browser_is_put_on_the_network_the_machine_names() {
+    let on = |network: &str| {
+        let config = Browser {
+            image: "pilottree-browser:1".to_owned(),
+            network: network.to_owned(),
+            ..Browser::default()
+        };
+        container(&config, &spec(1, true), 52000)
+    };
+    // The runtime's own, unless the machine says otherwise.
+    let default = on("");
+    assert!(default["HostConfig"]["NetworkMode"].is_null());
+    assert!(default["HostConfig"]["PortBindings"]["52000/udp"].is_array());
+    let named = on("pt-browsers");
+    assert_eq!(named["HostConfig"]["NetworkMode"], "pt-browsers");
+    assert!(named["HostConfig"]["PortBindings"]["52000/tcp"].is_array());
+    // On none it reaches nothing, and nothing of it is published.
+    let none = on("none");
+    assert_eq!(none["HostConfig"]["NetworkMode"], "none");
+    assert!(none["HostConfig"]["PortBindings"].is_null());
+    assert_eq!(none["ExposedPorts"], json!({}));
+    // Another network is another container.
+    assert_ne!(made_of(&default), made_of(&named));
+    // The port is opened on the address the machine names, or on all.
+    assert_eq!(
+        default["HostConfig"]["PortBindings"]["52000/udp"][0]["HostIp"],
+        ""
+    );
+    let config = Browser {
+        image: "pilottree-browser:1".to_owned(),
+        bind: "192.0.2.9".to_owned(),
+        ..Browser::default()
+    };
+    let bound = container(&config, &spec(1, true), 52000);
+    for protocol in ["52000/udp", "52000/tcp"] {
+        assert_eq!(
+            bound["HostConfig"]["PortBindings"][protocol][0]["HostIp"],
+            "192.0.2.9"
+        );
+    }
+}
+
+#[test]
 fn only_a_browsers_container_is_ever_touched() {
     let listed = json!([
         { "State": "running", "Labels": { LABEL: Uuid::from_u128(1).to_string(), LABEL_PORT: "52001", LABEL_MADE: "abc" } },

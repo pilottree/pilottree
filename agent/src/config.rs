@@ -70,6 +70,14 @@ pub struct Browser {
     /// the browser's software finds out by asking a service on the
     /// internet what address it appears to have.
     pub address: String,
+    /// The address of this machine's that those ports are opened on.
+    /// Empty: all of them.
+    pub bind: String,
+    /// The network of the container runtime's that browsers are put on,
+    /// by its name: one the machine's owner made, to decide what a
+    /// browser can reach. Empty: the runtime's own. `none`: no network
+    /// at all, and no port published — a browser that reaches nothing.
+    pub network: String,
     /// The size of its screen, and how often it is drawn.
     pub screen: String,
     /// Where in the container the browser keeps what it is signed in to.
@@ -289,6 +297,8 @@ impl Default for Browser {
             shm: "2g".to_owned(),
             ports: "52000-52015".to_owned(),
             address: String::new(),
+            bind: String::new(),
+            network: String::new(),
             screen: "1280x720@30".to_owned(),
             profile: "/home/neko/.config/chromium".to_owned(),
             screen_port: 8080,
@@ -540,6 +550,18 @@ impl Config {
             return Err(format!(
                 "browser.address: `{}` is not an address",
                 browser.address
+            ));
+        }
+        if !plain(&browser.bind, ".:") {
+            return Err(format!(
+                "browser.bind: `{}` is not an address of this machine's",
+                browser.bind
+            ));
+        }
+        if !plain(&browser.network, "._-") {
+            return Err(format!(
+                "browser.network: `{}` is not the name of a network",
+                browser.network
             ));
         }
         if !plain(&browser.screen, "x@") || browser.screen.is_empty() {
@@ -807,6 +829,12 @@ shm = "2g"
 # to them: the picture does not pass through PilotTree's server.
 ports = "52000-52015"
 address = ""
+# The address of this machine's the ports are opened on — a VPN's, say.
+# Empty: all of them.
+bind = ""
+# A network of the container runtime's to put browsers on, by its name:
+# yours to make, to decide what a browser can reach. Empty: the runtime's own.
+network = ""
 screen = "1280x720@30"
 "#
     )
@@ -828,6 +856,74 @@ mod tests {
             limits.modules.into_iter().collect::<Vec<_>>(),
             ["inventory"]
         );
+    }
+
+    #[test]
+    fn browsers_run_only_where_the_machine_says_so_and_says_from_what() {
+        // As installed: none, and the server is told none.
+        let installed = Config::parse(&template(Mode::Off, None, true, true)).unwrap();
+        assert!(!installed.runs_browsers());
+        assert!(installed.limits(true).browsers.is_none());
+        assert!(!installed.limits(true).modules.contains("browser"));
+        assert_eq!(installed.browser.image, "");
+        assert_eq!(installed.browser.connect[0], "socat");
+
+        let on = |rest: &str| {
+            Config::parse(&format!(
+                "observe = false\n[modules]\nbrowser = true\n[inventory]\ncontainer_socket = \"/var/run/docker.sock\"\n[browser]\n{rest}"
+            ))
+        };
+        let config =
+            on("image = \"pilottree-browser:1\"\nmax = 3\naddress = \"203.0.113.7\"").unwrap();
+        assert!(config.runs_browsers());
+        let limits = config.limits(true);
+        assert!(limits.modules.contains("browser"));
+        let browsers = limits.browsers.unwrap();
+        assert_eq!(
+            (browsers.max, browsers.image.as_str()),
+            (3, "pilottree-browser:1")
+        );
+        assert_eq!(browsers.memory, 2 << 30);
+        assert_eq!(browsers.address, "203.0.113.7");
+        assert_eq!(config.browser.port_range(), Some((52000, 52015)));
+
+        // Not from nothing, not on a machine that only reports, not
+        // without a runtime to make containers with.
+        assert!(on("").unwrap_err().contains("browser.image"));
+        assert!(
+            Config::parse("[modules]\nbrowser = true\n[browser]\nimage = \"x\"")
+                .unwrap_err()
+                .contains("observe = false")
+        );
+        assert!(
+            Config::parse("observe = false\n[modules]\nbrowser = true\n[inventory]\ncontainer_socket = \"\"\n[browser]\nimage = \"x\"")
+                .unwrap_err()
+                .contains("container_socket")
+        );
+        // What goes into a container's making is what it looks like.
+        for (wrong, named) in [
+            ("image = \"x\"\nmemory = \"a lot\"", "browser.memory"),
+            ("image = \"x\"\nports = \"80-90\"", "browser.ports"),
+            (
+                "image = \"x\"\naddress = \"1.2.3.4 -e X=1\"",
+                "browser.address",
+            ),
+            ("image = \"x\"\nbind = \"0.0.0.0; rm\"", "browser.bind"),
+            ("image = \"x\"\nnetwork = \"a b\"", "browser.network"),
+            (
+                "image = \"x\"\nscreen = \"big\\nNEKO_X=1\"",
+                "browser.screen",
+            ),
+            (
+                "image = \"x\"\nprofile = \"relative/path\"",
+                "browser.profile",
+            ),
+            ("image = \"x\"\nmax = 0", "browser.max"),
+            ("image = \"x\"\nconnect = []", "browser.connect"),
+        ] {
+            let refused = on(wrong).unwrap_err();
+            assert!(refused.contains(named), "{wrong}: {refused}");
+        }
     }
 
     #[test]
