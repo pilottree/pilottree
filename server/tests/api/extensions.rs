@@ -232,11 +232,26 @@ esac
 "#;
 
 fn package(dir: &Path, version: &str) -> Vec<u8> {
+    packed(dir, version, MANIFEST)
+}
+
+/// The same module with one thing more that the module says is not for
+/// an AI.
+const NOT_FOR_AN_AI: &str = r#"
+[[operations]]
+key = "erase"
+name = "Erase the device"
+ai = false
+node_types = ["ext.serial.device"]
+timeout_seconds = 30
+"#;
+
+fn packed(dir: &Path, version: &str, manifest: &str) -> Vec<u8> {
     let source = dir.join(format!("module-{version}-{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&source).unwrap();
     std::fs::write(
         source.join("extension.toml"),
-        MANIFEST.replace("VERSION", version),
+        manifest.replace("VERSION", version),
     )
     .unwrap();
     std::fs::write(source.join("serial.sh"), PROGRAM).unwrap();
@@ -804,7 +819,11 @@ async fn an_ai_is_offered_a_modules_operations_as_tools_and_asks_first_where_it_
     let app = TestApp::new().await;
     let (url, mut owner, olivia, machine) = workshop(&app, &trusting()).await;
     owner.reauth(&olivia).await;
-    let bytes = package(machine.dir(), "0.1.0");
+    let bytes = packed(
+        machine.dir(),
+        "0.1.0",
+        &format!("{MANIFEST}{NOT_FOR_AN_AI}"),
+    );
     owner
         .post(
             "/api/v1/admin/extensions",
@@ -826,7 +845,11 @@ async fn an_ai_is_offered_a_modules_operations_as_tools_and_asks_first_where_it_
 
     let repository = owner.node(app.root().await, "repository", "firmware").await;
     let (mut dev, person) = developer(&app, &mut owner, &olivia, "dev", repository, &machine).await;
-    for capability in ["ext.serial.identify", "ext.serial.flash"] {
+    for capability in [
+        "ext.serial.identify",
+        "ext.serial.flash",
+        "ext.serial.erase",
+    ] {
         owner
             .grant(machine.node, ("account", person.id), capability, "allow")
             .await
@@ -892,6 +915,18 @@ async fn an_ai_is_offered_a_modules_operations_as_tools_and_asks_first_where_it_
     .unwrap();
     assert_eq!(told["asker"], json!({ "kind": "ai", "name": "dev" }));
 
+    // What the module says is not for an AI is no tool at all, though
+    // the person whose AI it is was granted it: not listed, and asking
+    // for it by name asks for nothing.
+    screen
+        .shows_that("the tools listed", |seen| {
+            !seen.contains("ext_serial_erase")
+        })
+        .await;
+    screen
+        .type_in("mcp ext_serial_erase {\"node\":\"gateway/sensor-1\",\"reason\":\"clean\"}\n")
+        .await;
+
     // Without a reason nothing that changes is asked for; and a node of
     // another kind is not one the operation is done to.
     screen
@@ -902,6 +937,16 @@ async fn an_ai_is_offered_a_modules_operations_as_tools_and_asks_first_where_it_
         .type_in("mcp ext_serial_identify {\"node\":\"gateway\"}\n")
         .await;
     screen.shows("no installed module has an operation").await;
+    // (The runtime takes one line at a time: had the erasing been asked
+    // for, it would be waiting here.)
+    let asked = owner.get("/api/v1/approvals").await.ok();
+    assert_eq!(asked["waiting"], json!([]), "{asked}");
+    let asked_for: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM operation WHERE capability = 'ext.serial.erase'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(asked_for, 0);
     let _ = sensor;
 }
 

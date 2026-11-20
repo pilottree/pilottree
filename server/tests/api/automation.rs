@@ -120,6 +120,28 @@ async fn a_service_identity_is_nobodys_account_and_is_granted_what_it_does_like_
             .await;
         assert_ne!(refused.status.as_u16(), 200, "{}", refused.body);
     }
+    // Not even with a password, should one ever come to be on its row:
+    // signing in is for people's accounts.
+    sqlx::query(
+        "UPDATE account SET password_hash = (SELECT password_hash FROM account WHERE id = $2) WHERE id = $1",
+    )
+    .bind(nightly)
+    .bind(shop.olivia.id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    visitor
+        .post(
+            "/api/v1/auth/login",
+            json!({ "username": "nightly", "password": crate::harness::PASSWORD }),
+        )
+        .await
+        .refused(401, "invalid_credentials");
+    sqlx::query("UPDATE account SET password_hash = NULL WHERE id = $1")
+        .bind(nightly)
+        .execute(&app.pool)
+        .await
+        .unwrap();
     shop.owner
         .post(
             &format!("/api/v1/admin/accounts/{nightly}/reset-credentials"),
@@ -258,6 +280,34 @@ async fn a_task_runs_as_its_identity_is_told_once_stopped_and_its_person_told() 
 
     // Granted sessions like anyone: it runs.
     allow_sessions(&mut shop, nightly).await;
+    // — unless what it runs as is, by then, somebody's account.
+    let kind = |kind: &'static str| {
+        sqlx::query("UPDATE account SET kind = $2 WHERE id = $1")
+            .bind(nightly)
+            .bind(kind)
+            .execute(&app.pool)
+    };
+    kind("person").await.unwrap();
+    shop.owner
+        .post(&format!("/api/v1/automations/{made}/run"), json!({}))
+        .await
+        .ok();
+    let refused = run_in(
+        &app,
+        &mut shop.owner,
+        shop.repository,
+        &["refused", "done", "failed", "running"],
+    )
+    .await;
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert!(
+        refused["detail"]
+            .as_str()
+            .unwrap()
+            .contains("not an active service identity"),
+        "{refused}"
+    );
+    kind("service").await.unwrap();
     let before = app.events().await;
     shop.owner
         .post(&format!("/api/v1/automations/{made}/run"), json!({}))

@@ -842,6 +842,17 @@ mod tests {
     }
 
     #[test]
+    fn a_package_is_its_bytes_and_not_only_how_many() {
+        let bytes = b"what was signed".to_vec();
+        let package = Package::of("bench", "0.1.0", &bytes);
+        assert!(package.matches(&bytes));
+        let mut other = bytes.clone();
+        other[3] ^= 1;
+        assert!(!package.matches(&other), "the same length is not the same");
+        assert!(!package.matches(&bytes[1..]));
+    }
+
+    #[test]
     fn an_operation_is_told_only_what_it_declares_checked_and_filled_in() {
         let manifest = manifest();
         let flash = manifest.operation("flash").unwrap();

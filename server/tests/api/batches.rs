@@ -287,6 +287,21 @@ async fn a_batch_is_checked_whole_before_anything_is_done_and_each_turn_is_decid
     assert_eq!(refused.status.as_u16(), 403);
     assert_eq!(refused.body["error"]["details"]["nodes"], json!(["svc-3"]));
     assert_eq!(noted(&machine), 0);
+    // A node she may not see is not named back to her, in a refusal or
+    // otherwise: it is as if it were not there.
+    let hidden = owner.node(machine.node, "service", "svc-hidden").await;
+    owner
+        .grant(hidden, ("account", mia_account.id), "view", "deny")
+        .await
+        .ok();
+    let unseen = mia
+        .post(
+            "/api/v1/batches",
+            json!({ "nodes": [nodes[0], hidden], "request": request }),
+        )
+        .await;
+    unseen.refused(404, "not_found");
+    assert_eq!(noted(&machine), 0);
 
     // Where one node has her wait for an approval, the batch waits there
     // with it: the turn is an operation like any other.
