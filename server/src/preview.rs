@@ -15,18 +15,14 @@
 //! still look.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header::{
-    CONNECTION, CONTENT_TYPE, COOKIE, HOST, LOCATION, SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
-};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Version};
+use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, LOCATION, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use data_encoding::BASE64;
-use hyper_util::rt::TokioIo;
 use pilottree_core::authz::{AccountId, Actor, NodeId, SessionAction, SessionFacts};
 use pilottree_core::builtin::event;
 use pilottree_proto::message::Down;
@@ -34,15 +30,13 @@ use serde_json::json;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::agents::TunnelEvent;
 use crate::authz::Permit;
 use crate::error::{ApiError, ApiResult};
 use crate::http::SESSION_COOKIE;
 use crate::state::AppState;
+use crate::tunnel::{self, Tunnel};
 use crate::{crypto, events, settings};
 
 /// What the browser holds once a preview is open, at the preview's origin.
@@ -51,9 +45,6 @@ pub const COOKIE_NAME: &str = "pt_preview";
 pub const OPEN_PATH: &str = "/__pilottree/open";
 /// How long an address that opens a preview works.
 const TICKET: Duration = Duration::seconds(60);
-/// How far what the page sends may run ahead of what the machine has written.
-const WINDOW: u64 = 1024 * 1024;
-const CHUNK: usize = 32 * 1024;
 
 /// A preview a browser has open, as last checked.
 #[derive(Clone, Debug)]
@@ -334,71 +325,6 @@ async fn opened(state: &AppState, token: &str) -> Option<Opened> {
     checked
 }
 
-/// Carries a tunnel between the page's side and the machine's until
-/// either is done. Why the machine closed it, if it said, is left in
-/// `refused`.
-async fn carry(
-    state: AppState,
-    tunnel: Uuid,
-    to_machine: mpsc::Sender<Down>,
-    mut events: mpsc::UnboundedReceiver<TunnelEvent>,
-    far: DuplexStream,
-    refused: Arc<Mutex<String>>,
-) {
-    let (mut from_page, mut to_page) = tokio::io::split(far);
-    let (mut sent, mut written, mut passed) = (0u64, 0u64, 0u64);
-    let mut buffer = vec![0u8; CHUNK];
-    loop {
-        tokio::select! {
-            event = events.recv() => match event {
-                Some(TunnelEvent::Data(bytes)) => {
-                    if to_page.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                    passed += bytes.len() as u64;
-                    let ack = Down::TunnelAck { tunnel, bytes: passed };
-                    if to_machine.send(ack).await.is_err() {
-                        break;
-                    }
-                }
-                Some(TunnelEvent::Written(bytes)) => written = written.max(bytes.min(sent)),
-                Some(TunnelEvent::Closed(reason)) => {
-                    if !reason.is_empty() {
-                        *refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reason;
-                    }
-                    break;
-                }
-                None => break,
-            },
-            // Not while the machine is a window behind.
-            read = from_page.read(&mut buffer), if sent - written < WINDOW => match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    sent += n as u64;
-                    let data = BASE64.encode(&buffer[..n]);
-                    if to_machine.send(Down::TunnelData { tunnel, data }).await.is_err() {
-                        break;
-                    }
-                }
-            },
-        }
-    }
-    state.agents.forget_tunnel(tunnel);
-    let _ = to_machine.send(Down::TunnelClose { tunnel }).await;
-    let _ = to_page.shutdown().await;
-}
-
-/// Headers that are about one connection, not about what is carried.
-const HOP_BY_HOP: [&str; 7] = [
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-];
-
 /// Every request at the preview's origin that is not the opening of one:
 /// passed to the session's port, if the browser has a preview open.
 async fn pass(State(state): State<AppState>, mut request: Request) -> Response {
@@ -408,62 +334,20 @@ async fn pass(State(state): State<AppState>, mut request: Request) -> Response {
     let Some(opened) = opened(&state, &token).await else {
         return not_open();
     };
-    let Some(to_machine) = state.agents.sender(opened.agent) else {
-        return plain(
+    let unconnected = || {
+        plain(
             StatusCode::BAD_GATEWAY,
             "The session's machine is not connected to PilotTree right now.",
-        );
+        )
     };
-    let tunnel = Uuid::new_v4();
-    let events = state.agents.open_tunnel(tunnel, opened.agent);
-    let open = Down::TunnelOpen {
+    let opening = tunnel::open(&state, opened.agent, |tunnel| Down::TunnelOpen {
         tunnel,
         session: opened.session,
         port: opened.port,
+    });
+    let Some(Tunnel { near, refused }) = opening.await else {
+        return unconnected();
     };
-    if to_machine.send(open).await.is_err() {
-        state.agents.forget_tunnel(tunnel);
-        return plain(
-            StatusCode::BAD_GATEWAY,
-            "The session's machine is not connected to PilotTree right now.",
-        );
-    }
-    let (near, far) = tokio::io::duplex(64 * 1024);
-    let refused = Arc::new(Mutex::new(String::new()));
-    tokio::spawn(carry(
-        state.clone(),
-        tunnel,
-        to_machine,
-        events,
-        far,
-        Arc::clone(&refused),
-    ));
-    let unreachable = |refused: &Mutex<String>| {
-        let reason = refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let said = if reason.is_empty() {
-            "the connection to the session's port ended before it answered".to_owned()
-        } else {
-            reason
-        };
-        plain(
-            StatusCode::BAD_GATEWAY,
-            &format!("PilotTree could not reach what the session serves: {said}."),
-        )
-    };
-    let Ok((mut sender, connection)) =
-        hyper::client::conn::http1::handshake(TokioIo::new(near)).await
-    else {
-        return unreachable(&refused);
-    };
-    tokio::spawn(connection.with_upgrades());
-
-    // A connection that is to become something else — a WebSocket, for a
-    // page that reloads itself — is handed over whole once both ends agree.
-    let upgrading = request.headers().contains_key(UPGRADE);
-    let ours = upgrading.then(|| hyper::upgrade::on(&mut request));
     let host = request.headers().get(HOST).cloned();
     let scheme = state.config.preview.as_ref().map_or("http", |preview| {
         if preview.origin.starts_with("https://") {
@@ -472,19 +356,11 @@ async fn pass(State(state): State<AppState>, mut request: Request) -> Response {
             "http"
         }
     });
-    *request.version_mut() = Version::HTTP_11;
     let page_cookies = cookies_for_the_page(request.headers());
     let headers = request.headers_mut();
-    for name in HOP_BY_HOP {
-        headers.remove(name);
-    }
     headers.remove(COOKIE);
     if let Some(cookies) = page_cookies {
         headers.insert(COOKIE, cookies);
-    }
-    if !upgrading {
-        headers.insert(CONNECTION, HeaderValue::from_static("close"));
-        headers.remove(UPGRADE);
     }
     // What a development server expects to be called, and what it was
     // really called, for one that wants to know.
@@ -499,9 +375,15 @@ async fn pass(State(state): State<AppState>, mut request: Request) -> Response {
         HeaderValue::from_static(scheme),
     );
 
-    let mut response = match sender.send_request(request).await {
-        Ok(response) => response,
-        Err(_) => return unreachable(&refused),
+    let Ok(mut response) = tunnel::forward(near, request).await else {
+        let said = Tunnel::reason(
+            &refused,
+            "the connection to the session's port ended before it answered",
+        );
+        return plain(
+            StatusCode::BAD_GATEWAY,
+            &format!("PilotTree could not reach what the session serves: {said}."),
+        );
     };
     let kept: Vec<HeaderValue> = response
         .headers()
@@ -514,25 +396,7 @@ async fn pass(State(state): State<AppState>, mut request: Request) -> Response {
     for value in kept {
         response.headers_mut().append(SET_COOKIE, value);
     }
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS
-        && let Some(ours) = ours
-    {
-        let theirs = hyper::upgrade::on(&mut response);
-        tokio::spawn(async move {
-            if let (Ok(ours), Ok(theirs)) = (ours.await, theirs.await) {
-                let (mut ours, mut theirs) = (TokioIo::new(ours), TokioIo::new(theirs));
-                let _ = tokio::io::copy_bidirectional(&mut ours, &mut theirs).await;
-            }
-            // Until the other side is done with it.
-            drop(sender);
-        });
-        let mut switching = StatusCode::SWITCHING_PROTOCOLS.into_response();
-        *switching.headers_mut() = response.headers().clone();
-        return switching;
-    }
-    response.headers_mut().remove(TRANSFER_ENCODING);
-    response.headers_mut().remove(CONNECTION);
-    response.map(axum::body::Body::new)
+    response
 }
 
 /// Everything served at the preview's origin.

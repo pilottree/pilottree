@@ -29,6 +29,7 @@ pub struct Config {
     pub sessions: Sessions,
     pub secrets: Secrets,
     pub exec: Exec,
+    pub browser: Browser,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -41,6 +42,45 @@ pub struct Modules {
     /// controlling a service — are done here when the server asks with a
     /// ticket. Needs `observe = false`.
     pub exec: bool,
+    /// People's own browsers run on this machine, a container each.
+    /// Needs `observe = false`, a container runtime and an image.
+    pub browser: bool,
+}
+
+/// People's own browsers on this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Browser {
+    /// The image a browser is made from. It must be on the machine
+    /// already: the agent fetches none.
+    pub image: String,
+    /// The most that run at once.
+    pub max: u32,
+    /// Limits on each, as the container runtime writes them ("2g", "2").
+    /// Empty: none.
+    pub memory: String,
+    pub cpus: String,
+    /// Shared memory for each; a browser needs more than a container is
+    /// given by default.
+    pub shm: String,
+    /// The ports their pictures are sent from, one each, UDP and TCP.
+    /// People's own browsers must be able to reach them.
+    pub ports: String,
+    /// The address people's own browsers reach this machine at. Empty:
+    /// the browser's software finds out by asking a service on the
+    /// internet what address it appears to have.
+    pub address: String,
+    /// The size of its screen, and how often it is drawn.
+    pub screen: String,
+    /// Where in the container the browser keeps what it is signed in to.
+    pub profile: String,
+    /// The ports, inside the container, of its screen and of the channel
+    /// it is driven through.
+    pub screen_port: u16,
+    pub control_port: u16,
+    /// The program in the image that connects its input and output to a
+    /// port inside the container; `{port}` is which.
+    pub connect: Vec<String>,
 }
 
 /// The most an AI may do on a machine, whatever the server's own policy
@@ -223,6 +263,7 @@ impl Default for Config {
             sessions: Sessions::default(),
             secrets: Secrets::default(),
             exec: Exec::default(),
+            browser: Browser::default(),
         }
     }
 }
@@ -233,7 +274,40 @@ impl Default for Modules {
             inventory: true,
             sessions: false,
             exec: false,
+            browser: false,
         }
+    }
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            max: 2,
+            memory: "2g".to_owned(),
+            cpus: "2".to_owned(),
+            shm: "2g".to_owned(),
+            ports: "52000-52015".to_owned(),
+            address: String::new(),
+            screen: "1280x720@30".to_owned(),
+            profile: "/home/neko/.config/chromium".to_owned(),
+            screen_port: 8080,
+            control_port: 9222,
+            connect: ["socat", "STDIO", "TCP:127.0.0.1:{port}"]
+                .map(str::to_owned)
+                .to_vec(),
+        }
+    }
+}
+
+impl Browser {
+    /// The first and last port browsers may send their pictures from.
+    #[must_use]
+    pub fn port_range(&self) -> Option<(u16, u16)> {
+        let (first, last) = self.ports.split_once('-')?;
+        let first: u16 = first.trim().parse().ok()?;
+        let last: u16 = last.trim().parse().ok()?;
+        (first >= 1024 && first <= last).then_some((first, last))
     }
 }
 
@@ -428,7 +502,92 @@ impl Config {
                     .to_owned(),
             );
         }
+        let browser = &config.browser;
+        if browser.port_range().is_none() {
+            return Err(format!(
+                "browser.ports: `{}` is not a range of ports above 1023, like 52000-52015",
+                browser.ports
+            ));
+        }
+        for (name, value, read) in [
+            (
+                "memory",
+                &browser.memory,
+                crate::browser::runtime::bytes(&browser.memory),
+            ),
+            (
+                "shm",
+                &browser.shm,
+                crate::browser::runtime::bytes(&browser.shm),
+            ),
+            (
+                "cpus",
+                &browser.cpus,
+                crate::browser::runtime::nano_cpus(&browser.cpus),
+            ),
+        ] {
+            if read.is_none() {
+                return Err(format!("browser.{name}: `{value}` is not a limit"));
+            }
+        }
+        // Each of these is put into a container's environment or a path
+        // as it stands.
+        let plain = |text: &str, also: &str| {
+            text.chars()
+                .all(|c| c.is_ascii_alphanumeric() || also.contains(c))
+        };
+        if !plain(&browser.address, ".:-,") {
+            return Err(format!(
+                "browser.address: `{}` is not an address",
+                browser.address
+            ));
+        }
+        if !plain(&browser.screen, "x@") || browser.screen.is_empty() {
+            return Err(format!(
+                "browser.screen: `{}` is not a size like 1280x720@30",
+                browser.screen
+            ));
+        }
+        if !Path::new(&browser.profile).is_absolute() || browser.profile.contains(':') {
+            return Err(format!(
+                "browser.profile: `{}` is not an absolute path",
+                browser.profile
+            ));
+        }
+        if browser.connect.is_empty() || browser.connect[0].is_empty() {
+            return Err("browser.connect: a program's name cannot be empty".to_owned());
+        }
+        if config.modules.browser {
+            if config.observe {
+                return Err(
+                    "modules.browser needs `observe = false`: a machine that only reports runs nothing"
+                        .to_owned(),
+                );
+            }
+            if browser.image.trim().is_empty() {
+                return Err(
+                    "modules.browser needs `browser.image`: what a browser is made from".to_owned(),
+                );
+            }
+            if config.inventory.container_socket.trim().is_empty() {
+                return Err(
+                    "modules.browser needs `inventory.container_socket`: a browser is a container"
+                        .to_owned(),
+                );
+            }
+            if browser.max == 0 {
+                return Err(
+                    "browser.max: a machine that runs browsers runs at least one".to_owned(),
+                );
+            }
+        }
         Ok(config)
+    }
+
+    /// Whether people's own browsers run here.
+    #[must_use]
+    pub fn runs_browsers(&self) -> bool {
+        self.modules.browser && !self.observe
     }
 
     /// Whether people's sessions run here.
@@ -486,6 +645,15 @@ impl Config {
                 programs_listed: !self.exec.programs.is_empty(),
             }
         });
+        let browsers = self.runs_browsers().then(|| {
+            modules.insert("browser".to_owned());
+            pilottree_proto::browser::BrowserLimits {
+                max: self.browser.max,
+                image: self.browser.image.clone(),
+                memory: crate::browser::runtime::bytes(&self.browser.memory).unwrap_or(0),
+                address: self.browser.address.clone(),
+            }
+        });
         Limits {
             observe: self.observe,
             modules,
@@ -495,6 +663,7 @@ impl Config {
             },
             sessions,
             exec,
+            browsers,
         }
     }
 }
@@ -551,6 +720,9 @@ sessions = {sessions}
 # running a program, reading or writing a file, controlling a service.
 # What exactly is in [exec] below.
 exec = {exec}
+# People's own browsers run on this machine, a container each, made from
+# the image named in [browser] below.
+browser = false
 
 [inventory]
 # The container runtime's API socket (Docker's, or Podman's
@@ -619,6 +791,23 @@ managers = []
 # is of no use here): let its user manage a unit with a polkit rule.
 systemctl = ["systemctl"]
 journalctl = ["journalctl"]
+
+[browser]
+# The image a person's browser is made from (deploy/browser in PilotTree's
+# repository builds one). It must be on this machine: the agent fetches none.
+image = ""
+# The most that run at once, and what each may use ("2g", "2"; empty: no
+# limit). A browser with a picture sent from it takes about a gigabyte.
+max = 2
+memory = "2g"
+cpus = "2"
+shm = "2g"
+# The ports their pictures are sent from, one each (UDP and TCP), and the
+# address people's own browsers reach this machine at. Both must be open
+# to them: the picture does not pass through PilotTree's server.
+ports = "52000-52015"
+address = ""
+screen = "1280x720@30"
 "#
     )
 }

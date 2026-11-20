@@ -130,6 +130,17 @@ async fn server() -> Result<(), Failure> {
             }
         });
     }
+    // And so are people's own browsers.
+    if let Some(shown) = state.config.browser.clone() {
+        let browsers = tokio::net::TcpListener::bind(shown.listen).await?;
+        tracing::info!(listen = %shown.listen, origin = %shown.origin, "showing browsers");
+        let router = crate::browser::router(state.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(browsers, router).await {
+                tracing::error!(%error, "browsers are no longer shown");
+            }
+        });
+    }
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(%listen, "listening");
     axum::serve(

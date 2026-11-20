@@ -47,6 +47,8 @@ pub struct Inner {
     pub policies_told: std::sync::atomic::AtomicI64,
     /// The previews browsers have open, as last checked.
     pub previews: crate::preview::Previews,
+    /// What is kept about people's own browsers between requests.
+    pub browsers: crate::browser::Browsers,
     /// When what is no longer kept was last looked for.
     pub retention: crate::retention::Looked,
     /// How a name is looked up, and when the sites' names last were.
@@ -103,6 +105,7 @@ impl AppState {
             calls: crate::tools::Calls::default(),
             policies_told: std::sync::atomic::AtomicI64::new(0),
             previews: crate::preview::Previews::default(),
+            browsers: crate::browser::Browsers::default(),
             retention: crate::retention::Looked::default(),
             resolver: std::sync::RwLock::new(Arc::new(system_resolver)),
             resolved_at: std::sync::Mutex::new(None),

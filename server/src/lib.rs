@@ -6,6 +6,7 @@ pub mod alerts;
 pub mod api;
 pub mod authz;
 pub mod backup;
+pub mod browser;
 pub mod cli;
 pub mod config;
 pub mod crypto;
@@ -30,6 +31,7 @@ pub mod settings;
 pub mod state;
 pub mod timeline;
 pub mod tools;
+pub mod tunnel;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -120,6 +122,9 @@ pub async fn background(state: AppState) {
         if let Err(error) = handover::sweep(&state).await {
             tracing::error!(error = %error.message, "the work being handed over could not be looked over");
         }
+        if let Err(error) = browser::sweep(&state).await {
+            tracing::error!(error = %error.message, "people's browsers could not be looked over");
+        }
         if let Err(error) = retention::sweep(&state).await {
             tracing::error!(error = %error.message, "what is no longer kept could not be removed");
         }
@@ -164,10 +169,17 @@ async fn security_headers(State(state): State<AppState>, request: Request, next:
     // A terminal is a WebSocket to this same server. Not every browser
     // takes `'self'` to cover it, so it is named.
     let socket = state.config.public_origin.replacen("http", "ws", 1);
+    // A person's own browser is shown in a frame, from its own origin
+    // and from nowhere else.
+    let frames = state
+        .config
+        .browser
+        .as_ref()
+        .map_or_else(|| "'none'".to_owned(), |shown| shown.origin.clone());
     let csp = format!(
         "default-src 'self'; connect-src 'self' {socket}; img-src 'self' data:; \
          style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; \
-         frame-ancestors 'none'"
+         frame-src {frames}; frame-ancestors 'none'"
     );
     if let Ok(csp) = HeaderValue::from_str(&csp) {
         headers.insert(CONTENT_SECURITY_POLICY, csp);

@@ -248,6 +248,9 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
             if let Err(error) = crate::discovery::push_watch(state, known.id, true).await {
                 tracing::error!(agent = %known.id, error = %error.message, "a machine could not be told which files to watch");
             }
+            if hello.limits.browsers.is_some() {
+                crate::browser::push(state, known.id).await;
+            }
             if hello.limits.sessions.is_some() {
                 crate::sessions::push(state, known.id).await;
                 // A delivery it was asked about may have been lost with it.
@@ -628,6 +631,16 @@ async fn listen(
                 crate::handover::pushed(state, known.id, request, &head, dirty, &error)
                     .await
                     .map(|()| Some(Down::Kept { key }))
+                    .map_err(End::from)
+            }
+            Up::Browsers { browsers } => crate::browser::reported(state, known.id, browsers)
+                .await
+                .map(|()| None)
+                .map_err(End::from),
+            Up::BrowserPurged { browser, error } => {
+                crate::browser::purged(state, known.id, browser, &error)
+                    .await
+                    .map(|()| None)
                     .map_err(End::from)
             }
             Up::TunnelData { tunnel, data } => {

@@ -9,6 +9,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::browser::{BrowserLimits, BrowserPort, BrowserSpec, BrowserState};
 use crate::inventory::{Host, Inventory, Load};
 use crate::operation::{ExecLimits, OpResult};
 use crate::session::{SecretRef, SessionLimits, SessionSpec, SessionStatus, Size};
@@ -42,6 +43,9 @@ pub struct Limits {
     /// What the machine allows of operations, when that module is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecLimits>,
+    /// What the machine allows of browsers, when that module is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browsers: Option<BrowserLimits>,
 }
 
 /// The first message of an agent.
@@ -195,6 +199,18 @@ pub enum Up {
         /// were not sent.
         #[serde(default)]
         dirty: bool,
+        #[serde(default)]
+        error: String,
+    },
+    /// How every browser on this machine is. Said after each
+    /// [`Down::Browsers`], and whenever one changes by itself.
+    Browsers {
+        browsers: Vec<BrowserState>,
+    },
+    /// The answer to [`Down::BrowserPurge`]: nothing of the browser is
+    /// left on the machine, or `error` says what could not be removed.
+    BrowserPurged {
+        browser: Uuid,
         #[serde(default)]
         error: String,
     },
@@ -421,6 +437,25 @@ pub enum Down {
         request: Uuid,
         session: Uuid,
     },
+    /// Every browser that should exist on this machine, and whether it is
+    /// to run. One that is not listed is stopped; what it is signed in to
+    /// stays.
+    Browsers {
+        browsers: Vec<BrowserSpec>,
+    },
+    /// Remove a browser and everything it is signed in to. The only
+    /// message that deletes anything of a browser.
+    BrowserPurge {
+        browser: Uuid,
+    },
+    /// Connect to a running browser, from inside it, and carry what is
+    /// sent either way — as a tunnel to a session's port is carried.
+    BrowserTunnel {
+        tunnel: Uuid,
+        browser: Uuid,
+        #[serde(default)]
+        to: BrowserPort,
+    },
     /// Connect to a port of a session, on the machine itself, and carry
     /// what is sent either way. Only a port that is the session's own.
     TunnelOpen {
@@ -511,6 +546,7 @@ mod tests {
                 updates: UpdateMode::Off,
                 sessions: None,
                 exec: None,
+                browsers: None,
             },
             started_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -645,6 +681,18 @@ mod tests {
                 dirty: true,
                 error: String::new(),
             },
+            Up::Browsers {
+                browsers: vec![BrowserState {
+                    id: Uuid::nil(),
+                    state: crate::browser::BrowserRun::Failed,
+                    error: "the image is not on this machine".to_owned(),
+                    port: 52000,
+                }],
+            },
+            Up::BrowserPurged {
+                browser: Uuid::nil(),
+                error: String::new(),
+            },
         ] {
             assert_eq!(Up::decode(&message.encode()).unwrap(), message);
         }
@@ -677,6 +725,23 @@ mod tests {
             Down::BranchPush {
                 request: Uuid::nil(),
                 session: Uuid::nil(),
+            },
+            Down::Browsers {
+                browsers: vec![BrowserSpec {
+                    id: Uuid::nil(),
+                    account: "ann".to_owned(),
+                    run: true,
+                    secret: "s".to_owned(),
+                    home: "https://pilottree.example.com/entrances".to_owned(),
+                }],
+            },
+            Down::BrowserPurge {
+                browser: Uuid::nil(),
+            },
+            Down::BrowserTunnel {
+                tunnel: Uuid::nil(),
+                browser: Uuid::nil(),
+                to: BrowserPort::Control,
             },
         ] {
             assert_eq!(Down::decode(&message.encode()).unwrap(), message);

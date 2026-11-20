@@ -5,6 +5,7 @@ mod harness;
 mod admin;
 mod agents;
 mod backups;
+mod browser;
 mod extensions;
 mod grants;
 mod map;

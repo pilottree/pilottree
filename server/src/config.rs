@@ -53,9 +53,13 @@ pub struct Config {
     /// serves is code PilotTree did not write; at the console's origin it
     /// could act as whoever looks at it. Both or neither.
     pub preview: Option<Preview>,
+    /// Where people's own browsers are shown: as previews are, at an
+    /// origin that is neither the console's nor the previews'.
+    pub browser: Option<Preview>,
 }
 
-/// The listener and the origin previews are served at.
+/// A listener and the origin what it serves is reached at: previews, or
+/// people's own browsers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
     pub listen: SocketAddr,
@@ -218,42 +222,66 @@ impl Config {
             },
         };
         let listen_on = listen;
-        let preview = match (var("PREVIEW_LISTEN"), var("PREVIEW_URL")) {
-            (None, None) => None,
-            (Some(listen), Some(url)) => {
-                let address = listen.parse::<SocketAddr>().ok();
-                if address.is_none() {
+        // An origin and a listener of its own, for what must never be
+        // served at the console's: `what` is whose, `why` what would
+        // follow if it were.
+        let mut elsewhere = |name: &str, why: &str, taken: &[&Preview]| -> Option<Preview> {
+            let (listen_key, url_key) = (format!("{name}_LISTEN"), format!("{name}_URL"));
+            match (var(&listen_key), var(&url_key)) {
+                (None, None) => None,
+                (Some(listen), Some(url)) => {
+                    let address = listen.parse::<SocketAddr>().ok();
+                    if address.is_none() {
+                        problems.push(format!(
+                            "{PREFIX}{listen_key}: `{listen}` is not an address like 0.0.0.0:8081"
+                        ));
+                    }
+                    let origin = origin_of(&url);
+                    match &origin {
+                        None => problems.push(format!(
+                            "{PREFIX}{url_key}: `{url}` is not an origin like https://{}.example.com",
+                            name.to_ascii_lowercase()
+                        )),
+                        Some(origin) if *origin == public_origin => problems.push(format!(
+                            "{PREFIX}{url_key} must not be the console's own address: {why}"
+                        )),
+                        Some(origin) if taken.iter().any(|other| other.origin == *origin) => {
+                            problems.push(format!(
+                                "{PREFIX}{url_key} must not be the address previews are shown at: what a \
+                                 session serves would then be able to act in a person's browser"
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                    if address == Some(listen_on)
+                        || taken.iter().any(|other| Some(other.listen) == address)
+                    {
+                        problems.push(format!(
+                            "{PREFIX}{listen_key} must not be an address something else listens on"
+                        ));
+                    }
+                    address
+                        .zip(origin)
+                        .map(|(listen, origin)| Preview { listen, origin })
+                }
+                _ => {
                     problems.push(format!(
-                        "{PREFIX}PREVIEW_LISTEN: `{listen}` is not an address like 0.0.0.0:8081"
+                        "{PREFIX}{listen_key} and {PREFIX}{url_key} go together: set both, or neither"
                     ));
+                    None
                 }
-                let origin = origin_of(&url);
-                match &origin {
-                    None => problems.push(format!(
-                        "{PREFIX}PREVIEW_URL: `{url}` is not an origin like https://preview.example.com"
-                    )),
-                    Some(origin) if *origin == public_origin => problems.push(format!(
-                        "{PREFIX}PREVIEW_URL must not be the console's own address: what a session serves \
-                         would then be able to act as whoever looks at it"
-                    )),
-                    Some(_) => {}
-                }
-                if address == Some(listen_on) {
-                    problems.push(format!(
-                        "{PREFIX}PREVIEW_LISTEN must not be the address the console listens on"
-                    ));
-                }
-                address
-                    .zip(origin)
-                    .map(|(listen, origin)| Preview { listen, origin })
-            }
-            _ => {
-                problems.push(format!(
-                    "{PREFIX}PREVIEW_LISTEN and {PREFIX}PREVIEW_URL go together: set both, or neither"
-                ));
-                None
             }
         };
+        let preview = elsewhere(
+            "PREVIEW",
+            "what a session serves would then be able to act as whoever looks at it",
+            &[],
+        );
+        let browser = elsewhere(
+            "BROWSER",
+            "a person's browser would then be able to act as whoever looks at it",
+            &preview.iter().collect::<Vec<_>>(),
+        );
         let data_dir = var("DATA_DIR").map_or_else(|| PathBuf::from("/data"), PathBuf::from);
 
         if problems.is_empty() {
@@ -269,6 +297,7 @@ impl Config {
                 backup_s3,
                 terminal_recheck_seconds,
                 preview,
+                browser,
                 listen,
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),

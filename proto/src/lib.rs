@@ -9,6 +9,7 @@
 //! a field can be added — both sides ignore what they do not know — but a
 //! meaning cannot be altered: that takes a new [`PROTOCOL`] number.
 
+pub mod browser;
 pub mod channel;
 pub mod enrollment;
 pub mod inventory;

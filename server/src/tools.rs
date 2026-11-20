@@ -21,6 +21,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+mod browsing;
 mod knowledge;
 
 use crate::deploy;
@@ -155,6 +156,7 @@ pub fn list() -> Value {
         ),
     ];
     tools.extend(knowledge::list());
+    tools.extend(browsing::list());
     json!({ "tools": tools })
 }
 
@@ -522,6 +524,10 @@ async fn call(
     let actor = asker.actor();
     // What the project knows: the shared memory and the manual pages.
     if let Some(answer) = knowledge::call(state, &snapshot, asker, name, arguments).await {
+        return answer;
+    }
+    // What its owner's own browser shows, and what is done in it.
+    if let Some(answer) = browsing::call(state, &snapshot, asker, name, arguments).await {
         return answer;
     }
 

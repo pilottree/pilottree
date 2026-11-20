@@ -5,6 +5,7 @@ pub mod agents;
 pub mod audit;
 pub mod auth;
 pub mod backups;
+pub mod browser;
 pub mod deliveries;
 pub mod discovery;
 pub mod grants;
@@ -211,6 +212,21 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/nodes/{id}/from-template",        SignedIn, REAUTH, "Make the nodes of a pack's template under a node (node.manage)", packs::apply)
         .route("GET",    "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "The nodes below a node and their connections, as a file (view)", packs::export)
         .route("POST",   "/api/v1/nodes/{id}/tree-file",            SignedIn, NO, "Read a file of nodes back under a node: creates and changes, never deletes (node.manage)", packs::import)
+        // A person's own browser
+        .route("GET",    "/api/v1/browser",                         SignedIn, NO, "One's own browser, and what one's sessions' AI did in it", browser::mine)
+        .route("POST",   "/api/v1/browser/open",                    SignedIn, NO, "Open one's browser, making it the first time (browser.use on its machine); an address that works once", browser::open)
+        .route("POST",   "/api/v1/browser/seen",                    SignedIn, NO, "Say that one's browser is being looked at", browser::seen)
+        .route("POST",   "/api/v1/browser/stop",                    SignedIn, NO, "Stop one's browser; what it is signed in to stays", browser::stop)
+        .route("DELETE", "/api/v1/browser",                         SignedIn, REAUTH, "Remove one's browser with everything it is signed in to", browser::remove)
+        .route("POST",   "/api/v1/browser/visit",                   SignedIn, NO, "Open an address, or where a node is entered, in a page of one's browser", browser::visit)
+        .route("PUT",    "/api/v1/browser/ai",                      SignedIn, NO, "Let one's own sessions act in one's browser (browser.ai_control), or keep them out again", browser::let_ai)
+        .route("POST",   "/api/v1/browser/asks/{id}",               SignedIn, NO, "Answer a session's AI that asked before acting in one's browser", browser::answer)
+        .route("GET",    "/api/v1/browser/visits",                  SignedIn, NO, "Where one's browser went, as kept", browser::visits)
+        .route("GET",    "/api/v1/entrances",                       SignedIn, NO, "Where the nodes one sees are entered", browser::entrances)
+        .route("GET",    "/api/v1/browsers",                        SignedIn, NO, "Other people's browsers on machines one manages: whose and how, nothing of what is in them", browser::list)
+        .route("POST",   "/api/v1/browsers/{id}/stop",              SignedIn, NO, "Stop someone's browser (grant.manage on its machine)", browser::stop_one)
+        .route("DELETE", "/api/v1/browsers/{id}",                   SignedIn, REAUTH, "Remove someone's browser with what it holds (grant.manage on its machine)", browser::remove_one)
+        .route("GET",    "/api/v1/admin/browsers/{id}/visits",      Platform, NO, "Where someone's browser went, as kept", browser::visits_of)
         .route("GET",    "/api/v1/memory",                          SignedIn, NO, "Entries of the shared memory on nodes whose memory the caller may read", memory::list)
         .route("GET",    "/api/v1/memory/{id}",                     SignedIn, NO, "One entry, and who was handed it", memory::get)
         .route("POST",   "/api/v1/nodes/{id}/memory",               SignedIn, NO, "Write an entry to a node's memory: in effect at once or a proposal (memory.write)", memory::write)

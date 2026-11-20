@@ -9,29 +9,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use data_encoding::BASE64;
 use pilottree_proto::message::Up;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{Inner, locked};
+pub(super) use crate::tunnel::TunnelCmd;
 
 /// The most tunnels open on a machine at once.
 const MAX_TUNNELS: usize = 256;
-/// How far what the port sends may run ahead of what the server has taken.
-const WINDOW: u64 = 1024 * 1024;
-const CHUNK: usize = 32 * 1024;
-/// A tunnel nothing has passed through for this long is closed.
-const IDLE: Duration = Duration::from_secs(600);
-
-pub(super) enum TunnelCmd {
-    Data(Vec<u8>),
-    /// This much of what the port sent has been passed on.
-    Ack(u64),
-    Close,
-}
 
 /// Whether `port` is one of the `count` ports from `base`.
 #[must_use]
@@ -84,12 +71,7 @@ impl Inner {
 
     /// Carries a tunnel until either end is done; returns why it ended,
     /// empty when that was simply the end.
-    async fn carry(
-        &self,
-        tunnel: Uuid,
-        port: u16,
-        mut commands: mpsc::Receiver<TunnelCmd>,
-    ) -> String {
+    async fn carry(&self, tunnel: Uuid, port: u16, commands: mpsc::Receiver<TunnelCmd>) -> String {
         let mut stream = None;
         for address in ["127.0.0.1", "::1"] {
             let connecting = TcpStream::connect((address, port));
@@ -104,39 +86,7 @@ impl Inner {
             return format!("nothing in the session listens on port {port}");
         };
         let _ = stream.set_nodelay(true);
-        let (mut from_port, mut to_port) = stream.into_split();
-        let (mut sent, mut passed, mut written) = (0u64, 0u64, 0u64);
-        let mut buffer = vec![0u8; CHUNK];
-        loop {
-            tokio::select! {
-                command = commands.recv() => match command {
-                    Some(TunnelCmd::Data(data)) => {
-                        if to_port.write_all(&data).await.is_err() {
-                            return String::new();
-                        }
-                        written += data.len() as u64;
-                        let ack = Up::TunnelAck { tunnel, bytes: written };
-                        if self.out.send(ack).await.is_err() {
-                            return String::new();
-                        }
-                    }
-                    Some(TunnelCmd::Ack(bytes)) => passed = passed.max(bytes.min(sent)),
-                    Some(TunnelCmd::Close) | None => return String::new(),
-                },
-                // Not while the server is a window behind.
-                read = from_port.read(&mut buffer), if sent - passed < WINDOW => match read {
-                    Ok(0) | Err(_) => return String::new(),
-                    Ok(n) => {
-                        sent += n as u64;
-                        let data = BASE64.encode(&buffer[..n]);
-                        if self.out.send(Up::TunnelData { tunnel, data }).await.is_err() {
-                            return String::new();
-                        }
-                    }
-                },
-                () = tokio::time::sleep(IDLE) => return "nothing passed for too long".to_owned(),
-            }
-        }
+        crate::tunnel::carry(&self.out, tunnel, stream, commands).await
     }
 }
 

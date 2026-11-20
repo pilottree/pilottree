@@ -9,6 +9,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+use crate::browser;
 use crate::config::{Config, Paths};
 use crate::halt::Halt;
 use crate::identity::Identity;
@@ -56,6 +57,8 @@ pub struct Agent {
     sessions: Option<sessions::Handle>,
     /// The operations the server asks for, where this machine takes any.
     ops: Option<ops::Handle>,
+    /// People's own browsers, where this machine runs any.
+    browsers: Option<browser::Handle>,
     /// The machine's own emergency stop, and whether the server has been
     /// told how it stands.
     halt: Halt,
@@ -114,6 +117,7 @@ impl Agent {
             lost_at: None,
             sessions: None,
             ops: None,
+            browsers: None,
             halt_said: None,
             server_ahead: time::Duration::ZERO,
         }
@@ -122,6 +126,13 @@ impl Agent {
     /// Hands a message of the server's to the operations.
     async fn ask(&self, command: ops::Command) {
         if let Some(handle) = &self.ops {
+            let _ = handle.commands.send(command).await;
+        }
+    }
+
+    /// Hands a message of the server's to the browsers.
+    async fn show(&self, command: browser::Command) {
+        if let Some(handle) = &self.browsers {
             let _ = handle.commands.send(command).await;
         }
     }
@@ -223,6 +234,7 @@ impl Agent {
         // From here on the sessions are looked after, connected or not.
         self.sessions = sessions::start(&self.config, &self.paths, &self.identity, &self.exe);
         self.ops = ops::start(&self.config, &self.paths, &self.identity);
+        self.browsers = browser::start(&self.config);
         let boot = self.collector.host().boot_id;
         self.spool.push(
             "started",
@@ -334,6 +346,7 @@ impl Agent {
             .await;
         self.tell(Command::Disconnected).await;
         self.ask(ops::Command::Disconnected).await;
+        self.show(browser::Command::Disconnected).await;
         if matches!(ended, Ended::Lost(_)) {
             self.lost_at = Some(OffsetDateTime::now_utc());
         }
@@ -369,6 +382,9 @@ impl Agent {
         let mut seq = 0u64;
         let mut download: Option<Download> = None;
         let mut stop_watch = tokio::time::interval(Duration::from_secs(2));
+        // The tunnels that lead into a browser rather than to a session.
+        let mut into_browsers: std::collections::HashSet<uuid::Uuid> =
+            std::collections::HashSet::new();
 
         loop {
             tokio::select! {
@@ -387,6 +403,12 @@ impl Agent {
                 }
                 message = said(self.sessions.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
                 message = said(self.ops.as_mut().map(|handle| &mut handle.outbound)) => send!(message),
+                message = said(self.browsers.as_mut().map(|handle| &mut handle.outbound)) => {
+                    if let Up::TunnelClosed { tunnel, .. } = &message {
+                        into_browsers.remove(tunnel);
+                    }
+                    send!(message);
+                }
                 // The machine's own stop: the server is told when it is
                 // set or lifted. It is in force here whether told or not.
                 _ = stop_watch.tick() => {
@@ -533,15 +555,51 @@ impl Agent {
                                 send!(Up::TunnelClosed { tunnel, reason });
                             }
                         }
+                        Down::Browsers { browsers } => {
+                            if self.browsers.is_some() {
+                                self.show(browser::Command::Browsers(browsers)).await;
+                            }
+                        }
+                        Down::BrowserPurge { browser } => {
+                            if self.browsers.is_some() {
+                                self.show(browser::Command::Purge(browser)).await;
+                            } else {
+                                let error = "this machine runs no browsers".to_owned();
+                                send!(Up::BrowserPurged { browser, error });
+                            }
+                        }
+                        Down::BrowserTunnel { tunnel, browser, to } => {
+                            if self.browsers.is_some() {
+                                into_browsers.insert(tunnel);
+                                self.show(browser::Command::TunnelOpen { tunnel, browser, to }).await;
+                            } else {
+                                let reason = "this machine runs no browsers".to_owned();
+                                send!(Up::TunnelClosed { tunnel, reason });
+                            }
+                        }
                         Down::TunnelData { tunnel, data } => {
                             if let Ok(data) = data_encoding::BASE64.decode(data.as_bytes()) {
-                                self.tell(Command::TunnelData { tunnel, data }).await;
+                                if into_browsers.contains(&tunnel) {
+                                    self.show(browser::Command::TunnelData { tunnel, data }).await;
+                                } else {
+                                    self.tell(Command::TunnelData { tunnel, data }).await;
+                                }
                             }
                         }
                         Down::TunnelAck { tunnel, bytes } => {
-                            self.tell(Command::TunnelAck { tunnel, bytes }).await;
+                            if into_browsers.contains(&tunnel) {
+                                self.show(browser::Command::TunnelAck { tunnel, bytes }).await;
+                            } else {
+                                self.tell(Command::TunnelAck { tunnel, bytes }).await;
+                            }
                         }
-                        Down::TunnelClose { tunnel } => self.tell(Command::TunnelClose { tunnel }).await,
+                        Down::TunnelClose { tunnel } => {
+                            if into_browsers.remove(&tunnel) {
+                                self.show(browser::Command::TunnelClose { tunnel }).await;
+                            } else {
+                                self.tell(Command::TunnelClose { tunnel }).await;
+                            }
+                        }
                         Down::Welcome(_) | Down::Reject(_) | Down::Unknown => {}
                     }
                 }

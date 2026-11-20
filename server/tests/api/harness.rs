@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub const PASSWORD: &str = "a long and unusual phrase";
 pub const ORIGIN: &str = "https://tree.test";
 pub const PREVIEW_ORIGIN: &str = "https://preview.test";
+pub const BROWSER_ORIGIN: &str = "https://browser.test";
 
 fn admin_url() -> String {
     std::env::var("PILOTTREE_TEST_DATABASE_URL")
@@ -159,6 +160,21 @@ impl TestApp {
     /// Everything served at the preview's origin.
     pub fn previews(&self) -> Router {
         pilottree_server::preview::router(self.state.clone())
+    }
+
+    /// A server that shows people's own browsers, at an origin of its own.
+    pub async fn with_browsers() -> Self {
+        let (pool, mut config) = installation(Some(template().await)).await;
+        config.browser = Some(pilottree_server::config::Preview {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            origin: BROWSER_ORIGIN.to_owned(),
+        });
+        Self::assemble(pool, config, |_| Programs::default())
+    }
+
+    /// Everything served at the browsers' origin.
+    pub fn browsers(&self) -> Router {
+        pilottree_server::browser::router(self.state.clone())
     }
 
     /// A server restored from a backup into a database and a data directory

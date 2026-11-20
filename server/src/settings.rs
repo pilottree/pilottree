@@ -73,6 +73,15 @@ pub struct Settings {
     /// Which commands verify something: `test:`, `build:` and `check:`,
     /// each followed by the words of commands, `*` for any one word.
     pub verify_rules: String,
+    /// The machine people's own browsers are made on: an agent's id.
+    /// Empty: nobody is given one.
+    pub browser_host: String,
+    /// A browser nobody has looked at or acted in for this long is
+    /// stopped; what it is signed in to stays.
+    pub browser_idle_minutes: i64,
+    /// `on`: where a browser goes is kept — the address without what
+    /// follows a `?`, and when. `off`: it is not.
+    pub browser_visit_log: String,
 }
 
 /// The risks as installed. They name what is common; an administrator
@@ -121,6 +130,9 @@ impl Default for Settings {
             retention_output_days: 0,
             risk_rules: RISK_RULES.to_owned(),
             verify_rules: VERIFY_RULES.to_owned(),
+            browser_host: String::new(),
+            browser_idle_minutes: 30,
+            browser_visit_log: "on".to_owned(),
         }
     }
 }
@@ -241,6 +253,24 @@ impl Settings {
             &self.verify_rules,
             Some(&["test", "build", "check"]),
         )?;
+        range(
+            "browser_idle_minutes",
+            self.browser_idle_minutes,
+            1,
+            24 * 60,
+        )?;
+        if !self.browser_host.is_empty() && self.browser_host.parse::<Uuid>().is_err() {
+            return Err(ApiError::bad_request(
+                "invalid_setting",
+                "browser_host must be a machine's agent, or empty",
+            ));
+        }
+        if !matches!(self.browser_visit_log.as_str(), "on" | "off") {
+            return Err(ApiError::bad_request(
+                "invalid_setting",
+                "browser_visit_log must be on or off",
+            ));
+        }
         if !matches!(self.memory_approval.as_str(), "review" | "auto") {
             return Err(ApiError::bad_request(
                 "invalid_setting",

@@ -77,6 +77,7 @@ pub fn hello(identity: &Identity, version: &str, updates: UpdateMode) -> Hello {
             updates,
             sessions: None,
             exec: None,
+            browsers: None,
         },
         started_at: OffsetDateTime::now_utc(),
     }

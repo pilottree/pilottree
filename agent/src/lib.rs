@@ -7,6 +7,7 @@
 //! so that the server's tests can run a real agent against a real server.
 
 pub mod agent;
+pub mod browser;
 pub mod config;
 pub mod exec;
 pub mod halt;
@@ -20,4 +21,5 @@ pub mod pty;
 pub mod secrets;
 pub mod sessions;
 pub mod spool;
+pub mod tunnel;
 pub mod update;

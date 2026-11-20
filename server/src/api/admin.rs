@@ -118,8 +118,10 @@ pub async fn disable(
         .execute(&mut *tx)
         .await?;
     let ended = accounts::revoke_sessions(&mut tx, target, None, meta.now).await?;
-    // What runs for the account on any machine stops with it.
+    // What runs for the account on any machine stops with it, and its
+    // browser goes with everything it was signed in to.
     let machines = crate::sessions::stop_all_of(&mut tx, &permit, target, meta.now).await?;
+    let browsers = crate::browser::remove_all_of(&mut tx, &permit, target, meta.now).await?;
     let linux_user: Option<String> =
         sqlx::query_scalar("SELECT linux_username FROM account WHERE id = $1")
             .bind(target)
@@ -139,6 +141,9 @@ pub async fn disable(
         authz::ensure_owner_remains(&mut tx, &before, meta.now).await?;
     }
     tx.commit().await?;
+    for machine in browsers {
+        crate::browser::push(&state, machine).await;
+    }
     for machine in machines {
         crate::sessions::push(&state, machine).await;
         // And nothing more starts as its Linux user until it is enabled.
@@ -225,6 +230,8 @@ pub async fn delete(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // Its browser goes with everything it was signed in to.
+    let browsers = crate::browser::remove_all_of(&mut tx, &permit, target, meta.now).await?;
     sqlx::query("DELETE FROM account WHERE id = $1")
         .bind(target)
         .execute(&mut *tx)
@@ -243,6 +250,9 @@ pub async fn delete(
         authz::ensure_owner_remains(&mut tx, &before, meta.now).await?;
     }
     tx.commit().await?;
+    for machine in browsers {
+        crate::browser::push(&state, machine).await;
+    }
     Ok(axum::Json(json!({ "grants_revoked": grants })))
 }
 
