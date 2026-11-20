@@ -1,0 +1,80 @@
+# An example extension module: devices on a workbench.
+#
+# It adds a kind of node, finds the devices there are, and does three
+# things to one: say what it is, read its log, write new firmware to it.
+# A real module of this kind would talk to a serial port; this one keeps
+# each "device" as a directory of files under its own home, so that it can
+# be tried on any machine.
+
+[extension]
+id = "bench"
+name = "Bench devices (example)"
+version = "0.1.0"
+description = "Devices on a workbench: what each is, its log, and writing firmware to it."
+author = "The PilotTree authors"
+license = "MIT"
+format = 1
+api = 1
+
+[run]
+# A list of arguments. What begins with ./ is a file of this package.
+command = ["python3", "./main.py"]
+
+# What it needs of the machine: shown to whoever installs it.
+[resources]
+programs = ["python3"]
+paths = ["~/devices (its own home)"]
+
+[discovery]
+every_minutes = 5
+
+[[node_types]]
+key = "ext.bench.device"
+icon = "chip"
+parents = ["server"]
+
+[[event_types]]
+key = "ext.bench.flashed"
+
+[[operations]]
+key = "identify"
+name = "Say what the device is"
+description = "Its model and the firmware it runs."
+class = "read"
+ai = true
+node_types = ["ext.bench.device"]
+timeout_seconds = 30
+
+[[operations]]
+key = "read_log"
+name = "Read the device's log"
+class = "read"
+ai = true
+node_types = ["ext.bench.device"]
+timeout_seconds = 30
+[[operations.params]]
+key = "lines"
+label = "How many lines, from the end"
+kind = "number"
+default = 50
+
+[[operations]]
+key = "flash"
+name = "Write firmware to the device"
+description = "Replaces the firmware the device runs. The one before is not kept."
+class = "change"
+ai = true
+risk = ["firmware"]
+reversible = false
+node_types = ["ext.bench.device"]
+timeout_seconds = 120
+[[operations.params]]
+key = "version"
+label = "The firmware version to write"
+kind = "text"
+required = true
+[[operations.params]]
+key = "verify"
+label = "Read it back afterwards"
+kind = "boolean"
+default = true
