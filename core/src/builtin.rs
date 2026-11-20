@@ -331,6 +331,22 @@ pub mod event {
     pub const TEMPLATE_APPLIED: &str = "template.applied";
     pub const TREE_IMPORTED: &str = "tree.imported";
 
+    /// A person's own browser was asked to run, was stopped, was removed
+    /// with what it held.
+    pub const BROWSER_STARTED: &str = "browser.started";
+    pub const BROWSER_STOPPED: &str = "browser.stopped";
+    pub const BROWSER_REMOVED: &str = "browser.removed";
+    /// Its owner let their own sessions act in it, or kept them out again.
+    pub const BROWSER_AI_LET_IN: &str = "browser.ai_let_in";
+    pub const BROWSER_AI_KEPT_OUT: &str = "browser.ai_kept_out";
+    /// A session's AI asked its owner before doing something in it; the
+    /// owner answered; the AI did something in it.
+    pub const BROWSER_AI_ASKED: &str = "browser.ai_asked";
+    pub const BROWSER_AI_ANSWERED: &str = "browser.ai_answered";
+    pub const BROWSER_AI_ACTED: &str = "browser.ai_acted";
+    /// An administrator read where someone's browser went.
+    pub const BROWSER_VISITS_READ: &str = "browser.visits_read";
+
     pub(super) const ALL: &[&str] = &[
         SETUP_COMPLETED,
         ADMIN_RECOVERY_STARTED,
@@ -486,6 +502,15 @@ pub mod event {
         PACK_REMOVED,
         TEMPLATE_APPLIED,
         TREE_IMPORTED,
+        BROWSER_STARTED,
+        BROWSER_STOPPED,
+        BROWSER_REMOVED,
+        BROWSER_AI_LET_IN,
+        BROWSER_AI_KEPT_OUT,
+        BROWSER_AI_ASKED,
+        BROWSER_AI_ANSWERED,
+        BROWSER_AI_ACTED,
+        BROWSER_VISITS_READ,
     ];
 }
 

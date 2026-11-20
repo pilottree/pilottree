@@ -72,6 +72,10 @@ pub enum Refusal {
     OwnRequest,
     #[error("this was handed to someone else")]
     NotForThem,
+    #[error("a browser is opened by nobody but the person whose it is")]
+    NotBrowserOwner,
+    #[error("its owner has not let their sessions act in this browser")]
+    AiNotLetIn,
     #[error("what was asked for is no longer allowed")]
     RequestNoLongerAllowed,
     #[error(transparent)]

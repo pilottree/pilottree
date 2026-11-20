@@ -16,7 +16,10 @@
 //!   who may send its work to the main branch.
 //! - [`memory`] — who may read and write the shared memory of a node, and
 //!   what becomes of what is written.
+//! - [`browser`] — who may do what with a person's own browser, and how
+//!   far a session's AI may act in it.
 
+pub mod browser;
 pub mod command;
 pub mod evaluate;
 pub mod manage;
@@ -26,6 +29,7 @@ pub mod operation;
 pub mod session;
 pub mod timeline;
 
+pub use browser::{BROWSER_AI_CONTROL, BROWSER_USE, BrowserAction, BrowserFacts};
 pub use command::{CommandRule, OperationDecision, Pattern, PatternError, RuleId, RuleMatch};
 pub use operation::{APPROVAL_DECIDE, HaltAction, OperationFacts, SessionAi};
 
