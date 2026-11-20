@@ -5,7 +5,7 @@ run on, third-party services and the team's day-to-day work, all hanging on
 one tree, with every action — a person's or an AI's — going through one
 permission system.
 
-**Status: pre-alpha.** Five milestones are built. M0: sign-in with a second
+**Status: pre-alpha.** Nine milestones are built. M0: sign-in with a second
 step (authenticator app or passkey), the tree, grants with expiry, AI
 policies, the simulation ("what may this person or their AI do here, and
 why"), the audit trail, and a web console in English and Traditional Chinese.
@@ -36,7 +36,15 @@ people's own browsers — one for an account, run on a machine as a
 container, shown in the console to its owner and nobody else, stopped
 when nobody looks, in which the owner's own sessions may act once let in
 — and a client that keeps a list of servers and goes from one to another,
-installable as an app.
+installable as an app. M8: extension modules — programs someone else
+wrote, signed, run on a machine only when the machine's own configuration
+names their signer, adding kinds of node and operations that are asked
+for, approved and kept like any other — a second kind of AI runtime
+(Codex) recorded on the same timeline; the same thing done to several
+nodes, the first one first; periods and hours in which deployments are
+held back, and nodes deployed together; a review sent back to a session's
+AI by its owner's word; and tasks that run by themselves as an identity
+nobody is behind.
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — install it with Docker.
 - [`docs/SPEC.md`](docs/SPEC.md) — the design (Traditional Chinese).
@@ -62,6 +70,7 @@ The host needs Docker and `make`, nothing else.
 | `web/` | the console |
 | `deploy/` | the images, the compose files; `deploy/browser`, the image a person's browser is made from |
 | `e2e/` | the browser walk-through |
+| `examples/` | an extension module, written against nothing but what a module is told and answers |
 
 ## Licence
 

@@ -421,7 +421,7 @@ try {
     await owner.getByRole("heading", { name: "app" }).waitFor();
     await owner.getByRole("link", { name: "Sessions", exact: true }).click();
     await owner.getByText("Nothing is defined: a session starts in an empty directory.").waitFor();
-    await owner.getByRole("button", { name: "Define" }).click();
+    await owner.getByRole("button", { name: "Define", exact: true }).click();
     const setup = owner.locator("dialog[open]");
     await field(setup, "Repository").fill("file:///srv/git/app.git");
     await field(setup, "Run first").fill("echo ready > .prepared");

@@ -3,9 +3,9 @@
 **Pre-alpha.** This installs the server (sign-in, the tree, grants, the
 simulation, the audit trail), the agents that report what is on each
 machine, and — on the machines you choose — people's sessions, the
-operations a person or a session's AI may ask for, and people's own
-browsers. The schema may still change — a backup is made before every
-change to it.
+operations a person or a session's AI may ask for, people's own
+browsers, and extension modules. The schema may still change — a backup
+is made before every change to it.
 
 - [The server](#the-server)
 - [Agents](#agents)
@@ -15,6 +15,8 @@ change to it.
 - [Shared memory](#shared-memory)
 - [The map](#the-map)
 - [People's own browsers](#peoples-own-browsers)
+- [Extension modules](#extension-modules)
+- [Tasks that run by themselves](#tasks-that-run-by-themselves)
 - [Several servers, and the console as an app](#several-servers-and-the-console-as-an-app)
 - [Backup and restore](#backup-and-restore)
 - [Upgrading](#upgrading)
@@ -160,7 +162,9 @@ not a silent default):
 sections described [below](#sessions); on one that takes operations, the
 `[exec]` section described under [Operations](#operations); on one that
 runs people's browsers, the `[browser]` section described under
-[People's own browsers](#peoples-own-browsers)).
+[People's own browsers](#peoples-own-browsers); on one that runs extension
+modules, the `[extensions]` section described under
+[Extension modules](#extension-modules)).
 
 With `trusted_keys` set, a program signed by the server alone is refused:
 that is how a machine stays out of reach of a server that has been taken
@@ -228,6 +232,33 @@ Code, each person installs it and signs in once, in their own session —
 start a session with the runtime *Shell*, install it (it lands in
 `~/.local/bin`), run it and sign in; from then on their *Claude Code*
 sessions start it. Nobody shares a login.
+
+**Codex** is the second kind of runtime (`runtimes = ["claude-code",
+"codex", "shell"]`). Each person installs it and signs in as for the
+first. One thing more is yours, once for the machine, as root:
+
+    mkdir -p /etc/codex
+    pt-agent runtime-hooks codex > /etc/codex/hooks.json
+
+(if the file is there already, add what the command prints to it). That
+runtime runs a person's or a project's hooks only after they were reviewed
+inside it, and skips them until then; hooks in `/etc/codex/hooks.json` are
+the machine's own and are run without that. PilotTree's are how a turn is
+recorded and how the AI is held to the project's policy — so a Codex
+session **is not started** on a machine where that file does not name
+them: it says why and gives a shell. Run by someone's own use of Codex
+outside any session, the same hooks do nothing.
+
+A Codex session is started with `--sandbox read-only --ask-for-approval
+on-request`: the runtime itself asks before anything that changes
+something, and PilotTree answers — go ahead where the project lets the AI
+go ahead, nothing where a person is asked first (the runtime then asks
+whoever is at the terminal), refused where it is not allowed. Know its
+limits: its documentation calls its hooks "a useful guardrail, not a
+complete enforcement boundary", and does not say that a hook which fails
+or runs out of time stops the tool. And this adapter was written from
+that documentation and tried against a stand-in, not against the real
+program.
 
 **A development database for each session** (optional): put the address of
 a PostgreSQL used only for development in a file only root and `pt-agent`
@@ -373,6 +404,15 @@ their own request; the owner of an AI approves their AI's requests only
 where they need not ask themselves. A request nobody decides lapses after
 half an hour (Admin → Settings).
 
+**The same on several nodes** (Approvals → *Do the same thing to several
+nodes…*): pick the nodes and what is done to each. Every node is checked
+before any is touched; then the first is done alone, you look at how it
+went and say to go on, and the rest follow — one at a time, or a few at
+once — and none after one that failed. Each node's turn is an operation
+of its own: decided for that node, approved where that node's policy says
+so, and kept. A batch that was under way when the server stopped is said
+to have failed where it was.
+
 **Rules about commands** (a node's Operations tab; `grant.manage`) are
 exceptions on a node and below: `docker logs **` *no need to ask* excuses
 an AI from asking for exactly that; *ask first* and *never* hold for
@@ -419,6 +459,22 @@ that was live before in `PILOTTREE_PREVIOUS_VERSION`.
 - The commands are handed the secrets defined on the node and above —
   **production's too** — read by the node's machine and masked in what the
   commands print. Whoever starts the deployment never sees them.
+- **When deployments happen** (the same tab; whoever sets the node's AI
+  policy): a period in which nothing is deployed on the node and below —
+  a sale, a holiday — or the hours of the week in which deployments are
+  let through. They hold for everyone, whoever set them included, and
+  only ever narrow: what is set above holds below. A deployment that
+  would start in one is refused and says until when; **going back to the
+  version before is never held back**. Hours are kept by the clock of
+  whoever set them, as so far from UTC, and do not follow daylight saving
+  time.
+- **Nodes deployed together** (the same tab, on a node above them;
+  `node.manage` there): a group names its nodes in order. Deploying a
+  version to it deploys to each in turn — each a deployment of its own
+  node, in your name, needing `deploy.script` there — the next only when
+  the one before is live and well. Every one is checked before the first
+  is started. When one fails, those already live go back, last first;
+  the group says where it ended.
 
 ## The timeline
 
@@ -477,6 +533,15 @@ node's checks there; someone else approves; the machine merges and pushes.
 - A delivery whose branch and target changed the same lines fails and
   says in which files: bring the branch up to date in the session, and
   submit it again.
+- **A review, and back.** Whoever may read a delivery can remark on it —
+  on the whole, or on a line of a file. Sent back, its owner sees the
+  remarks and can have their session's AI told what the review asked
+  for: the instruction is shown word for word first, and it is the
+  session's own person who sends it. *A reviewer's words reach someone
+  else's AI no other way* — an approver cannot type into a colleague's
+  session. The same button has the AI bring the branch up to date when
+  it no longer merges. The work is then submitted again; the new
+  delivery says which one it answers.
 
 ### Previews
 
@@ -772,6 +837,153 @@ pages, read one, go to an address, click, type, press a key.
   told to type no password; it could still be asked to by a page it reads.
   Let it in for a task, on pages you would hand a colleague.
 
+## Extension modules
+
+A module is a program someone else wrote, run on a machine for what
+PilotTree does not know by itself: a kind of device, a platform. It adds
+kinds of node, finds things on a machine, and does *operations* to nodes;
+each operation is a capability of its own (`ext.<module>.<operation>`),
+granted like any other, asked for like any other operation, approved
+where the node's policy says so, and kept.
+
+**A module runs only where a machine's own configuration says whose
+modules it runs.** Installing one on the server runs nothing anywhere and
+grants nothing.
+
+### Writing one
+
+A module is a directory with an `extension.toml` — what it is, what it
+adds, how it is started — and a program in any language. It is started
+for each thing asked of it, reads one line of JSON, and writes lines of
+JSON: `{"log":…}` as it goes, then `{"result":…}` or `{"error":…}`.
+`examples/extensions/bench` is one, in Python.
+
+    pt ext new my-module            # a description and a program to fill in
+    pt ext test my-module hello     # start it as a machine would; no server needed
+    pt ext pack my-module           # check it and make my-module-0.1.0.tar.gz
+    pt ext keygen publisher.key     # once: a key to sign with; prints its public half
+    pt ext sign my-module-0.1.0.tar.gz --key publisher.key
+    pt ext verify my-module-0.1.0.tar.gz
+
+(`pt` is the server's program; these need no server. From the image:
+`docker run --rm -v "$PWD:/w" -w /w --entrypoint pt <the server's image> ext …`.)
+Keep the key off the server: whoever holds it signs as you.
+
+### A machine that runs modules
+
+In `/etc/pilottree/agent.toml`, then `systemctl restart pilottree-agent`:
+
+    observe = false
+
+    [modules]
+    extensions = true
+
+    [extensions]
+    signers = ["<a public key from pt ext keygen>"]
+    placed_by_hand = false      # true: take no package from the server at all
+    ai = "approval"             # the most an AI may do through a module here
+
+- A package is unpacked only after its bytes were checked against a
+  signature of a key listed here. The server cannot have a package signed
+  by anyone else run on the machine.
+- `placed_by_hand = true` is for machines that matter most: the agent
+  takes nothing over the wire, and uses a module only when someone has put
+  the very package the server names in
+  `/var/lib/pilottree-agent/extensions/<id>-<version>.tar.gz`.
+- Whether an operation only reads, and whether an AI may be let do it, is
+  read from the package that was signed — not from the server.
+- **Where the machine hosts sessions with `isolation = "users"`, a module
+  runs as a Linux user of its own** (`pt-x-<id>`, home `/home/pt-x-<id>`,
+  mode 700), made by the same helper: it reaches nothing of the agent's
+  and nothing of anyone's session. Give that user what the module needs —
+  a device's group, a directory. **Elsewhere a module runs as the agent's
+  own user**, and can read what the agent can, its keys included; the
+  console says which.
+- The machine needs `sh`, `tar`, `base64` and `sha256sum`, and whatever
+  the module itself is started with.
+- What a module says it needs (`[resources]`) is shown to whoever
+  installs it. A machine does not hold a module to it.
+
+### Installing and using one
+
+Admin → **Extension modules**: choose the package and its `.sig`, **Read
+it** — what it is started with, what it says it needs, the kinds and
+operations it adds, its files, who signed it, and what each machine would
+say to that — then install. Switch it on for a machine; the machine
+fetches it, checks it, and says *ready* or why not. Grant its
+capabilities on the nodes they are for (the project's owner holds none of
+them by installing it).
+
+- What a module finds on a machine waits under **Found**, like
+  everything that is found, and becomes a node of the module's own kind.
+- On such a node's **Operations** tab the module's operations appear,
+  each with a form made from what it declares; an AI finds each one it
+  may be let do as a tool named `ext_<module>_<operation>`.
+- Another version is installed the same way and takes the place of the
+  one before, on the server and on every machine it is switched on for.
+- A module is removed only once no node is of a kind it defined; every
+  grant of its capabilities ends with it.
+
+**An index** (Admin → Settings, *Index of extension modules*) is the
+address of a JSON file that lists packages:
+
+    { "format": 1, "name": "…", "packages": [ { "id": "bench", "version": "0.1.0",
+      "name": "…", "description": "…", "url": "bench-0.1.0.tar.gz", "size": 2345,
+      "sha256": "…", "signer": "…", "signature": "…", "publisher": "…",
+      "listed_as": "community" } ] }
+
+The server fetches a package from where the index says, checks that it is
+the bytes the index describes, and shows it to you as it would a file. An
+index is believed for nothing but where to look.
+
+**Not there yet:** modules that run on the server (a notification
+channel, a sign-in method); a module that stays running (a live monitor);
+panels of a module's own in the console; a machine holding a module to
+what it says it needs.
+
+## Tasks that run by themselves
+
+A task is an AI session started by the clock, or by a kind of event on a
+node or below, with nobody at its terminal: it is told one thing, given
+so long, and stopped. Whoever is named is told how it went; what it
+changed goes nowhere by itself — at most it is submitted as a delivery,
+which a person approves.
+
+**A task runs as a service identity**: an account no person is behind.
+It has nothing to sign in with, is never given anything to, and holds
+nothing until it is granted something.
+
+1. Admin → **Service identities**: make one (`nightly`).
+2. Grant it what the task needs, like a person: on the node the task is
+   about and on the machine it runs on, at least *See the node* and *Have
+   sessions of one's own*. What its AI may then do there is the node's AI
+   policy, as for anyone's. Give it nothing more than reading unless the
+   task is to change something.
+3. On the machine, its sessions run as a Linux user of its own
+   (`pt-<name>`, made at the first run). **Sign that user in to the AI
+   runtime once**, by hand on the machine — or hand the runtime an API key
+   through the [secrets](#secrets) its sessions are given.
+4. On the node's **Sessions** tab, whoever sets the node's AI policy
+   defines the task: what the AI is told, as whom, on which machine,
+   every so many minutes or when a kind of event is recorded there, how
+   long it is given, who is told, and whether what it changed is
+   submitted as a delivery. **Run now** tries it.
+
+- A run whose identity may not have a session there is refused, and says
+  so on the task. Defining a task grants nothing.
+- A task started by an event is told that it happened and where —
+  **never what the event carried**: an alert's words are someone else's.
+- One run at a time for a task; a run ends with its first turn or when
+  its time is up. How much the AI uses is not something PilotTree can
+  count: the limit is the time, and the provider's own.
+- Every run is a session on the timeline, turn and commit like any other,
+  under the identity's name.
+
+**A token of a service identity** (the same page) is for a program
+outside PilotTree. It reaches what the identity was granted, narrowed by
+what the token says, and nothing that takes a person: it approves
+nothing, grants nothing, defines nothing.
+
 ## Several servers, and the console as an app
 
 A project is a server, and nothing of one server is shown beside
@@ -980,6 +1192,23 @@ everything that is wrong.
   holds the key tickets are signed with, and can name an approver on one.
   It cannot do what that file does not list. Keep the list short on
   machines that matter, and name `programs`.
+- **On a machine that runs extension modules, a module is a program that
+  runs there.** Whoever holds a key the machine lists can have anything
+  run on it that the module's user can do — the signature says who, not
+  that it is safe. List only keys of people you would give a shell on
+  that machine; read a package before installing it; and where a module
+  has no user of its own, it is the agent. Whoever controls the server
+  can ask a module that is there for any of its operations, as on a
+  machine that takes operations.
+- **A task that runs by itself is an AI with nobody watching it.** It
+  does what its service identity was granted under the node's AI policy
+  — so grant that identity little, keep the policy at *ask first* or
+  *read only* where the task has no business changing anything, and let
+  what it changes come to you as a delivery.
+- **Whoever controls the server can type into a session** — it could
+  already, through a terminal; a review sent back and a task use the same
+  way in. PilotTree's own code types only what the session's own person
+  sent, or a task's words into that task's own session.
 - A rule about commands, and the AI policy, are the server's. The
   machine's `ai` setting and its emergency stop are the machine's.
 - What the AI of a session does with its runtime's own tools is held to

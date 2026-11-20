@@ -18,8 +18,10 @@ scratch and walks through everything in a real browser, with machines
 running agents — one of them a container with a real init, where five
 people's sessions run as five Linux users, an AI's command waits for a
 person, the emergency stop is pulled, a deployment is rolled back, a turn
-is recorded and undone and a delivery is merged. It takes about twenty-five
-minutes, and starts a privileged container for that machine.
+is recorded and undone, a delivery is merged, an extension module is
+installed and used, and a task runs by itself. It takes about an hour —
+most of it building the images — and starts a privileged container for
+that machine.
 
 ## Rules
 
@@ -30,7 +32,9 @@ minutes, and starts a privileged container for that machine.
    The other half of that boundary is `agent/src/ops.rs`: what a machine
    checks before it acts on a ticket. A change there needs the same. So
    does what a machine does to a repository when the server asks
-   (`agent/src/sessions/workspace.rs`: undoing a turn, a delivery).
+   (`agent/src/sessions/workspace.rs`: undoing a turn, a delivery), and
+   what a machine checks before it takes or runs an extension module
+   (`agent/src/extensions.rs`).
 2. **`core` stays pure**: no database, no network, no clock. What a decision
    depends on is passed in.
    So does `proto`, what the server and its agents say to each other. It is

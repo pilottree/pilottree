@@ -198,7 +198,7 @@ pub struct Sessions {
     pub home: String,
     /// Where a session tells the agent what it is doing.
     pub hook_socket: PathBuf,
-    /// The kinds of AI runtime offered here: `claude-code`, `shell`.
+    /// The kinds of AI runtime offered here: `claude-code`, `codex`, `shell`.
     pub runtimes: Vec<String>,
     /// The ports sessions are given, `first-last`.
     pub ports: String,
