@@ -1608,7 +1608,7 @@ try {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/tree`);
     await owner.locator(".tree a").filter({ hasText: /shop$/ }).first().click();
-    await owner.getByRole("heading", { name: "shop", exact: true }).waitFor();
+    await owner.getByRole("heading", { name: /^shop\b/ }).waitFor();
     await owner.getByRole("link", { name: "Deploy", exact: true }).click();
     const windows = owner.getByTestId("deploy-windows");
     await windows.getByText("Nothing is set: a deployment may be started at any time.").waitFor({ timeout: 30000 });
@@ -1652,9 +1652,9 @@ try {
     await quin.getByTestId("turn-row").filter({ hasText: "Something to review" }).waitFor({ timeout: 60000 });
     await quin.getByRole("button", { name: "Deliver…" }).click();
     const deliver = quin.locator("dialog[open]");
-    await field(deliver, "What is being delivered").fill("Something to review");
+    await field(deliver, "What is being delivered").fill("A file to review");
     await deliver.getByRole("button", { name: "Submit" }).click();
-    await quin.getByRole("link", { name: "Something to review" }).first().click();
+    await quin.getByRole("link", { name: "A file to review" }).click();
     await quin.locator("h1 .badge", { hasText: "waiting for approval" }).waitFor({ timeout: 180000 });
     const delivery = quin.url();
 
@@ -1681,13 +1681,13 @@ try {
     const words = mine.locator("blockquote.instruction");
     await words.waitFor();
     const text = await words.innerText();
-    expect(text.includes('The delivery "Something to review" was sent back by olivia') && text.includes("on review.txt, line 1") && text.includes("Call it the second try."),
+    expect(text.includes('The delivery "A file to review" was sent back by olivia') && text.includes("on review.txt, line 1") && text.includes("Call it the second try."),
       "she is shown, word for word, what would be typed into her session — the reviewer's remark in it, marked as the reviewer's");
     await quin.screenshot({ path: "out/57-review-back.png", fullPage: true });
     await mine.getByRole("button", { name: "Tell my AI" }).click();
     await mine.getByText("Typed into your session.").waitFor({ timeout: 60000 });
     await quin.goto(`${base}/session/${ids.quin}`);
-    await terminalShows(quin, 'The delivery "Something to review" was sent back by olivia', 60000);
+    await terminalShows(quin, 'The delivery "A file to review" was sent back by olivia', 60000);
     expect(true, "by her word it was typed into her session, as an instruction to her AI");
     await keepQuin();
     await save();
