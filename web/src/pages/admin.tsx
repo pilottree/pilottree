@@ -329,6 +329,7 @@ const NUMERIC_SETTINGS = [
   "preview_minutes",
   "retention_content_days",
   "retention_output_days",
+  "browser_idle_minutes",
 ];
 
 /** Settings that are rules, one a line. */
@@ -337,6 +338,8 @@ const RULE_SETTINGS = ["risk_rules", "verify_rules"];
 function Settings() {
   const { t } = useI18n();
   const settings = useLoad(() => get<{ settings: Record<string, number | string> }>("/api/v1/admin/settings"), []);
+  // The machines that say they run browsers.
+  const agents = useLoad(() => get<{ agents: { id: string; name: string; limits: { browsers?: { max: number } } }[] }>("/api/v1/admin/agents"), []);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const save = useAction();
   const [saved, setSaved] = useState(false);
@@ -366,6 +369,24 @@ function Settings() {
             <select value={value("memory_approval")} onChange={(event) => setDraft({ ...draft, memory_approval: event.target.value })}>
               <option value="review">{t("admin.memoryReview")}</option>
               <option value="auto">{t("admin.memoryAuto")}</option>
+            </select>
+          </Field>
+          <Field label={label(t, "setting", "browser_host")} hint={label(t, "settingHint", "browser_host")}>
+            <select value={value("browser_host")} onChange={(event) => setDraft({ ...draft, browser_host: event.target.value })} data-testid="browser-host">
+              <option value="">{t("admin.browserNone")}</option>
+              {(agents.data?.agents ?? [])
+                .filter((agent) => agent.limits.browsers || agent.id === value("browser_host"))
+                .map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.limits.browsers ? t("admin.browserHost", { name: agent.name, max: agent.limits.browsers.max }) : agent.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label={label(t, "setting", "browser_visit_log")} hint={label(t, "settingHint", "browser_visit_log")}>
+            <select value={value("browser_visit_log")} onChange={(event) => setDraft({ ...draft, browser_visit_log: event.target.value })}>
+              <option value="on">{t("admin.visitsOn")}</option>
+              <option value="off">{t("admin.visitsOff")}</option>
             </select>
           </Field>
         </div>

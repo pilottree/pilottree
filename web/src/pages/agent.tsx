@@ -23,6 +23,8 @@ export interface Agent {
     sessions?: { isolation: string; runtimes: { key: string; name: string }[]; database: boolean; secret_backends: string[]; limited: boolean };
     /** What the machine allows of operations, when it takes any. */
     exec?: { capabilities: string[]; ai: string; managers: string[]; programs_listed: boolean };
+    /** What the machine allows of people's own browsers, when it runs any. */
+    browsers?: { max: number; image: string; memory: number; address: string };
   };
   /** Every AI stopped from the machine itself. */
   local_halt: { reason: string; at: string | null } | null;
@@ -207,6 +209,12 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
                     capabilities: agent.limits.exec.capabilities.map((key) => label(t, "capability", key)).join(", ") || "—",
                     ai: label(t, "policy", agent.limits.exec.ai),
                   })}
+            </dd>
+            <dt>{t("agent.browsers")}</dt>
+            <dd>
+              {!agent.limits.browsers
+                ? t("agent.browsersNone")
+                : t("agent.browsersAllowed", { max: agent.limits.browsers.max, image: agent.limits.browsers.image })}
             </dd>
           </dl>
         )}

@@ -5,6 +5,7 @@ import { type AuthState, type Tree, ApiError, get, onReauthRequired, onSessionEn
 import { I18n, LOCALES, type Locale, initialLocale, translator, useI18n } from "./i18n";
 import { AccountPage } from "./pages/account";
 import { AdminPage } from "./pages/admin";
+import { BrowserPage, EntrancesPage } from "./pages/browser";
 import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
 import { DeliveriesPage, DeliveryPage, WorkItemPage, WorkPage } from "./pages/delivery";
 import { ApprovalsPage, OperationPage, StopBar } from "./pages/operations";
@@ -14,6 +15,7 @@ import { FoundPage, IncidentPage, IncidentsPage, MapPage } from "./pages/map";
 import { MemoryEntryPage, MemoryPage } from "./pages/memory";
 import { TimelinePage, TurnPage } from "./pages/timeline";
 import { TreePage } from "./pages/tree";
+import { ServerSwitch } from "./servers";
 import { Button, Dialog, ErrorText, Field, Link, Loading, TextInput, navigate, useAction, useLoad, usePath, usePoll } from "./ui";
 import { passkeysSupported, presentPasskey } from "./webauthn";
 
@@ -127,6 +129,7 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
     { to: "/memory", label: t("nav.memory"), on: section === "memory" },
     { to: "/incidents", label: openIncidents > 0 ? `${t("nav.incidents")} (${openIncidents})` : t("nav.incidents"), on: section === "incidents" },
     { to: "/tree", label: t("nav.tree"), on: ["tree", "node", "map", "found"].includes(section) },
+    { to: "/browser", label: t("nav.browser"), on: section === "browser" || section === "entrances" },
     { to: "/roles", label: t("nav.roles"), on: section === "roles" },
     ...(session.account.platform_admin ? [{ to: "/admin", label: t("nav.admin"), on: section === "admin" }] : []),
     {
@@ -150,6 +153,7 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
         </nav>
         <div className="who">
           <StopBar root={root && !root.placeholder ? root.id : null} rootName={root?.name ?? ""} />
+          <ServerSwitch compact />
           <select value={locale} onChange={(event) => chooseLocale(event.target.value as Locale)} aria-label={t("nav.language")}>
             {LOCALES.map((option) => (
               <option key={option.id} value={option.id}>
@@ -196,6 +200,10 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <MemoryEntryPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "memory" ? (
           <MemoryPage />
+        ) : section === "browser" ? (
+          <BrowserPage session={session} />
+        ) : section === "entrances" ? (
+          <EntrancesPage />
         ) : section === "handover" ? (
           <TakeHandoverPage key={path.split("/")[2]} id={path.split("/")[2] ?? ""} />
         ) : section === "" ? (

@@ -5,6 +5,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { type AuthState, get, post } from "../api";
 import { useI18n } from "../i18n";
 import { Button, ErrorText, Field, Loading, TextInput, useAction, useLoad } from "../ui";
+import { ServerSwitch } from "../servers";
 import { addPasskey, passkeysSupported, presentPasskey } from "../webauthn";
 
 function Entry(props: { title: string; children: ReactNode }) {
@@ -15,6 +16,9 @@ function Entry(props: { title: string; children: ReactNode }) {
         <h2>{props.title}</h2>
         {props.children}
       </section>
+      <p className="entry-server">
+        <ServerSwitch />
+      </p>
     </main>
   );
 }

@@ -152,8 +152,11 @@ code {
 
 .top .who {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 0.5rem;
+  max-width: 100%;
 }
 
 .page {
@@ -1160,4 +1163,46 @@ code.path {
 
 .map-side h2 {
   margin: 0;
+}
+
+/* ── a person's own browser ── */
+
+/* As wide as the page lets it be, in the shape of the screen it shows. */
+.browser-screen {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #000;
+}
+
+.browser-go {
+  margin: 0.5rem 0;
+}
+
+.browser-go input {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-notes {
+  margin: 0.75rem 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.browser-ai {
+  margin: 0.75rem 0;
+}
+
+/* ── the servers a client knows ── */
+
+.top .who select.servers {
+  max-width: 11rem;
+}
+
+.entry-server {
+  margin-top: 1rem;
+  text-align: center;
 }

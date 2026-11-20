@@ -14,6 +14,7 @@ import { MemoryTab } from "./memory";
 import { ActivityTab } from "./timeline";
 import { Button, ConfirmButton, EffectBadge, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { type Agent, AgentTab } from "./agent";
+import { Entrance, entranceOf } from "./browser";
 
 interface Environment {
   key: string;
@@ -191,6 +192,14 @@ function Overview({ context, node }: { context: Context; node: TreeNode }) {
 
   return (
     <>
+      {entranceOf(node) && (
+        <section className="card">
+          <h2>{t("entrance.of")}</h2>
+          <p>
+            <code>{entranceOf(node)}</code> <Entrance node={node} />
+          </p>
+        </section>
+      )}
       <section className="card">
         <div className="actions spread">
           <h2>{t("node.below")}</h2>

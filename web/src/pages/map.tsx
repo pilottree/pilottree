@@ -6,6 +6,7 @@ import { type Registry, type Subjects, type Tree, type TreeNode, del, get, patch
 import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Link, Loading, Select, Tabs, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import type { Agent } from "./agent";
+import { Entrance } from "./browser";
 
 interface Found {
   kind: string;
@@ -265,6 +266,9 @@ function NodeSide(props: { node: TreeNode; found: Found[]; changed?: { count: nu
         </div>
       ))}
       {found.length === 0 && <p className="muted">{t("map.byHand")}</p>}
+      <p>
+        <Entrance node={node} />
+      </p>
       {props.changed && (
         <p className="warning">
           {t("map.changedNote", { count: props.changed.count })} <Time at={props.changed.last} /> <Link to={`${base}/activity`}>{t("map.seeActivity")}</Link>
