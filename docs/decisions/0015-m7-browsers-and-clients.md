@@ -1,6 +1,6 @@
 # 0015 — M7: people's own browsers, an AI in one, several servers from one client
 
-2026-11-20 · made while building M7 · **for the owner to confirm**
+2026-11-20 · made while building M7 · confirmed by the owner 2026-11-20
 
 SPEC §13 gives M7 one line: the neko integration, a browser node on a
 person's own computer, an AI acting in a browser; a client that switches
