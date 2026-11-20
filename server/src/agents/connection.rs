@@ -636,6 +636,15 @@ async fn listen(
                     .map(|()| Some(Down::Kept { key }))
                     .map_err(End::from)
             }
+            Up::Told { request, error, .. } => {
+                let result = if error.is_empty() {
+                    Ok(String::new())
+                } else {
+                    Err(clip(&error, 500))
+                };
+                state.agents.revealed(known.id, request, result);
+                Ok(None)
+            }
             Up::FetchExtension {
                 id,
                 version,

@@ -4,9 +4,12 @@ pub mod admin;
 pub mod agents;
 pub mod audit;
 pub mod auth;
+pub mod automation;
 pub mod backups;
+pub mod batches;
 pub mod browser;
 pub mod deliveries;
+pub mod deploys;
 pub mod discovery;
 pub mod extensions;
 pub mod grants;
@@ -93,6 +96,9 @@ pub fn api() -> Api {
         .route("DELETE", "/api/v1/admin/invites/{id}",              Platform, NO, "Withdraw an invitation", admin::revoke_invite)
         .route("POST",   "/api/v1/admin/platform-admins",           Platform, REAUTH, "Make an account a platform administrator", admin::add_platform_admin)
         .route("DELETE", "/api/v1/admin/platform-admins/{id}",      Platform, REAUTH, "Remove a platform administrator", admin::remove_platform_admin)
+        .route("GET",    "/api/v1/admin/services",                  Platform, NO, "The service identities: accounts no person is behind", automation::services)
+        .route("POST",   "/api/v1/admin/services",                  Platform, REAUTH, "Make a service identity", automation::create_service)
+        .route("POST",   "/api/v1/admin/services/{id}/tokens",      Platform, REAUTH, "Make an API token of a service identity; shown once", automation::service_token)
         .route("GET",    "/api/v1/admin/settings",                  Platform, NO, "The platform's settings", admin::get_settings)
         .route("PATCH",  "/api/v1/admin/settings",                  Platform, REAUTH, "Change the platform's settings", admin::patch_settings)
         .route("GET",    "/api/v1/admin/events",                    Platform, NO, "Events that are not about a node", admin::platform_events)
@@ -167,6 +173,16 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/operations/{id}/approve",         SignedIn, NO, "Approve an operation that waits (approval.decide; never one's own request)", operations::approve)
         .route("POST",   "/api/v1/operations/{id}/deny",            SignedIn, NO, "Deny an operation that waits (approval.decide)", operations::deny)
         .route("POST",   "/api/v1/operations/{id}/cancel",          SignedIn, NO, "Withdraw an operation (its asker, or approval.decide)", operations::cancel)
+        .route("POST",   "/api/v1/batches",                         SignedIn, NO, "Do the same thing to several nodes: the first now, the rest once the caller says to go on", batches::begin)
+        .route("GET",    "/api/v1/batches",                         SignedIn, NO, "The caller's batches", batches::list)
+        .route("GET",    "/api/v1/batches/{id}",                    SignedIn, NO, "One batch: each node's turn and the operation it came to (whoever started it)", batches::get)
+        .route("POST",   "/api/v1/batches/{id}/confirm",            SignedIn, NO, "Go on with the rest of a batch after its first node (whoever started it)", batches::confirm)
+        .route("POST",   "/api/v1/batches/{id}/cancel",             SignedIn, NO, "Stop a batch where it is (whoever started it)", batches::cancel)
+        .route("GET",    "/api/v1/nodes/{id}/automations",          SignedIn, NO, "The tasks that run by themselves on a node, and how their runs went (view)", automation::list)
+        .route("POST",   "/api/v1/nodes/{id}/automations",          SignedIn, REAUTH, "Define a task that runs by itself on a node (grant.manage)", automation::create)
+        .route("PUT",    "/api/v1/automations/{id}",                SignedIn, REAUTH, "Change a task that runs by itself (grant.manage)", automation::update)
+        .route("DELETE", "/api/v1/automations/{id}",                SignedIn, REAUTH, "Remove a task that runs by itself (grant.manage)", automation::remove)
+        .route("POST",   "/api/v1/automations/{id}/run",            SignedIn, NO, "Start a run of a task now (grant.manage)", automation::run)
         .route("GET",    "/api/v1/approvals",                       SignedIn, NO, "What waits for the caller's decision, and what of the caller's waits for someone's", operations::approvals)
         .route("DELETE", "/api/v1/approvals/standing/{id}",         SignedIn, NO, "End an approval given for the rest of a session (its giver, or the session's owner)", operations::end_standing)
         .route("GET",    "/api/v1/nodes/{id}/command-rules",        SignedIn, NO, "The rules about commands on a node and those it inherits (view)", operations::rules)
@@ -179,6 +195,13 @@ pub fn api() -> Api {
         .route("GET",    "/api/v1/nodes/{id}/deploy",               SignedIn, NO, "How a node is deployed, what is live, and how its deployments went (view)", operations::deploy)
         .route("PUT",    "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Say how a node is deployed: its commands (node.manage)", operations::put_definition)
         .route("DELETE", "/api/v1/nodes/{id}/deploy/definition",    SignedIn, REAUTH, "Remove a node's deployment commands (node.manage)", operations::delete_definition)
+        .route("GET",    "/api/v1/nodes/{id}/deploy/windows",       SignedIn, NO, "What is set about when deployments happen on a node, and whether one could start now (view)", deploys::windows)
+        .route("POST",   "/api/v1/nodes/{id}/deploy/windows",       SignedIn, REAUTH, "Say when deployments happen on a node and below: a period with none, or the hours they are let through (grant.manage)", deploys::set_window)
+        .route("DELETE", "/api/v1/deploy/windows/{id}",             SignedIn, REAUTH, "Take back what was said about when deployments happen (grant.manage)", deploys::lift_window)
+        .route("GET",    "/api/v1/nodes/{id}/deploy/groups",        SignedIn, NO, "The groups of nodes deployed together that are kept on a node or include it (view)", deploys::groups)
+        .route("POST",   "/api/v1/nodes/{id}/deploy/groups",        SignedIn, REAUTH, "Name the nodes that are deployed together, in order (node.manage)", deploys::save_group)
+        .route("DELETE", "/api/v1/deploy/groups/{id}",              SignedIn, REAUTH, "Remove a group of nodes deployed together (node.manage)", deploys::delete_group)
+        .route("POST",   "/api/v1/deploy/groups/{id}/deployments",  SignedIn, NO, "Deploy a version to every node of a group, in order (deploy.script on each)", deploys::deploy_group)
         .route("POST",   "/api/v1/nodes/{id}/deployments",          SignedIn, NO, "Deploy a version to a node, or go back to the one before (deploy.script)", operations::start_deployment)
         // The timeline
         .route("GET",    "/api/v1/timeline",                        SignedIn, NO, "What happened, newest first: turns, and what else was done to the nodes asked about", timeline::timeline)
@@ -265,6 +288,10 @@ pub fn api() -> Api {
         .route("POST",   "/api/v1/sessions/{id}/deliveries",        SignedIn, NO, "Submit a session's work to be merged (the session's owner)", deliveries::submit)
         .route("POST",   "/api/v1/deliveries/{id}/approve",         SignedIn, NO, "Approve a delivery: it is merged (deliver.approve; one's own only where the node says so)", deliveries::approve)
         .route("POST",   "/api/v1/deliveries/{id}/reject",          SignedIn, NO, "Send a delivery back unmerged (deliver.approve)", deliveries::reject)
+        .route("POST",   "/api/v1/deliveries/{id}/comments",        SignedIn, NO, "Remark on a delivery, or on a line of its change (whoever may read it)", deliveries::comment)
+        .route("DELETE", "/api/v1/delivery-comments/{id}",          SignedIn, NO, "Take back a remark of one's own", deliveries::remove_comment)
+        .route("GET",    "/api/v1/deliveries/{id}/instruction",     SignedIn, NO, "What the session's AI would be told about a delivery, word for word (the session's owner)", deliveries::instruction)
+        .route("POST",   "/api/v1/deliveries/{id}/hand",            SignedIn, NO, "Have the session's AI told what a review asked for, or to bring its branch up to date (the session's owner)", deliveries::hand)
         .route("POST",   "/api/v1/deliveries/{id}/withdraw",        SignedIn, NO, "Take a delivery back (whoever sent it, or grant.manage)", deliveries::withdraw)
         .route("GET",    "/api/v1/nodes/{id}/delivery-definition",  SignedIn, NO, "How deliveries on a node are checked and approved (view)", deliveries::get_definition)
         .route("PUT",    "/api/v1/nodes/{id}/delivery-definition",  SignedIn, REAUTH, "Say how deliveries on a node and below are checked and approved (grant.manage)", deliveries::put_definition)

@@ -13,7 +13,7 @@ use pilottree_core::authz::{
     VIEW,
 };
 use pilottree_core::builtin::{cap, event};
-use pilottree_proto::operation::{Action, MAX_LOG_LINES, MAX_READ_BYTES};
+use pilottree_proto::operation::Action;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
@@ -166,37 +166,6 @@ use crate::operations::COLUMNS;
 
 // ───────────────────────── asking ─────────────────────────
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AskBody {
-    /// `exec`, `read_file`, `write_file`, `service`, `logs`, or
-    /// `extension`: an operation of an extension module.
-    kind: String,
-    /// For `extension`: the operation, by its capability
-    /// (`ext.<module>.<operation>`), and what it is told.
-    #[serde(default)]
-    operation: String,
-    #[serde(default)]
-    params: serde_json::Map<String, Value>,
-    #[serde(default)]
-    argv: Vec<String>,
-    #[serde(default)]
-    cwd: String,
-    timeout_seconds: Option<u32>,
-    #[serde(default)]
-    path: String,
-    /// What a file is to hold, as text.
-    #[serde(default)]
-    content: String,
-    /// `start`, `stop`, `restart`.
-    #[serde(default)]
-    verb: String,
-    lines: Option<u32>,
-    #[serde(default)]
-    purpose: String,
-    request_key: Option<String>,
-}
-
 /// Asks for something to be done on the machine behind a node. The
 /// answer is the operation, whatever became of it: done at once, waiting
 /// for an approval, or refused — and then it says why.
@@ -205,97 +174,17 @@ pub async fn ask(
     Me(me): Me,
     Meta(meta): Meta,
     Id(node): Id,
-    Body(body): Body<AskBody>,
+    Body(body): Body<operations::Wanted>,
 ) -> ApiResult<axum::Json<Value>> {
     let snapshot = state.snapshot().await?;
     // Not being allowed to see a node and the node not existing look the same.
     if !snapshot.contains_node(NodeId(node)) || !me.allowed(&snapshot, node, VIEW, meta.now) {
         return Err(ApiError::not_found("the node"));
     }
-    let service = || async {
-        let mut conn = state.pool.acquire().await?;
-        operations::service_of(&mut conn, node)
-            .await?
-            .ok_or_else(|| {
-                ApiError::conflict(
-                    "no_service",
-                    "this node does not say which service it is on its machine",
-                )
-            })
-    };
-    let (capability, action, lock): (&str, Action, bool) = match body.kind.as_str() {
-        "extension" => {
-            let mut conn = state.pool.acquire().await?;
-            let action =
-                crate::extensions::action_for(&mut conn, node, &body.operation, &body.params)
-                    .await?;
-            // One thing at a time to a node, of what a module does to it.
-            (body.operation.as_str(), action, true)
-        }
-        "exec" => (
-            cap::EXEC,
-            Action::Exec {
-                argv: body.argv,
-                cwd: body.cwd,
-                stdin: String::new(),
-                env: std::collections::BTreeMap::new(),
-                secrets: Vec::new(),
-                timeout_seconds: body.timeout_seconds.unwrap_or(120),
-            },
-            false,
-        ),
-        "read_file" => (
-            cap::READ,
-            Action::ReadFile {
-                path: body.path,
-                max_bytes: MAX_READ_BYTES,
-            },
-            false,
-        ),
-        "write_file" => (
-            cap::WRITE,
-            Action::WriteFile {
-                path: body.path,
-                content: BASE64.encode(body.content.as_bytes()),
-                mode: None,
-            },
-            false,
-        ),
-        "service" => {
-            let (manager, name) = service().await?;
-            (
-                cap::SERVICE_CONTROL,
-                Action::Service {
-                    manager,
-                    name,
-                    verb: body.verb,
-                },
-                true,
-            )
-        }
-        "logs" => {
-            let (manager, name) = service().await?;
-            let lines = body.lines.unwrap_or(200).min(MAX_LOG_LINES);
-            (
-                cap::READ,
-                Action::Logs {
-                    manager,
-                    name,
-                    lines,
-                },
-                false,
-            )
-        }
-        _ => {
-            return Err(ApiError::bad_request(
-                "invalid_operation",
-                "kind is exec, read_file, write_file, service, logs or extension",
-            ));
-        }
-    };
+    let (capability, action, lock) = operations::wanted(&state, node, &body).await?;
     let asked = Asked {
         node,
-        capability: capability.to_owned(),
+        capability,
         action,
         purpose: body.purpose,
         request_key: body.request_key,

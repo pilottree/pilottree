@@ -6,13 +6,16 @@ pub mod alerts;
 pub mod api;
 pub mod authoring;
 pub mod authz;
+pub mod automation;
 pub mod backup;
+pub mod batches;
 pub mod browser;
 pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod deliveries;
 pub mod deploy;
+pub mod deploy_groups;
 pub mod discovery;
 pub mod error;
 pub mod events;
@@ -108,6 +111,15 @@ pub async fn background(state: AppState) {
         }
         if let Err(error) = operations::sweep(&state).await {
             tracing::error!(error = %error.message, "the operations could not be looked over");
+        }
+        if let Err(error) = automation::sweep(&state).await {
+            tracing::error!(error = %error.message, "the tasks that run by themselves could not be looked over");
+        }
+        if let Err(error) = batches::sweep(&state).await {
+            tracing::error!(error = %error.message, "the batches could not be looked over");
+        }
+        if let Err(error) = deploy_groups::sweep(&state).await {
+            tracing::error!(error = %error.message, "the groups' deployments could not be looked over");
         }
         if let Err(error) = deploy::sweep(&state).await {
             tracing::error!(error = %error.message, "the deployments could not be looked over");

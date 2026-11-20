@@ -44,7 +44,7 @@ webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"]
 age = "0.12"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # What a session serves is passed on by an HTTP client that speaks through
 # the agent's channel instead of a socket.
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }

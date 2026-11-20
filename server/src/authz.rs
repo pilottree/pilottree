@@ -105,6 +105,22 @@ impl Permit {
         }
     }
 
+    /// For what a task that runs by itself does as the service identity
+    /// it runs as. Whether that identity may is asked of the core first.
+    #[must_use]
+    pub fn service(account: Uuid) -> Self {
+        Self {
+            origin: Origin {
+                actor: Some(account),
+                agent: None,
+                ai_session: None,
+                via: Via::System,
+                request_id: None,
+                ip: None,
+            },
+        }
+    }
+
     /// For what an agent reports about its own machine, once the channel
     /// has proved which agent it is. It permits recording that, on the
     /// agent's node — nothing an agent says changes anything else.

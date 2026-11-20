@@ -41,6 +41,8 @@ pub struct Inner {
     /// The deployments this process is carrying through, and the tool
     /// calls it has yet to answer.
     pub deploys: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
+    /// The batches this process is carrying on.
+    pub batches: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub calls: crate::tools::Calls,
     /// The epoch of the snapshot machines were last told their sessions'
     /// policies from.
@@ -102,6 +104,7 @@ impl AppState {
             started_at,
             op_changed: tokio::sync::broadcast::channel(1024).0,
             deploys: std::sync::Mutex::default(),
+            batches: std::sync::Mutex::default(),
             calls: crate::tools::Calls::default(),
             policies_told: std::sync::atomic::AtomicI64::new(0),
             previews: crate::preview::Previews::default(),

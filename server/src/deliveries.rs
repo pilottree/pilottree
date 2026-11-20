@@ -94,7 +94,7 @@ pub async fn definition_for(
     }))
 }
 
-pub const COLUMNS: &str = "d.id, d.seq, d.session_id, d.session_name, d.node_id, d.node_name, d.repository_node,
+pub const COLUMNS: &str = "d.follows, d.id, d.seq, d.session_id, d.session_name, d.node_id, d.node_name, d.repository_node,
     d.agent_id, d.submitter_id, d.submitter_name, d.title, d.description, d.state, d.run, d.sent_at, d.checks,
     d.required, d.own_approval, d.target, d.head_commit, d.target_branch, d.target_commit, d.dirty, d.conflicts,
     d.results, d.file_list, d.files, d.added, d.removed, d.patch_truncated, d.error, d.merged_commit, d.decided_by,
@@ -253,11 +253,19 @@ pub async fn submit(
         .bind(node)
         .fetch_one(&mut *tx)
         .await?;
+    // The session's delivery that was sent back last, if this answers one.
+    let follows: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM delivery WHERE session_id = $1 AND state = 'rejected' AND seq =
+             (SELECT max(seq) FROM delivery WHERE session_id = $1)",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO delivery (id, session_id, session_name, node_id, node_name, repository_node, agent_id,
              submitter_id, submitter_name, title, description, state, checks, required, own_approval, target,
-             created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'checking', $12, $13, $14, $15, $16, $16)",
+             created_at, updated_at, follows)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'checking', $12, $13, $14, $15, $16, $16, $17)",
     )
     .bind(id)
     .bind(session_id)
@@ -275,6 +283,7 @@ pub async fn submit(
     .bind(definition.own_approval)
     .bind(&definition.target)
     .bind(now)
+    .bind(follows)
     .execute(&mut *tx)
     .await
     .map_err(|error| match crate::http::db_conflict(error) {
@@ -301,6 +310,100 @@ pub async fn submit(
     tx.commit().await?;
     send(state, id).await?;
     Ok(id)
+}
+
+/// What was remarked on a delivery and not taken back, oldest first.
+pub async fn comments(conn: &mut PgConnection, delivery: Uuid) -> ApiResult<Vec<PgRow>> {
+    Ok(sqlx::query(
+        "SELECT id, author_id, author_name, path, line, body, created_at FROM delivery_comment
+         WHERE delivery_id = $1 AND removed_at IS NULL ORDER BY seq LIMIT 500",
+    )
+    .bind(delivery)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// What a session's AI is told so that it does what a review asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instruction {
+    /// The delivery was sent back: change the work as the reviewer said.
+    Changes,
+    /// The branch it is to be merged into has moved, or the two do not
+    /// merge: bring the session's branch up to date.
+    Update,
+}
+
+/// The instruction for a delivery, in full, as it would be typed into the
+/// session's runtime. What reviewers wrote is in it word for word, each
+/// remark marked as someone's — it is what a person said about the work,
+/// and the session's owner reads it before it is sent.
+#[must_use]
+pub fn instruction(row: &PgRow, comments: &[PgRow], kind: Instruction) -> String {
+    let title: String = row.get("title");
+    match kind {
+        Instruction::Changes => {
+            let by = row
+                .get::<Option<String>, _>("decided_by_name")
+                .unwrap_or_else(|| "A reviewer".to_owned());
+            let mut text = format!(
+                "The delivery \"{title}\" was sent back by {by}. Change the work as asked below, keep what was not remarked on as it is, then say what you changed."
+            );
+            let note: String = row.get("decision_note");
+            if !note.trim().is_empty() {
+                text.push_str(&format!(" {by} wrote: \"{}\".", note.trim()));
+            }
+            for (n, comment) in comments.iter().enumerate() {
+                let path: String = comment.get("path");
+                let at = match (path.as_str(), comment.get::<Option<i32>, _>("line")) {
+                    ("", _) => "on the whole of it".to_owned(),
+                    (path, Some(line)) => format!("on {path}, line {line}"),
+                    (path, None) => format!("on {path}"),
+                };
+                text.push_str(&format!(
+                    " Remark {} ({at}, from {}): \"{}\".",
+                    n + 1,
+                    comment.get::<String, _>("author_name"),
+                    comment.get::<String, _>("body").trim()
+                ));
+            }
+            text
+        }
+        Instruction::Update => {
+            let target: String = row.get("target_branch");
+            let target = if target.is_empty() {
+                row.get::<String, _>("target")
+            } else {
+                target
+            };
+            let conflicts: Vec<String> = row.get("conflicts");
+            let mut text = format!(
+                "The branch this work is to be merged into ({target}) has changed since the work began. Fetch it and merge it into this session's branch"
+            );
+            if conflicts.is_empty() {
+                text.push('.');
+            } else {
+                text.push_str(&format!(
+                    ", resolving what does not merge by itself: {}.",
+                    conflicts.join(", ")
+                ));
+            }
+            let checks = row.get::<sqlx::types::Json<Value>, _>("checks").0;
+            let commands: Vec<&str> = checks
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|check| check["command"].as_str())
+                .collect();
+            if !commands.is_empty() {
+                text.push_str(&format!(
+                    " Then run what the delivery \"{title}\" is checked with and put right what fails: {}.",
+                    commands.join(" ; ")
+                ));
+            }
+            text.push_str(" Say what you did, so that the work can be submitted again.");
+            text
+        }
+    }
 }
 
 /// Ends a delivery that is with its machine, for a reason.

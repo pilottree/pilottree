@@ -127,6 +127,123 @@ pub struct Answer {
     pub reason: String,
 }
 
+/// What someone asks to have done, before it is about one node: the kind
+/// of thing and what it takes. Said to the API for one node, and kept for
+/// a batch that does the same to several.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wanted {
+    /// `exec`, `read_file`, `write_file`, `service`, `logs`, or
+    /// `extension`: an operation of an extension module.
+    pub kind: String,
+    /// For `extension`: the operation, by its capability
+    /// (`ext.<module>.<operation>`), and what it is told.
+    pub operation: String,
+    pub params: serde_json::Map<String, Value>,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub timeout_seconds: Option<u32>,
+    pub path: String,
+    /// What a file is to hold, as text.
+    pub content: String,
+    /// `start`, `stop`, `restart`.
+    pub verb: String,
+    pub lines: Option<u32>,
+    pub purpose: String,
+    pub request_key: Option<String>,
+}
+
+/// What a request comes to on one node: the capability it is done under,
+/// the action, and whether it is one thing at a time to the node.
+pub async fn wanted(
+    state: &AppState,
+    node: Uuid,
+    wanted: &Wanted,
+) -> ApiResult<(String, Action, bool)> {
+    use pilottree_proto::operation::{MAX_LOG_LINES, MAX_READ_BYTES};
+
+    let service = || async {
+        let mut conn = state.pool.acquire().await?;
+        service_of(&mut conn, node).await?.ok_or_else(|| {
+            ApiError::conflict(
+                "no_service",
+                "this node does not say which service it is on its machine",
+            )
+        })
+    };
+    let (capability, action, lock): (&str, Action, bool) = match wanted.kind.as_str() {
+        "extension" => {
+            let mut conn = state.pool.acquire().await?;
+            let action =
+                crate::extensions::action_for(&mut conn, node, &wanted.operation, &wanted.params)
+                    .await?;
+            // One thing at a time to a node, of what a module does to it.
+            (wanted.operation.as_str(), action, true)
+        }
+        "exec" => (
+            cap::EXEC,
+            Action::Exec {
+                argv: wanted.argv.clone(),
+                cwd: wanted.cwd.clone(),
+                stdin: String::new(),
+                env: std::collections::BTreeMap::new(),
+                secrets: Vec::new(),
+                timeout_seconds: wanted.timeout_seconds.unwrap_or(120),
+            },
+            false,
+        ),
+        "read_file" => (
+            cap::READ,
+            Action::ReadFile {
+                path: wanted.path.clone(),
+                max_bytes: MAX_READ_BYTES,
+            },
+            false,
+        ),
+        "write_file" => (
+            cap::WRITE,
+            Action::WriteFile {
+                path: wanted.path.clone(),
+                content: data_encoding::BASE64.encode(wanted.content.as_bytes()),
+                mode: None,
+            },
+            false,
+        ),
+        "service" => {
+            let (manager, name) = service().await?;
+            (
+                cap::SERVICE_CONTROL,
+                Action::Service {
+                    manager,
+                    name,
+                    verb: wanted.verb.clone(),
+                },
+                true,
+            )
+        }
+        "logs" => {
+            let (manager, name) = service().await?;
+            let lines = wanted.lines.unwrap_or(200).min(MAX_LOG_LINES);
+            (
+                cap::READ,
+                Action::Logs {
+                    manager,
+                    name,
+                    lines,
+                },
+                false,
+            )
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "invalid_operation",
+                "kind is exec, read_file, write_file, service, logs or extension",
+            ));
+        }
+    };
+    Ok((capability.to_owned(), action, lock))
+}
+
 /// The machine that stands behind a node: its own agent, or the nearest
 /// above it.
 pub struct Machine {

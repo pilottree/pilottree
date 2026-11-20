@@ -1649,3 +1649,379 @@ async fn a_machine_that_wants_a_person_named_does_an_ais_change_only_with_one() 
         .ok();
     screen.shows("tool result: exit code 0").await;
 }
+
+// ───────────────────────── when deployments happen; nodes deployed together ─────────────────────────
+
+fn rfc3339(at: time::OffsetDateTime) -> String {
+    at.format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn nothing_is_deployed_in_a_period_or_outside_the_hours_set_on_a_node_or_above_and_going_back_always_is()
+ {
+    let app = TestApp::new().await;
+    let (_url, mut owner, olivia, machine) = workshop(&app, OPEN).await;
+    let web = deployable(&mut owner, &machine, "web", "true").await;
+    let live = || {
+        std::fs::read_to_string(machine.dir().join("web.live"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    for version in ["v1", "v2"] {
+        assert_eq!(
+            deployed(&mut owner, web, Some(version)).await["deployments"][0]["state"],
+            "succeeded"
+        );
+    }
+    let start = format!("/api/v1/nodes/{web}/deployments");
+    let on_machine = format!("/api/v1/nodes/{}/deploy/windows", machine.node);
+    let on_web = format!("/api/v1/nodes/{web}/deploy/windows");
+    let now = app.now();
+    let period = |from: time::Duration, to: time::Duration, reason: &str| json!({ "kind": "freeze", "starts_at": rfc3339(now + from), "ends_at": rfc3339(now + to), "reason": reason });
+    use time::Duration as D;
+
+    // Only who says what an AI may do there says when deployments happen,
+    // and only something that can be held to.
+    let (mut dev, person) = app.join(&mut owner, "dev", &["member"]).await;
+    owner.reauth(&olivia).await;
+    owner
+        .grant(
+            machine.node,
+            ("account", person.id),
+            "deploy.script",
+            "allow",
+        )
+        .await
+        .ok();
+    dev.reauth(&person).await;
+    dev.post(&on_machine, period(D::hours(-1), D::days(2), "mine"))
+        .await
+        .refused(403, "no_grant_manage");
+    for wrong in [
+        period(D::days(2), D::days(1), "ends before it begins"),
+        period(D::days(-3), D::days(-1), "over already"),
+        json!({ "kind": "holiday" }),
+        json!({ "kind": "hours", "days": [1], "from": "9", "to": "17:00" }),
+        json!({ "kind": "hours", "days": [8], "from": "09:00", "to": "17:00" }),
+        json!({ "kind": "hours", "days": [], "from": "09:00", "to": "17:00" }),
+    ] {
+        owner
+            .post(&on_machine, wrong)
+            .await
+            .refused(400, "invalid_window");
+    }
+    assert_eq!(owner.get(&on_web).await.ok()["held"], Value::Null);
+
+    // A period set on the machine holds for what is below it — for
+    // whoever set it too.
+    let before = app.events().await;
+    let set = owner
+        .post(&on_machine, period(D::hours(-1), D::days(2), "the sale"))
+        .await
+        .ok();
+    assert_eq!(app.event_types_since(before).await, ["deploy.window_set"]);
+    let seen = dev.get(&on_web).await.ok();
+    assert_eq!(seen["windows"][0]["inherited"], true);
+    assert_eq!(seen["windows"][0]["node_name"], "ops-1");
+    assert_eq!(seen["windows"][0]["reason"], "the sale");
+    assert_eq!(seen["held"]["held"], "frozen");
+    assert_eq!(seen["can"]["change"], false);
+    for client in [&mut owner, &mut dev] {
+        let refused = client
+            .post(
+                &start,
+                json!({ "version": "v3", "purpose": "during the sale" }),
+            )
+            .await;
+        assert_eq!(refused.status.as_u16(), 409, "{}", refused.body);
+        assert_eq!(refused.body["error"]["code"], "deployments_held");
+        assert!(
+            refused.body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("nothing is deployed on ops-1 and below until"),
+            "{}",
+            refused.body
+        );
+        assert!(
+            refused.body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with(": the sale")
+        );
+        assert_eq!(refused.body["error"]["details"]["node_name"], "ops-1");
+    }
+    assert_eq!(live(), "v2");
+    // Going back is what is done when something is wrong: never held back.
+    assert_eq!(
+        deployed(&mut dev, web, None).await["deployments"][0]["state"],
+        "succeeded"
+    );
+    assert_eq!(live(), "v1");
+
+    // Taken back by who may set it: deployments go through again.
+    let lift = format!("/api/v1/deploy/windows/{}", id(&set["id"]));
+    dev.delete(&lift).await.refused(403, "no_grant_manage");
+    let before = app.events().await;
+    owner.delete(&lift).await.ok();
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["deploy.window_lifted"]
+    );
+    owner.delete(&lift).await.refused(404, "not_found");
+    assert_eq!(owner.get(&on_web).await.ok()["windows"], json!([]));
+    assert_eq!(
+        deployed(&mut dev, web, Some("v3")).await["deployments"][0]["state"],
+        "succeeded"
+    );
+
+    // Hours: on days that are neither today nor yesterday, it is outside them.
+    let today = now.weekday().number_from_monday();
+    let other = (today + 2) % 7 + 1;
+    let hours = |days: Vec<u8>, from: &str, to: &str| json!({ "kind": "hours", "days": days, "from": from, "to": to, "reason": "when someone is there" });
+    let elsewhen = owner
+        .post(&on_web, hours(vec![other], "00:00", "23:59"))
+        .await
+        .ok();
+    let refused = owner.post(&start, json!({ "version": "v4" })).await;
+    assert_eq!(
+        refused.body["error"]["code"], "deployments_held",
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["error"]["details"]["held"], "outside_hours");
+    assert_eq!(owner.get(&on_web).await.ok()["windows"][0]["from"], "00:00");
+    // Within the hours of one of the node's own rows is within the node's.
+    for (from, to) in [("00:00", "23:59"), ("23:00", "01:00")] {
+        owner
+            .post(&on_web, hours((1..=7).collect(), from, to))
+            .await
+            .ok();
+    }
+    assert_eq!(owner.get(&on_web).await.ok()["held"], Value::Null);
+    // And what the machine says as well holds too: it only ever narrows.
+    let narrower = owner
+        .post(&on_machine, hours(vec![other], "00:00", "23:59"))
+        .await
+        .ok();
+    let refused = owner.post(&start, json!({ "version": "v4" })).await;
+    assert_eq!(
+        refused.body["error"]["details"]["node_name"], "ops-1",
+        "{}",
+        refused.body
+    );
+    for window in [&elsewhen, &narrower] {
+        owner
+            .delete(&format!("/api/v1/deploy/windows/{}", id(&window["id"])))
+            .await
+            .ok();
+    }
+    assert_eq!(
+        deployed(&mut owner, web, Some("v4")).await["deployments"][0]["state"],
+        "succeeded"
+    );
+    assert_eq!(live(), "v4");
+}
+
+#[tokio::test]
+async fn the_nodes_of_a_group_are_deployed_in_order_and_go_back_together_when_one_fails() {
+    let app = TestApp::new().await;
+    let (_url, mut owner, olivia, machine) = workshop(&app, OPEN).await;
+    let api = deployable(&mut owner, &machine, "api", "true").await;
+    let worker = deployable(&mut owner, &machine, "worker", "true").await;
+    let site = deployable(&mut owner, &machine, "site", HEALTHY_UNLESS_BAD).await;
+    let live = |name: &str| {
+        std::fs::read_to_string(machine.dir().join(format!("{name}.live")))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let lives = || [live("api"), live("worker"), live("site")];
+    let groups = format!("/api/v1/nodes/{}/deploy/groups", machine.node);
+    owner.reauth(&olivia).await;
+
+    // Kept on a node by whoever manages it, and made of nodes below it.
+    let (mut dev, person) = app.join(&mut owner, "dev", &["member"]).await;
+    dev.reauth(&person).await;
+    let named = json!({ "name": "shop", "members": [api, worker, site] });
+    dev.post(&groups, named.clone())
+        .await
+        .refused(403, "forbidden");
+    let elsewhere = owner.node(app.root().await, "folder", "elsewhere").await;
+    for wrong in [
+        json!({ "name": "shop", "members": [api] }),
+        json!({ "name": "shop", "members": [api, api] }),
+        json!({ "name": "", "members": [api, worker] }),
+        json!({ "name": "shop", "members": [api, elsewhere] }),
+    ] {
+        owner
+            .post(&groups, wrong)
+            .await
+            .refused(400, "invalid_group");
+    }
+    let group = id(&owner.post(&groups, named).await.ok()["id"]);
+    let deploy = format!("/api/v1/deploy/groups/{group}/deployments");
+    let listed = owner.get(&groups).await.ok();
+    assert_eq!(listed["groups"][0]["name"], "shop");
+    let order: Vec<&str> = listed["groups"][0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["api", "worker", "site"]);
+    // A member says which groups it is one of.
+    assert_eq!(
+        owner
+            .get(&format!("/api/v1/nodes/{site}/deploy/groups"))
+            .await
+            .ok()["groups"][0]["kept_here"],
+        false
+    );
+
+    /// The group's last deployment, once it is over.
+    async fn run(client: &mut Client<'_>, groups: &str) -> Value {
+        eventually(client, groups, |reply| {
+            reply["groups"][0]["runs"][0]["state"]
+                .as_str()
+                .is_some_and(|state| state != "running")
+        })
+        .await["groups"][0]["runs"][0]
+            .clone()
+    }
+    let steps = |run: &Value| -> Vec<String> {
+        run["deployments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                format!(
+                    "{} {} {} {}",
+                    one["node_name"].as_str().unwrap(),
+                    one["kind"].as_str().unwrap(),
+                    one["version"].as_str().unwrap(),
+                    one["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+
+    // Someone not allowed to deploy one of them deploys none of them.
+    owner
+        .grant(api, ("account", person.id), "deploy.script", "allow")
+        .await
+        .ok();
+    owner
+        .grant(machine.node, ("account", person.id), "view", "allow")
+        .await
+        .ok();
+    let refused = dev.post(&deploy, json!({ "version": "v1" })).await;
+    assert_eq!(refused.status.as_u16(), 403, "{}", refused.body);
+    assert!(
+        refused.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not allowed on worker"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(lives(), ["", "", ""]);
+
+    // In order, each a deployment of its own node, by whoever started the group.
+    let before = app.events().await;
+    owner
+        .post(
+            &deploy,
+            json!({ "version": "v1", "purpose": "the first release" }),
+        )
+        .await
+        .ok();
+    let first = run(&mut owner, &groups).await;
+    assert_eq!(first["state"], "succeeded", "{first}");
+    assert_eq!(
+        steps(&first),
+        [
+            "api deploy v1 succeeded",
+            "worker deploy v1 succeeded",
+            "site deploy v1 succeeded"
+        ]
+    );
+    assert_eq!(lives(), ["v1", "v1", "v1"]);
+    let kinds: Vec<String> = app
+        .event_types_since(before)
+        .await
+        .into_iter()
+        .filter(|kind| kind.starts_with("deploy.group"))
+        .collect();
+    assert_eq!(kinds, ["deploy.group_started", "deploy.group_finished"]);
+    let on_site = owner
+        .get(&format!("/api/v1/nodes/{site}/deploy"))
+        .await
+        .ok();
+    assert_eq!(on_site["deployments"][0]["by"], "olivia");
+    assert!(
+        on_site["deployments"][0]["purpose"]
+            .as_str()
+            .unwrap()
+            .contains("with the group shop")
+    );
+    owner.post(&deploy, json!({ "version": "v2" })).await.ok();
+    assert_eq!(run(&mut owner, &groups).await["state"], "succeeded");
+
+    // The last of them fails its check: it goes back by its own commands,
+    // and the two already live go back after it, last first.
+    owner.post(&deploy, json!({ "version": "bad" })).await.ok();
+    let failed = run(&mut owner, &groups).await;
+    assert_eq!(failed["state"], "rolled_back", "{failed}");
+    assert!(
+        failed["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("site: rolled_back"),
+        "{failed}"
+    );
+    assert_eq!(
+        steps(&failed),
+        [
+            "api deploy bad succeeded",
+            "worker deploy bad succeeded",
+            "site deploy bad rolled_back",
+            "worker rollback v2 succeeded",
+            "api rollback v2 succeeded",
+        ]
+    );
+    assert_eq!(lives(), ["v2", "v2", "v2"]);
+
+    // What would hold one of them back is said before any is touched.
+    let now = app.now();
+    owner
+        .post(
+            &format!("/api/v1/nodes/{site}/deploy/windows"),
+            json!({ "kind": "freeze", "starts_at": rfc3339(now - time::Duration::hours(1)),
+                    "ends_at": rfc3339(now + time::Duration::days(1)), "reason": "the site is being shown" }),
+        )
+        .await
+        .ok();
+    let log = std::fs::read_to_string(machine.dir().join("api.log")).unwrap();
+    owner
+        .post(&deploy, json!({ "version": "v3" }))
+        .await
+        .refused(409, "deployments_held");
+    assert_eq!(
+        std::fs::read_to_string(machine.dir().join("api.log")).unwrap(),
+        log
+    );
+    assert_eq!(lives(), ["v2", "v2", "v2"]);
+
+    // Removed by whoever manages where it is kept; what it did stays on each node.
+    let one = format!("/api/v1/deploy/groups/{group}");
+    dev.delete(&one).await.refused(403, "forbidden");
+    owner.delete(&one).await.ok();
+    assert_eq!(owner.get(&groups).await.ok()["groups"], json!([]));
+    owner
+        .post(&deploy, json!({ "version": "v3" }))
+        .await
+        .refused(404, "not_found");
+}

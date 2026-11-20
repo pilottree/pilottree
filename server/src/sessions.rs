@@ -676,6 +676,59 @@ pub async fn send_purges(state: &AppState, only: Option<Uuid>) -> ApiResult<()> 
     Ok(())
 }
 
+/// Types an instruction into a session's runtime for its person, and
+/// waits for the machine to say that it did. The session must be there
+/// and waiting for input: nothing is typed into the middle of a turn.
+/// Whether the kind of runtime takes instructions at all is the
+/// machine's to say.
+pub async fn tell(state: &AppState, session: Uuid, text: &str) -> ApiResult<()> {
+    let row = sqlx::query("SELECT agent_id, desired, state FROM session WHERE id = $1")
+        .bind(session)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("the session"))?;
+    let not_told = |why: &str| ApiError::conflict("not_told", why.to_owned());
+    let (desired, shown): (String, String) = (row.get("desired"), row.get("state"));
+    if desired != "running" {
+        return Err(not_told("the session is not running: start it first"));
+    }
+    if shown != "idle" {
+        return Err(not_told(
+            "the session's AI is not waiting for input right now: say it when it is",
+        ));
+    }
+    let Some(text) = pilottree_proto::session::told_line(text) else {
+        return Err(ApiError::bad_request(
+            "invalid_text",
+            "there is nothing to say",
+        ));
+    };
+    let agent: Uuid = row.get("agent_id");
+    let request = Uuid::new_v4();
+    let answer = state.agents.expect_reveal(request, agent);
+    if !state.agents.send(
+        agent,
+        Down::Tell {
+            request,
+            session,
+            text,
+        },
+    ) {
+        state.agents.forget_reveal(request);
+        return Err(not_told(
+            "the session's machine cannot be reached right now",
+        ));
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(20), answer).await {
+        Ok(Ok(Ok(_))) => Ok(()),
+        Ok(Ok(Err(why))) => Err(ApiError::conflict("not_told", why)),
+        _ => {
+            state.agents.forget_reveal(request);
+            Err(not_told("the session's machine did not answer"))
+        }
+    }
+}
+
 /// The Linux user an account's sessions run as, given to it if it has
 /// none yet: `pt-` and what of the username a Linux user's name can hold.
 pub async fn linux_user(conn: &mut PgConnection, account: Uuid) -> ApiResult<String> {
@@ -728,6 +781,10 @@ pub fn system_name(username: &str) -> String {
     let name = name.trim_matches('-');
     if name.is_empty() || name == "agent" || name == "sessions" {
         "pt-user".to_owned()
+    } else if name == "x" || name.starts_with("x-") {
+        // `pt-x-…` are the users extension modules run as: a person's
+        // sessions must never run as one of those.
+        format!("pt-user-{name}")
     } else {
         format!("pt-{name}")
     }
@@ -785,7 +842,10 @@ mod tests {
         assert_eq!(system_name("Mary.Ann O'Neil"), "pt-mary-ann-o-neil");
         assert_eq!(system_name("王小明"), "pt-user");
         assert_eq!(system_name("--"), "pt-user");
-        assert_eq!(system_name("x_y__z"), "pt-x-y-z");
+        // Never a name an extension module's user could have.
+        assert_eq!(system_name("x_y__z"), "pt-user-x-y-z");
+        assert_eq!(system_name("X"), "pt-user-x");
+        assert_eq!(system_name("xavier"), "pt-xavier");
         // Never the agent's own user or the sessions' group.
         assert_eq!(system_name("agent"), "pt-user");
         assert_eq!(system_name("Sessions"), "pt-user");

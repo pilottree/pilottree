@@ -1482,3 +1482,273 @@ async fn work_that_has_no_repository_is_not_delivered() {
     .await
     .refused(409, "no_repository");
 }
+
+// ───────────────────────── a review, and back ─────────────────────────
+
+#[tokio::test]
+async fn what_a_reviewer_says_goes_back_to_the_sessions_ai_by_its_owners_word_and_no_other_way() {
+    let app = TestApp::new().await;
+    let mut shop = shop(&app).await;
+    let (mut dev, _dee, session, mut screen) = working(&app, &mut shop, "dee").await;
+    screen
+        .type_in("write greeting.txt hello && describe feature Greet people\n")
+        .await;
+    turns(&mut dev, session, 1).await;
+    let submit = format!("/api/v1/sessions/{session}/deliveries");
+    let first = id(&dev
+        .post(&submit, json!({ "title": "Greet people" }))
+        .await
+        .ok()["id"]);
+    delivery(&mut dev, first, "waiting").await;
+    let at = |id: Uuid, what: &str| format!("/api/v1/deliveries/{id}/{what}");
+
+    // Remarks: on the whole, and on a line of a file — by whoever may
+    // read what the session's work came to.
+    let (mut mia, _) = outsider(&app, &mut shop.owner, "mia").await;
+    mia.post(
+        &at(first, "comments"),
+        json!({ "body": "looks fine to me" }),
+    )
+    .await
+    .refused(404, "not_found");
+    for wrong in [
+        json!({ "body": " " }),
+        json!({ "body": "x", "path": "a\nb" }),
+        json!({ "body": "x", "path": "a.txt", "line": 0 }),
+    ] {
+        shop.owner
+            .post(&at(first, "comments"), wrong)
+            .await
+            .refused(400, "invalid_comment");
+    }
+    let before = app.events().await;
+    shop.owner
+        .post(
+            &at(first, "comments"),
+            json!({ "path": "greeting.txt", "line": 1, "body": "Say \"good morning\" instead." }),
+        )
+        .await
+        .ok();
+    shop.owner
+        .post(
+            &at(first, "comments"),
+            json!({ "body": "And add a farewell." }),
+        )
+        .await
+        .ok();
+    let slip = shop
+        .owner
+        .post(
+            &at(first, "comments"),
+            json!({ "body": "a slip of the pen" }),
+        )
+        .await
+        .ok();
+    assert_eq!(
+        app.event_types_since(before).await,
+        ["delivery.commented"; 3]
+    );
+    // What was written is with the delivery, not in the event log.
+    let logged: Vec<String> =
+        sqlx::query_scalar("SELECT payload::text FROM event WHERE type = 'delivery.commented'")
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+    assert!(
+        logged
+            .iter()
+            .all(|payload| !payload.contains("good morning") && !payload.contains("farewell")),
+        "{logged:?}"
+    );
+    assert_eq!(
+        logged
+            .iter()
+            .filter(|payload| payload.contains("greeting.txt"))
+            .count(),
+        1
+    );
+    // Taken back by whoever wrote it, and nobody else.
+    dev.delete(&format!("/api/v1/delivery-comments/{}", id(&slip["id"])))
+        .await
+        .refused(404, "not_found");
+    shop.owner
+        .delete(&format!("/api/v1/delivery-comments/{}", id(&slip["id"])))
+        .await
+        .ok();
+    let seen = dev.get(&format!("/api/v1/deliveries/{first}")).await.ok();
+    let bodies: Vec<&str> = seen["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        bodies,
+        ["Say \"good morning\" instead.", "And add a farewell."]
+    );
+    assert_eq!(seen["comments"][0]["path"], "greeting.txt");
+    assert_eq!(seen["comments"][0]["line"], 1);
+    assert_eq!(seen["comments"][0]["by"], "olivia");
+    assert_eq!(seen["can"]["comment"], true);
+    assert_eq!(seen["can"]["hand_back"], false, "not sent back yet");
+    // The session's owner was told that someone remarked.
+    assert!(
+        dev.get("/api/v1/me/notifications")
+            .await
+            .ok()
+            .to_string()
+            .contains("delivery.commented")
+    );
+
+    // Sent back. The instruction is for the session's own person to read
+    // and to send: the reviewer cannot have it typed into her session.
+    shop.owner
+        .post(&at(first, "reject"), json!({ "note": "nearly there" }))
+        .await
+        .ok();
+    delivery(&mut dev, first, "rejected").await;
+    shop.owner
+        .get(&format!("{}?kind=changes", at(first, "instruction")))
+        .await
+        .refused(403, "not_session_owner");
+    shop.owner
+        .post(&at(first, "hand"), json!({ "kind": "changes" }))
+        .await
+        .refused(403, "not_session_owner");
+    dev.get(&format!("{}?kind=sideways", at(first, "instruction")))
+        .await
+        .refused(400, "invalid_kind");
+    let text = dev
+        .get(&format!("{}?kind=changes", at(first, "instruction")))
+        .await
+        .ok()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        text,
+        "The delivery \"Greet people\" was sent back by olivia. Change the work as asked below, keep what was not remarked on as it is, then say what you changed. \
+         olivia wrote: \"nearly there\". \
+         Remark 1 (on greeting.txt, line 1, from olivia): \"Say \"good morning\" instead.\". \
+         Remark 2 (on the whole of it, from olivia): \"And add a farewell.\"."
+    );
+    assert!(!text.contains('\n'), "one line: typed as one instruction");
+
+    // Sent by her word: it arrives in her session as an instruction, the
+    // turn it starts is recorded like any other, and that it was typed
+    // in for her is on record — without what it said.
+    let before = app.events().await;
+    let handed = dev
+        .post(&at(first, "hand"), json!({ "kind": "changes" }))
+        .await
+        .ok();
+    assert_eq!(handed["text"], json!(text));
+    screen
+        .shows("you said: The delivery \"Greet people\" was sent back by olivia.")
+        .await;
+    let recorded = turns(&mut dev, session, 2).await;
+    assert!(
+        recorded[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .starts_with("The delivery \"Greet people\" was sent back"),
+        "{}",
+        recorded[1]
+    );
+    let told: Value =
+        sqlx::query_scalar("SELECT payload FROM event WHERE type = 'session.told' AND seq > $1")
+            .bind(before)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(told["about"], "changes");
+    assert_eq!(told["by"], "dee");
+    assert_eq!(told["characters"], json!(text.chars().count()));
+    assert!(!told.to_string().contains("good morning"));
+
+    // The work is changed and submitted again: the new delivery says
+    // which one it answers, with what was said of that one.
+    screen.type_in("write greeting.txt good morning && write farewell.txt goodbye && describe fix Do as the review asked\n").await;
+    turns(&mut dev, session, 3).await;
+    let second = id(&dev
+        .post(&submit, json!({ "title": "Greet people, again" }))
+        .await
+        .ok()["id"]);
+    let again = delivery(&mut shop.owner, second, "waiting").await;
+    assert_eq!(again["follows"]["id"], json!(first));
+    assert_eq!(again["follows"]["note"], "nearly there");
+    assert_eq!(again["follows"]["comments"].as_array().unwrap().len(), 2);
+    assert_eq!(again["comments"], json!([]));
+
+    // The branch it goes to has moved: its person has her AI told to
+    // bring the work up to date, with what the delivery is checked with.
+    let update = dev
+        .get(&format!("{}?kind=update", at(second, "instruction")))
+        .await
+        .ok()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(update.starts_with("The branch this work is to be merged into (main) has changed since the work began. Fetch it and merge it into this session's branch."), "{update}");
+    assert!(update.ends_with("Say what you did, so that the work can be submitted again."));
+    dev.get(&format!("{}?kind=changes", at(second, "instruction")))
+        .await
+        .refused(409, "not_open");
+    dev.post(&at(second, "hand"), json!({ "kind": "update" }))
+        .await
+        .ok();
+    screen
+        .shows("you said: The branch this work is to be merged into (main)")
+        .await;
+    turns(&mut dev, session, 4).await;
+
+    // Nothing is typed into the middle of a turn, into a session that is
+    // not running, or into one that is a plain shell.
+    screen.type_in("stall\n").await;
+    in_state(&mut dev, session, "running").await;
+    dev.post(&at(second, "hand"), json!({ "kind": "update" }))
+        .await
+        .refused(409, "not_told");
+}
+
+#[tokio::test]
+async fn a_plain_shell_is_never_typed_into_for_its_person() {
+    let app = TestApp::new().await;
+    let mut shop = shop(&app).await;
+    let (mut dev, _person) = developer(
+        &app,
+        &mut shop.owner,
+        &shop.olivia,
+        "sol",
+        shop.repository,
+        &shop.machine,
+    )
+    .await;
+    let session = id(
+        &start_session(&mut dev, shop.repository, &shop.machine, "by hand", "shell").await["id"],
+    );
+    in_state(&mut dev, session, "running").await;
+    // A shell says nothing of what it is doing; were it shown as waiting,
+    // its machine would still say no.
+    sqlx::query("UPDATE session SET state = 'idle' WHERE id = $1")
+        .bind(session)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let refused = pilottree_server::sessions::tell(&app.state, session, "rm -rf /")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "not_told");
+    assert_eq!(
+        refused.message,
+        "a session of this kind is not told anything this way"
+    );
+    let marker = shop.machine.workdir(session).join("typed");
+    let refused = pilottree_server::sessions::tell(
+        &app.state,
+        session,
+        &format!("touch {}", marker.display()),
+    )
+    .await;
+    assert!(refused.is_err() && !marker.exists());
+}

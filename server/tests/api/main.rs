@@ -4,7 +4,9 @@ mod harness;
 
 mod admin;
 mod agents;
+mod automation;
 mod backups;
+mod batches;
 mod browser;
 mod extensions;
 mod grants;

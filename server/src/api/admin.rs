@@ -24,7 +24,7 @@ use crate::{crypto, events, settings};
 
 pub async fn accounts(State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
     let rows = sqlx::query(
-        "SELECT a.id, a.username, a.display_name, a.email, a.status, a.linux_username, a.created_at, a.last_login_at,
+        "SELECT a.id, a.username, a.display_name, a.email, a.status, a.kind, a.linux_username, a.created_at, a.last_login_at,
                 COALESCE((SELECT secret_enc IS NOT NULL FROM credential_totp WHERE account_id = a.id), false) AS has_totp,
                 (SELECT count(*) FROM credential_passkey WHERE account_id = a.id) AS passkeys,
                 (SELECT count(*) FROM login_session s WHERE s.account_id = a.id AND s.stage = 'full'
@@ -45,6 +45,8 @@ pub async fn accounts(State(state): State<AppState>) -> ApiResult<axum::Json<Val
                 "display_name": row.get::<String, _>("display_name"),
                 "email": row.get::<Option<String>, _>("email"),
                 "status": row.get::<String, _>("status"),
+                // `person`, or `service`: an identity nobody signs in as.
+                "kind": row.get::<String, _>("kind"),
                 "linux_username": row.get::<Option<String>, _>("linux_username"),
                 "created_at": opt_rfc3339(Some(row.get("created_at"))),
                 "last_login_at": opt_rfc3339(row.get("last_login_at")),
@@ -85,6 +87,22 @@ async fn check_removal(
         snapshot.check_account_removal(AccountId(target), now)?;
     }
     Ok(Some(snapshot))
+}
+
+/// A service identity has nothing to sign in with, and is never given
+/// anything to: what is for a person's account is refused for one.
+async fn a_persons(tx: &mut PgConnection, account: Uuid) -> ApiResult<()> {
+    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM account WHERE id = $1")
+        .bind(account)
+        .fetch_optional(tx)
+        .await?;
+    if kind.as_deref() == Some("service") {
+        return Err(ApiError::conflict(
+            "service_identity",
+            "this is a service identity: nobody signs in as it",
+        ));
+    }
+    Ok(())
 }
 
 async fn username_of(tx: &mut PgConnection, account: Uuid) -> ApiResult<(String, String)> {
@@ -266,6 +284,7 @@ pub async fn reset_credentials(
 ) -> ApiResult<axum::Json<Value>> {
     let permit = me.permit_platform()?;
     let mut tx = state.pool.begin().await?;
+    a_persons(&mut tx, target).await?;
     let (username, status) = username_of(&mut tx, target).await?;
     if status == "disabled" {
         return Err(ApiError::conflict(
@@ -685,6 +704,7 @@ pub async fn add_platform_admin(
 ) -> ApiResult<axum::Json<Value>> {
     let permit = me.permit_platform()?;
     let mut tx = state.pool.begin().await?;
+    a_persons(&mut tx, body.account_id).await?;
     let (username, status) = username_of(&mut tx, body.account_id).await?;
     if status != "active" {
         return Err(ApiError::conflict(

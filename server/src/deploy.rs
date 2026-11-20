@@ -22,17 +22,20 @@ use std::time::Duration as StdDuration;
 
 use pilottree_core::authz::{Effect, NodeId, Request};
 use pilottree_core::builtin::{cap, event};
+use pilottree_core::calendar::{self, Held, Window};
 use pilottree_proto::operation::Action;
 use pilottree_proto::session::{SecretRef, valid_env_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::authz::{Permit, Via};
 use crate::error::{ApiError, ApiResult};
 use crate::operations::{self, Asked, Asker, ENDED};
 use crate::state::AppState;
+
 use crate::{events, sessions, settings};
 
 /// How a node is deployed.
@@ -197,19 +200,128 @@ async fn secrets_for(conn: &mut PgConnection, node: Uuid) -> ApiResult<Vec<Secre
     Ok(given.into_values().collect())
 }
 
-/// Starts deploying `version` to a node — or, with `back`, going back to
-/// the version that was live before the one that is now. Returns the
-/// deployment, which is carried through in the background.
-pub async fn start(
-    state: &AppState,
-    asker: Asker,
+/// What starting a deployment needs to know, once it is known that it
+/// may be started.
+struct Prepared {
+    name: String,
+    definition: Definition,
+    /// The version live now.
+    live: Option<String>,
+    kind: &'static str,
+    version: String,
+}
+
+fn window_of(row: &sqlx::postgres::PgRow) -> Window {
+    if row.get::<String, _>("kind") == "freeze" {
+        Window::Freeze {
+            from: row.get("starts_at"),
+            to: row.get("ends_at"),
+        }
+    } else {
+        let minute =
+            |name: &str| u16::try_from(row.get::<Option<i32>, _>(name).unwrap_or(0)).unwrap_or(0);
+        Window::Hours {
+            days: row
+                .get::<Vec<i16>, _>("days")
+                .into_iter()
+                .filter_map(|day| u8::try_from(day).ok())
+                .collect(),
+            from_minute: minute("from_minute"),
+            to_minute: minute("to_minute"),
+            offset_minutes: i16::try_from(row.get::<i32, _>("offset_minutes")).unwrap_or(0),
+        }
+    }
+}
+
+/// What is set about when deployments happen, at a node and at every
+/// node above it — the node itself first: each place, its name, and the
+/// rows set there that have not been taken back.
+pub async fn windows_above(
+    conn: &mut PgConnection,
+    node: Uuid,
+) -> ApiResult<Vec<(Uuid, String, Vec<sqlx::postgres::PgRow>)>> {
+    let places = sqlx::query(
+        "WITH RECURSIVE up AS (
+             SELECT id, parent_id, name, 0 AS depth FROM node WHERE id = $1
+             UNION ALL
+             SELECT n.id, n.parent_id, n.name, up.depth + 1 FROM node n JOIN up ON n.id = up.parent_id
+         )
+         SELECT id, name FROM up ORDER BY depth",
+    )
+    .bind(node)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = Vec::new();
+    for place in places {
+        let id: Uuid = place.get("id");
+        let rows = sqlx::query(
+            "SELECT id, node_id, kind, starts_at, ends_at, days, from_minute, to_minute, offset_minutes, reason,
+                    set_by_name, set_at
+             FROM deploy_window WHERE node_id = $1 AND lifted_at IS NULL ORDER BY set_at",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await?;
+        found.push((id, place.get("name"), rows));
+    }
+    Ok(found)
+}
+
+/// Why nothing is deployed to a node right now, if nothing is: in words,
+/// and for a program.
+pub async fn held(
+    conn: &mut PgConnection,
+    node: Uuid,
+    now: OffsetDateTime,
+) -> ApiResult<Option<(String, Value)>> {
+    let above = windows_above(conn, node).await?;
+    let places: Vec<(usize, Vec<Window>)> = above
+        .iter()
+        .enumerate()
+        .map(|(at, (_, _, rows))| (at, rows.iter().map(window_of).collect()))
+        .collect();
+    Ok(calendar::held(&places, now).map(|held| match held {
+        Held::Frozen { at, until } => {
+            let (place, name, rows) = &above[at];
+            let reason = rows
+                .iter()
+                .filter(|row| window_of(row).covers(now))
+                .map(|row| row.get::<String, _>("reason"))
+                .find(|reason| !reason.is_empty())
+                .unwrap_or_default();
+            let until_text = until
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            let why = if reason.is_empty() {
+                format!("nothing is deployed on {name} and below until {until_text}")
+            } else {
+                format!("nothing is deployed on {name} and below until {until_text}: {reason}")
+            };
+            (why, json!({ "held": "frozen", "node": place, "node_name": name, "until": until_text, "reason": reason }))
+        }
+        Held::OutsideHours { at } => {
+            let (place, name, _) = &above[at];
+            (
+                format!("it is outside the hours in which deployments are let through on {name} and below"),
+                json!({ "held": "outside_hours", "node": place, "node_name": name }),
+            )
+        }
+    }))
+}
+
+/// Everything that has to hold for a deployment to be started, checked:
+/// whoever asks may, the node says how it is deployed, the version is
+/// one, it has been through the environment before, and nothing is set
+/// that holds deployments back right now. Going back is never held back:
+/// that is what is done when something is wrong.
+async fn prepare(
+    tx: &mut PgConnection,
+    snapshot: &pilottree_core::authz::Snapshot,
+    asker: &Asker,
     node: Uuid,
     version: Option<&str>,
-    purpose: &str,
-) -> ApiResult<Uuid> {
-    let now = state.now();
-    let snapshot = state.snapshot().await?;
-    let mut tx = state.pool.begin().await?;
+    now: OffsetDateTime,
+) -> ApiResult<Prepared> {
     let name: String = sqlx::query_scalar("SELECT name FROM node WHERE id = $1")
         .bind(node)
         .fetch_optional(&mut *tx)
@@ -222,23 +334,23 @@ pub async fn start(
         now,
     };
     let decision = snapshot.decide_operation(&request, None)?;
-    let covered = match &asker {
-        Asker::Person(me) => me.token_covers(&snapshot, node, cap::DEPLOY_SCRIPT),
+    let covered = match asker {
+        Asker::Person(me) => me.token_covers(snapshot, node, cap::DEPLOY_SCRIPT),
         Asker::Ai { .. } => true,
     };
     if decision.effect == Effect::Deny || !covered {
         return Err(ApiError::forbidden(
             "forbidden",
-            "deploy.script is not allowed on this node",
+            format!("deploy.script is not allowed on {name}"),
         ));
     }
-    let Some(definition) = definition_of(&mut tx, node).await? else {
+    let Some(definition) = definition_of(&mut *tx, node).await? else {
         return Err(ApiError::conflict(
             "no_deploy_definition",
-            "nobody has said how this node is deployed",
+            format!("nobody has said how {name} is deployed"),
         ));
     };
-    let live = live_version(&mut tx, node).await?;
+    let live = live_version(&mut *tx, node).await?;
     let (kind, version) = match version {
         Some(version) => {
             if !valid_version(version) {
@@ -247,9 +359,12 @@ pub async fn start(
                     "a version is a tag, a commit or the like: letters, digits and . _ : / @ + -",
                 ));
             }
+            if let Some((why, details)) = held(&mut *tx, node, now).await? {
+                return Err(ApiError::conflict("deployments_held", why).with_details(details));
+            }
             if definition.ordered
                 && let Some((before, before_name, environment)) =
-                    stage_before(&mut tx, node).await?
+                    stage_before(&mut *tx, node).await?
             {
                 let went_live: bool = sqlx::query_scalar(
                     "SELECT EXISTS (SELECT 1 FROM deployment WHERE node_id = $1 AND version = $2 AND state = 'succeeded')",
@@ -286,6 +401,69 @@ pub async fn start(
             ("rollback", earlier)
         }
     };
+    Ok(Prepared {
+        name,
+        definition,
+        live,
+        kind,
+        version,
+    })
+}
+
+/// Whether a deployment of `version` to a node could be started right
+/// now by whoever asks; if not, why.
+pub async fn could_start(
+    state: &AppState,
+    asker: &Asker,
+    node: Uuid,
+    version: &str,
+) -> ApiResult<()> {
+    let snapshot = state.snapshot().await?;
+    let mut conn = state.pool.acquire().await?;
+    prepare(
+        &mut conn,
+        &snapshot,
+        asker,
+        node,
+        Some(version),
+        state.now(),
+    )
+    .await?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployment WHERE node_id = $1 AND state IN ('waiting', 'running'))",
+    )
+    .bind(node)
+    .fetch_one(&mut *conn)
+    .await?;
+    if busy {
+        return Err(ApiError::conflict(
+            "node_busy",
+            "a deployment of one of the nodes is under way: one at a time",
+        ));
+    }
+    Ok(())
+}
+
+/// Starts deploying `version` to a node — or, with `back`, going back to
+/// the version that was live before the one that is now. Returns the
+/// deployment, which is carried through in the background.
+pub async fn start(
+    state: &AppState,
+    asker: Asker,
+    node: Uuid,
+    version: Option<&str>,
+    purpose: &str,
+) -> ApiResult<Uuid> {
+    let now = state.now();
+    let snapshot = state.snapshot().await?;
+    let mut tx = state.pool.begin().await?;
+    let Prepared {
+        name,
+        definition,
+        live,
+        kind,
+        version,
+    } = prepare(&mut tx, &snapshot, &asker, node, version, now).await?;
     let id = Uuid::new_v4();
     let (session, is_ai) = match &asker {
         Asker::Ai { session, .. } => (Some(*session), true),

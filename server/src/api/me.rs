@@ -468,7 +468,7 @@ pub async fn tokens(
 
 #[derive(Deserialize)]
 pub struct TokenBody {
-    name: String,
+    pub(super) name: String,
     /// Leave out for any capability the account has.
     capabilities: Option<Vec<String>>,
     /// Leave out for the whole tree.
@@ -481,6 +481,18 @@ pub async fn create_token(
     Me(me): Me,
     Meta(meta): Meta,
     Body(body): Body<TokenBody>,
+) -> ApiResult<axum::Json<Value>> {
+    issue_token(&state, me.account, &me.permit_self(), &body, meta.now).await
+}
+
+/// Makes a token of an account: the caller's own, or — by a platform
+/// administrator — a service identity's.
+pub(super) async fn issue_token(
+    state: &AppState,
+    account: Uuid,
+    permit: &crate::authz::Permit,
+    body: &TokenBody,
+    now: time::OffsetDateTime,
 ) -> ApiResult<axum::Json<Value>> {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 80 {
@@ -520,33 +532,24 @@ pub async fn create_token(
     }
 
     let token = format!("{TOKEN_PREFIX}{}", crypto::random_token());
-    let expires_at = body
-        .expires_in_days
-        .map(|days| meta.now + Duration::days(days));
+    let expires_at = body.expires_in_days.map(|days| now + Duration::days(days));
     let mut tx = state.pool.begin().await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO api_token (account_id, name, token_hash, capabilities, node_id, created_at, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
-    .bind(me.account)
+    .bind(account)
     .bind(name)
     .bind(crypto::sha256(token.as_bytes()))
     .bind(&body.capabilities)
     .bind(body.node_id)
-    .bind(meta.now)
+    .bind(now)
     .bind(expires_at)
     .fetch_one(&mut *tx)
     .await?;
-    let payload = json!({ "token": id, "name": name, "capabilities": body.capabilities, "node": body.node_id });
-    events::append(
-        &mut tx,
-        &me.permit_self(),
-        event::TOKEN_CREATED,
-        None,
-        payload,
-        meta.now,
-    )
-    .await?;
+    let payload = json!({ "token": id, "name": name, "capabilities": body.capabilities, "node": body.node_id,
+                          "account": account });
+    events::append(&mut tx, permit, event::TOKEN_CREATED, None, payload, now).await?;
     tx.commit().await?;
     // The token itself is shown now and never again.
     Ok(axum::Json(

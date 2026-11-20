@@ -96,7 +96,8 @@ pub async fn login(
     accounts::check_lockout(&mut tx, &username, &settings, &meta).await?;
 
     let row = sqlx::query(
-        "SELECT id, password_hash, status FROM account WHERE lower(username) = $1 AND status <> 'disabled'",
+        "SELECT id, password_hash, status FROM account
+         WHERE lower(username) = $1 AND status <> 'disabled' AND kind = 'person'",
     )
     .bind(&username)
     .fetch_optional(&mut *tx)
