@@ -5,6 +5,7 @@ import { useState } from "react";
 import { type Subjects, type Tree, del, get, patch, post, put } from "../api";
 import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
+import { type Comment, Review, type Reviewed } from "./review";
 import { OutcomeBadge, Patch, RiskTags, Timeline, VerifiedBadge, turnTitle } from "./timeline";
 import { ReleaseNotes } from "./memory";
 
@@ -38,10 +39,12 @@ interface DeliveryRow {
   created_at: string;
   updated_at: string;
   merged_at: string | null;
-  can: { approve: boolean; reject: boolean; withdraw: boolean };
+  can: { approve: boolean; reject: boolean; withdraw: boolean; comment?: boolean; hand_back?: boolean; update_branch?: boolean };
 }
 
 interface Delivery extends DeliveryRow {
+  comments?: Comment[];
+  follows?: Reviewed["follows"];
   can_read: boolean;
   checks: { name: string; command: string; timeout_seconds: number }[];
   results: { name: string; ok: boolean; exit: number; millis: number; output: string; truncated: boolean }[];
@@ -262,6 +265,8 @@ export function DeliveryPage({ id }: { id: string }) {
           {t("delivery.merged", { target: delivery.target })} <code>{delivery.merged_commit.slice(0, 12)}</code> · <Time at={delivery.merged_at} />
         </p>
       )}
+
+      <Review delivery={delivery} onChanged={loaded.reload} />
 
       <section className="card">
         <h2>{t("delivery.story")}</h2>

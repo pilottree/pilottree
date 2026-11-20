@@ -8,6 +8,7 @@ import { label, useI18n } from "../i18n";
 import { SecretsTab } from "./secrets";
 import { DeliveryTab, VersionChanges } from "./delivery";
 import { DeployTab, OperationsTab } from "./operations";
+import { Tasks } from "./automation";
 import { SessionsTab } from "./sessions";
 import { FromTemplate, TreeFile, TreeViews, WatchedFiles } from "./map";
 import { MemoryTab } from "./memory";
@@ -134,6 +135,7 @@ function NodePanel({ context, node, tab }: { context: Context; node: TreeNode; t
       {current === "machine" && <AgentTab node={node} onChanged={context.reload} />}
       {current === "machine" && <WatchedFiles node={node} />}
       {current === "sessions" && <SessionsTab node={node} canManage={Boolean(node.can?.node_manage)} />}
+      {current === "sessions" && <Tasks node={node} />}
       {current === "activity" && <ActivityTab node={node} me={context.session.account.id} />}
       {current === "delivery" && <DeliveryTab node={node} nodeName={(id) => context.byId.get(id)?.name ?? t("tree.hidden")} />}
       {current === "memory" && <MemoryTab node={node} />}

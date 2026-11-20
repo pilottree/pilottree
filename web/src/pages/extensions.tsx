@@ -9,7 +9,7 @@ import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, ErrorText, Field, Link, Loading, Select, TextInput, Time, useAction, useLoad, usePoll } from "../ui";
 import type { Operation } from "./operations";
 
-interface Param {
+export interface Param {
   key: string;
   label: string;
   kind: string;
@@ -18,7 +18,7 @@ interface Param {
   choices: string[];
 }
 
-interface ModuleOperation {
+export interface ModuleOperation {
   key: string;
   capability: string;
   name: string;
@@ -445,6 +445,39 @@ export function ExtensionsAdmin() {
   );
 }
 
+/** What an operation is told, from what was typed: left empty is left out. */
+export function paramsOf(operation: { params: Param[] }, values: Record<string, string>): Record<string, unknown> {
+  const told: Record<string, unknown> = {};
+  for (const param of operation.params) {
+    const value = values[param.key];
+    if (value === undefined || value === "") continue;
+    told[param.key] = param.kind === "number" ? Number(value) : param.kind === "boolean" ? value === "true" : value;
+  }
+  return told;
+}
+
+/** A field for each thing an operation is told, made from what it declares. */
+export function ParamFields({ params, values, onChange }: { params: Param[]; values: Record<string, string>; onChange: (values: Record<string, string>) => void }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {params.map((param) => (
+        <Field key={param.key} label={param.label || param.key} hint={param.default !== null && param.default !== undefined ? t("ext.defaultIs", { value: String(param.default) }) : undefined}>
+          {param.kind === "choice" || param.kind === "boolean" ? (
+            <Select
+              value={values[param.key] ?? ""}
+              onChange={(value) => onChange({ ...values, [param.key]: value })}
+              options={[...(param.required ? [] : [{ value: "", label: "—" }]), ...(param.kind === "boolean" ? ["true", "false"] : param.choices).map((value) => ({ value, label: param.kind === "boolean" ? t(value === "true" ? "common.yes" : "common.no") : value }))]}
+            />
+          ) : (
+            <TextInput value={values[param.key] ?? ""} onChange={(value) => onChange({ ...values, [param.key]: value })} required={param.required} />
+          )}
+        </Field>
+      ))}
+    </>
+  );
+}
+
 interface Offer extends ModuleOperation {
   extension: string;
   extension_name: string;
@@ -467,15 +500,6 @@ export function ModuleOperations({ node, onAsked }: { node: { id: string }; onAs
   const operation = operations.find((candidate) => candidate.capability === chosen) ?? operations[0];
   if (!operation) return null;
   const ready = operation.machine_state === "ready";
-  const params = () => {
-    const told: Record<string, unknown> = {};
-    for (const param of operation.params) {
-      const value = values[param.key];
-      if (value === undefined || value === "") continue;
-      told[param.key] = param.kind === "number" ? Number(value) : param.kind === "boolean" ? value === "true" : value;
-    }
-    return told;
-  };
   return (
     <section className="card" data-testid="module-operations">
       <h2>{t("ext.onNode")}</h2>
@@ -483,7 +507,7 @@ export function ModuleOperations({ node, onAsked }: { node: { id: string }; onAs
         onSubmit={async (event) => {
           event.preventDefault();
           await run(async () => {
-            const made = await post<{ operation: Operation }>(`/api/v1/nodes/${node.id}/operations`, { kind: "extension", operation: operation.capability, params: params(), purpose });
+            const made = await post<{ operation: Operation }>(`/api/v1/nodes/${node.id}/operations`, { kind: "extension", operation: operation.capability, params: paramsOf(operation, values), purpose });
             setAsked(made.operation);
             onAsked();
           });
@@ -500,19 +524,7 @@ export function ModuleOperations({ node, onAsked }: { node: { id: string }; onAs
             options={operations.map((candidate) => ({ value: candidate.capability, label: `${candidate.name} — ${candidate.extension_name}` }))}
           />
         </Field>
-        {operation.params.map((param) => (
-          <Field key={param.key} label={param.label || param.key} hint={param.default !== null && param.default !== undefined ? t("ext.defaultIs", { value: String(param.default) }) : undefined}>
-            {param.kind === "choice" || param.kind === "boolean" ? (
-              <Select
-                value={values[param.key] ?? ""}
-                onChange={(value) => setValues({ ...values, [param.key]: value })}
-                options={[...(param.required ? [] : [{ value: "", label: "—" }]), ...(param.kind === "boolean" ? ["true", "false"] : param.choices).map((value) => ({ value, label: param.kind === "boolean" ? t(value === "true" ? "common.yes" : "common.no") : value }))]}
-              />
-            ) : (
-              <TextInput value={values[param.key] ?? ""} onChange={(value) => setValues({ ...values, [param.key]: value })} required={param.required} />
-            )}
-          </Field>
-        ))}
+        <ParamFields params={operation.params} values={values} onChange={setValues} />
         <Field label={t("op.purpose")} hint={operation.can === "approval" ? t("op.purposeWaits") : undefined}>
           <TextInput value={purpose} onChange={setPurpose} />
         </Field>

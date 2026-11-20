@@ -8,6 +8,7 @@ import { label, useI18n } from "../i18n";
 import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Loading, Tabs, TextInput, Time, useAction, useLoad } from "../ui";
 import { Agents, Backups } from "./fleet";
 import { EventTable } from "./tree";
+import { ServicesAdmin } from "./automation";
 import { ExtensionsAdmin } from "./extensions";
 import { AlertSources, PacksAdmin } from "./map";
 
@@ -28,7 +29,7 @@ interface Account {
 export function AdminPage({ session, path }: { session: Session; path: string }) {
   const { t } = useI18n();
   const tab = path.split("/")[2] ?? "accounts";
-  const tabs = ["accounts", "invites", "agents", "packs", "extensions", "alerts", "backups", "settings", "events", "health"].map((id) => ({
+  const tabs = ["accounts", "invites", "services", "agents", "packs", "extensions", "alerts", "backups", "settings", "events", "health"].map((id) => ({
     id,
     label: t(`admin.tab.${id}`),
     to: id === "accounts" ? "/admin" : `/admin/${id}`,
@@ -43,6 +44,7 @@ export function AdminPage({ session, path }: { session: Session; path: string })
       {tab === "agents" && <Agents />}
       {tab === "packs" && <PacksAdmin />}
       {tab === "extensions" && <ExtensionsAdmin />}
+      {tab === "services" && <ServicesAdmin />}
       {tab === "alerts" && <AlertSources />}
       {tab === "backups" && <Backups />}
       {tab === "settings" && <Settings />}

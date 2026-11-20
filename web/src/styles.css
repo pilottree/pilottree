@@ -717,15 +717,22 @@ textarea {
   background: #e0e7ff;
   color: #3730a3;
 }
+.badge.batch-done,
+.badge.member-done,
 .badge.ext-ready {
   background: #dcfce7;
   color: #166534;
 }
+.badge.batch-first,
+.badge.batch-running,
+.badge.member-asked,
 .badge.ext-waiting,
 .badge.ext-fetching {
   background: #e0e7ff;
   color: #3730a3;
 }
+.badge.batch-failed,
+.badge.member-failed,
 .badge.ext-refused,
 .badge.ext-failed,
 .badge.session-failed,

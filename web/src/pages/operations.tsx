@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { del, get, patch, post, put } from "../api";
 import { label, useI18n } from "../i18n";
+import { DeployGroups, DeployWindows } from "./deploys";
 import { ModuleOperations } from "./extensions";
 import {
   Button,
@@ -294,6 +295,9 @@ export function ApprovalsPage() {
   return (
     <div className="narrow">
       <h1>{t("approval.title")}</h1>
+      <p>
+        <Link to="/batches">{t("batch.link")}</Link>
+      </p>
       {mine.length === 0 && <p className="muted">{t("approval.none")}</p>}
       {mine.map((op) => (
         <Request key={op.id} op={op} onChanged={queue.reload} />
@@ -1052,6 +1056,8 @@ export function DeployTab({ node }: { node: { id: string; name?: string } }) {
           </table>
         )}
       </section>
+      <DeployWindows node={node} />
+      <DeployGroups node={node} />
       {defining && <DefinitionEditor node={node} initial={definition} onClose={() => setDefining(false)} onSaved={shown.reload} />}
     </>
   );
