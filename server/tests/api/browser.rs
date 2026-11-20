@@ -49,6 +49,9 @@ struct Played {
     /// How many people the screen says are connected to it.
     watching: u64,
     asked_who_watches: u32,
+    /// How many more times a browser's screen is not there yet: a
+    /// container runs before what is in it does.
+    not_yet: u32,
     /// Whether the browsers have a control channel at all.
     no_control: bool,
     /// The pages of each browser: what it is called, its title, its address.
@@ -404,6 +407,10 @@ impl Host {
                             Down::BrowserTunnel { tunnel, browser, to } => {
                                 let running = played(&playing).specs.iter().any(|spec| spec.id == browser && spec.run);
                                 let port = match to {
+                                    BrowserPort::Screen if played(&playing).not_yet > 0 => {
+                                        played(&playing).not_yet -= 1;
+                                        None
+                                    }
                                     BrowserPort::Screen => Some(screen_port),
                                     BrowserPort::Control if played(&playing).no_control => None,
                                     BrowserPort::Control => Some(control_port),
@@ -722,7 +729,11 @@ async fn a_browser_is_made_for_its_owner_opened_once_and_shown_to_nobody_else() 
     assert_eq!(status, 403);
 
     // Bob's is his own: another browser, another secret, another cookie.
+    // (Its container runs a moment before what is in it answers: he is
+    // not sent there until it does.)
+    played(&host.shared).not_yet = 3;
     let (bobs, _) = opened(&app, &mut bob, false).await;
+    assert_eq!(played(&host.shared).not_yet, 0);
     let his = host.spec("bob").unwrap();
     assert_ne!(his.id, spec.id);
     assert_ne!(his.secret, spec.secret);

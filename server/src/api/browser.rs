@@ -183,7 +183,17 @@ async fn running(state: &AppState, me: &Principal, now: OffsetDateTime) -> ApiRe
             row.get::<String, _>("desired").as_str(),
             row.get::<String, _>("state").as_str(),
         ) {
-            ("running", "running") => return Ok((id, agent)),
+            ("running", "running") => {
+                // The container runs; what is in it may still be starting.
+                let left = START_WAIT.saturating_sub(started.elapsed());
+                if browser::answers(state, agent, id, left).await {
+                    return Ok((id, agent));
+                }
+                return Err(ApiError::conflict(
+                    "browser_slow",
+                    "the browser has started but does not answer yet; try again in a moment",
+                ));
+            }
             ("running", "failed") => {
                 return Err(ApiError::conflict(
                     "browser_failed",
@@ -419,8 +429,19 @@ pub async fn visit(
         ));
     }
     let (id, agent) = running(&state, &me, meta.now).await?;
+    // Its screen answers; the browser itself may be a moment behind.
     let opened = async {
-        let mut cdp = Cdp::connect(&state, agent, id).await?;
+        let mut tried = 0;
+        let mut cdp = loop {
+            match Cdp::connect(&state, agent, id).await {
+                Ok(cdp) => break cdp,
+                Err(why) if tried >= 5 => return Err(why),
+                Err(_) => {
+                    tried += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        };
         act::open_tab(&mut cdp, &url).await
     };
     opened.await.map_err(|why| {

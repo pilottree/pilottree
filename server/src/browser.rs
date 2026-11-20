@@ -206,14 +206,18 @@ pub async fn start(
             (id, host.agent, host.node, "new".to_owned())
         }
     };
+    // What the machine last said of it was said before this was asked:
+    // unless it was already to run, it is not running until the machine
+    // says so again.
     sqlx::query(
         "UPDATE browser_instance SET desired = 'running', asked_at = $2, last_used_at = $2,
-             detail = CASE WHEN state = 'failed' THEN '' ELSE detail END,
-             state = CASE WHEN state = 'failed' THEN 'stopped' ELSE state END
+             detail = CASE WHEN $3 AND state <> 'failed' THEN detail ELSE '' END,
+             state = CASE WHEN $3 AND state <> 'failed' THEN state ELSE 'stopped' END
          WHERE id = $1",
     )
     .bind(id)
     .bind(now)
+    .bind(was == "running")
     .execute(&mut *tx)
     .await?;
     if was != "running" {
@@ -244,7 +248,8 @@ pub async fn stop(
 ) -> ApiResult<()> {
     let id: Uuid = row.get("id");
     let stopped = sqlx::query(
-        "UPDATE browser_instance SET desired = 'stopped', lets_ai = false, stopped_at = $2, stop_reason = $3
+        "UPDATE browser_instance SET desired = 'stopped', state = 'stopped', lets_ai = false,
+             stopped_at = $2, stop_reason = $3
          WHERE id = $1 AND desired = 'running'",
     )
     .bind(id)
@@ -462,6 +467,36 @@ pub async fn used(conn: &mut PgConnection, id: Uuid, now: OffsetDateTime) -> Api
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// Waits until a browser that runs answers at its screen. A container
+/// that has started has not yet started what is in it: whoever is sent
+/// to it before that is shown that it cannot be reached.
+pub async fn answers(
+    state: &AppState,
+    agent: Uuid,
+    id: Uuid,
+    patience: std::time::Duration,
+) -> bool {
+    let started = Instant::now();
+    loop {
+        let opening = tunnel::open(state, agent, |tunnel| Down::BrowserTunnel {
+            tunnel,
+            browser: id,
+            to: BrowserPort::Screen,
+        });
+        if let Some(Tunnel { near, .. }) = opening.await {
+            let asked = tunnel::get(near, "/", &[("host", "localhost")], 16 * 1024 * 1024);
+            let answered = tokio::time::timeout(std::time::Duration::from_secs(10), asked).await;
+            if matches!(answered, Ok(Ok(_))) {
+                return true;
+            }
+        }
+        if started.elapsed() >= patience {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }
 
 /// Whether anyone is connected to a browser's screen, as the browser's

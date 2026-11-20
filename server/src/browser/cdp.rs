@@ -245,14 +245,21 @@ pub fn watch(state: &AppState, browser: Uuid, agent: Uuid) {
 /// up, stops, or cannot be reached.
 async fn listen(state: &AppState, browser: Uuid, agent: Uuid) -> Result<(), String> {
     let mut cdp = Cdp::connect(state, agent, browser).await?;
+    // Where each page was last seen to be. What is open as listening
+    // begins is where the browser is, not somewhere it went just now: a
+    // connection made again must not record every open page again.
+    let mut at: HashMap<String, String> = cdp
+        .pages()
+        .await?
+        .into_iter()
+        .filter_map(|(id, _, url)| Some((id, super::address(&url)?)))
+        .collect();
     cdp.call(
         None,
         "Target.setDiscoverTargets",
         json!({ "discover": true }),
     )
     .await?;
-    // Where each page was last seen to be.
-    let mut at: HashMap<String, String> = HashMap::new();
     let mut quiet = 0u32;
     loop {
         let Some(event) = cdp.event(Duration::from_secs(30)).await? else {
