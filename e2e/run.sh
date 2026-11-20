@@ -422,7 +422,8 @@ conf=/etc/pilottree/agent.toml
 grep -q '^browser = false' "$conf" && grep -q '^image = ""' "$conf" && grep -q '^network = ""' "$conf"
 sed -i 's|^browser = false|browser = true|; s|^image = ""|image = "localhost/pilottree-browser:standin"|; s|^network = ""|network = "none"|' "$conf"
 # How this image is connected to from inside (the real one has socat).
-printf 'connect = ["/bin/nc", "127.0.0.1", "{port}"]\n' >> "$conf"
+sed -i 's|^screen = "1280x720@30"$|&\nconnect = ["/bin/nc", "127.0.0.1", "{port}"]|' "$conf"
+grep -q '^connect = ' "$conf"
 systemctl restart pilottree-agent
 SETUP
 browser browser
