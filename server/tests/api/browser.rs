@@ -76,6 +76,8 @@ struct Host {
     shared: Shared,
     /// What its browsers say by themselves on the control channel.
     events: broadcast::Sender<(Uuid, Value)>,
+    /// What the machine says by itself.
+    say: mpsc::Sender<Up>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -354,8 +356,9 @@ impl Host {
         tokio::spawn(control(controls, Arc::clone(&shared), events.clone()));
 
         let playing = Arc::clone(&shared);
+        let (out, mut outbound) = mpsc::channel::<Up>(256);
+        let say = out.clone();
         let task = tokio::spawn(async move {
-            let (out, mut outbound) = mpsc::channel::<Up>(256);
             let mut tunnels: HashMap<Uuid, mpsc::Sender<Vec<u8>>> = HashMap::new();
             let mut beat = tokio::time::interval(StdDuration::from_secs(5));
             let mut seq = 0;
@@ -472,6 +475,7 @@ impl Host {
             agent,
             shared,
             events,
+            say,
             task,
         }
     }
@@ -1542,6 +1546,46 @@ async fn a_sessions_ai_acts_in_its_owners_browser_once_let_in_and_asks_where_it_
         host.done(),
         [format!("{his}: new page https://example.org/bob")]
     );
+
+    // A browser that ended by itself — its machine says so — is not acted
+    // in, let in or not; it is when its machine says it runs again.
+    let ended = |state| Up::Browsers {
+        browsers: vec![BrowserState {
+            id: hers,
+            state,
+            error: String::new(),
+            port: 52000,
+        }],
+    };
+    host.say.send(ended(BrowserRun::Stopped)).await.unwrap();
+    eventually(&mut ann, "/api/v1/browser", |reply| {
+        reply["browser"]["state"] != "running"
+    })
+    .await;
+    assert_eq!(
+        ann.get("/api/v1/browser").await.ok()["browser"]["lets_ai"],
+        true
+    );
+    host.done();
+    says(
+        &mut screen,
+        "mcp browser_read {}",
+        "Your owner's browser is not running",
+    )
+    .await;
+    says(
+        &mut screen,
+        "mcp browser_press {\"key\":\"Enter\"}",
+        "Your owner's browser is not running",
+    )
+    .await;
+    assert!(host.done().is_empty());
+    host.say.send(ended(BrowserRun::Running)).await.unwrap();
+    eventually(&mut ann, "/api/v1/browser", |reply| {
+        reply["browser"]["state"] == "running"
+    })
+    .await;
+    says(&mut screen, "mcp browser_read {}", "Your domains").await;
 
     // Kept out again, and out when the browser stops.
     let before = app.events().await;
