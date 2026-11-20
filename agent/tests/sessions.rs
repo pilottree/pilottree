@@ -144,6 +144,49 @@ async fn sessions_come_back_after_a_restart_with_their_conversation_and_without_
 }
 
 #[tokio::test]
+async fn an_agent_started_again_knows_what_its_sessions_were_doing() {
+    // The agent is replaced or restarted; the sessions go on in their
+    // own tmux, and say nothing until something happens in them.
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let spec = machine.spec("bob");
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+    let known = |machine: &Machine| {
+        machine.state(id).is_some_and(|status| {
+            matches!(
+                status.state.as_str(),
+                "idle" | "running" | "waiting_approval"
+            )
+        })
+    };
+
+    machine.halt();
+    assert!(machine.tmux_alive(id));
+    machine.boot();
+    machine.connect().await;
+    machine.until("the session is seen again", known).await;
+    assert_eq!(
+        machine.state(id).unwrap().state,
+        "idle",
+        "a session that waits for input looks busy after the agent was started again"
+    );
+
+    // And one in the middle of something is still in the middle of it.
+    machine.say(id, "waiting_approval");
+    machine.in_state(id, "waiting_approval").await;
+    machine.halt();
+    machine.boot();
+    machine.connect().await;
+    machine.until("the session is seen again", known).await;
+    assert_eq!(machine.state(id).unwrap().state, "waiting_approval");
+    machine.say(id, "idle");
+    machine.in_state(id, "idle").await;
+    assert!(machine.tmux_alive(id));
+}
+
+#[tokio::test]
 async fn two_sessions_share_no_port_no_directory_and_no_database() {
     let mut machine = Machine::new();
     machine.connect().await;

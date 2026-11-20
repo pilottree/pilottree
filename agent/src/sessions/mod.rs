@@ -189,6 +189,11 @@ struct Entry {
     settled: Option<u32>,
     /// How many turns its conversation has had.
     turns: u32,
+    /// What its runtime last said it was doing. A session goes on while
+    /// the agent is started again, and says nothing until something
+    /// happens in it: without this, one that waits for input would look
+    /// busy for as long as nobody types.
+    said: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1079,6 +1084,7 @@ impl Inner {
             live.reported = reports.then(|| "idle".to_owned());
             live.activity_at = Some(OffsetDateTime::now_utc());
         });
+        self.edit(id, |entry| entry.said = reports.then(|| "idle".to_owned()));
         tracing::info!(session = %id, user = %user.name, "a session was started");
         Ok(())
     }
@@ -1438,6 +1444,13 @@ impl Inner {
             live.reported = Some(report.state.clone());
             live.activity_at = Some(OffsetDateTime::now_utc());
         });
+        let kept = locked(&self.book)
+            .sessions
+            .get(&id)
+            .is_some_and(|entry| entry.said.as_deref() == Some(report.state.as_str()));
+        if !kept {
+            self.edit(id, |entry| entry.said = Some(report.state.clone()));
+        }
         self.report().await;
     }
 
@@ -1455,7 +1468,11 @@ impl Inner {
                 } else if now.failed.is_some() {
                     "failed"
                 } else if now.alive {
-                    now.reported.as_deref().unwrap_or("running")
+                    // What it said to this agent, or to the one before it.
+                    now.reported
+                        .as_deref()
+                        .or(entry.said.as_deref())
+                        .unwrap_or("running")
                 } else if entry.settled == Some(entry.spec.attempt) {
                     "ended"
                 } else {
