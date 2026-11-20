@@ -31,6 +31,10 @@ services:
       # own, never the console's. Naming it switches previews on.
       PILOTTREE_PREVIEW_URL: ${PILOTTREE_PREVIEW_URL:-}
       PILOTTREE_PREVIEW_LISTEN: ${PILOTTREE_PREVIEW_LISTEN:-}
+      # Optional: where people's own browsers are shown — another address
+      # of its own. Naming it lets browsers be switched on (docs/INSTALL.md).
+      PILOTTREE_BROWSER_URL: ${PILOTTREE_BROWSER_URL:-}
+      PILOTTREE_BROWSER_LISTEN: ${PILOTTREE_BROWSER_LISTEN:-}
     secrets:
       - database_url
       - backup_passphrase
@@ -46,6 +50,8 @@ services:
       # Previews, when they are switched on: the reverse proxy sends the
       # preview address here. Until a place is named, any free local port.
       - "${PILOTTREE_PREVIEW_BIND:-127.0.0.1:}:8081"
+      # Browsers, likewise.
+      - "${PILOTTREE_BROWSER_BIND:-127.0.0.1:}:8082"
     depends_on:
       db:
         condition: service_healthy

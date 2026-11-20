@@ -1,0 +1,13 @@
+#!/bin/sh
+# Starts Chromium for PilotTree: with a control channel on a port inside
+# the container, and on the page the agent named. Everything neko's own
+# configuration passes comes after.
+set -eu
+profile=/home/neko/.config/chromium
+# A browser that was stopped without being asked leaves a note in its
+# profile that it is running, and would not start past it.
+rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
+if [ -n "${PT_BROWSER_HOME:-}" ]; then
+    exec /usr/bin/chromium --remote-debugging-port="${PT_BROWSER_CONTROL_PORT:-9222}" "$@" "$PT_BROWSER_HOME"
+fi
+exec /usr/bin/chromium --remote-debugging-port="${PT_BROWSER_CONTROL_PORT:-9222}" "$@"
