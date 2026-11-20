@@ -26,6 +26,10 @@ pt-agent — PilotTree's agent
   pt-agent resume                          Lift that stop
   pt-agent helper --socket PATH            The privileged helper sessions need (root;
                                            started by its own service)
+  pt-agent runtime-hooks KIND              Print the file that sets up a kind of AI
+                                           runtime for the whole machine, where that
+                                           is how it is set up (codex), and say
+                                           where it goes
   pt-agent uninstall [--purge]             Remove the service and the program (root)
   pt-agent version
 
@@ -243,6 +247,22 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
                 } else {
                     "no stop was set on this machine"
                 }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("runtime-hooks") => {
+            let kind = args.get(1).map_or("", String::as_str);
+            let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+            let file = pilottree_agent::sessions::runtime::adapter(kind)
+                .and_then(|adapter| adapter.machine_file(&exe));
+            let Some((place, content)) = file else {
+                return Err(format!(
+                    "`{kind}` is not a kind of runtime that is set up for the whole machine"
+                ));
+            };
+            print!("{content}");
+            eprintln!(
+                "pt-agent: this goes in {place} (as root). If a file is there already, add these to it."
             );
             Ok(ExitCode::SUCCESS)
         }

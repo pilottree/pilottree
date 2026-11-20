@@ -103,6 +103,38 @@ pub trait Adapter: Sync {
     fn heard(&self, _input: &str) -> Option<Heard> {
         None
     }
+    /// What the command prints for a decision when the runtime's answer
+    /// depends on what it was asked — `input` is what the runtime handed
+    /// the command. As [`Adapter::tool_answer`] unless a runtime needs more.
+    fn tool_answer_to(&self, _input: &str, gate: Gate, reason: &str) -> String {
+        self.tool_answer(gate, reason)
+    }
+    /// What the command it runs when something happens prints, where the
+    /// runtime wants something printed whatever happened.
+    fn said_after(&self, _input: &str) -> &'static str {
+        ""
+    }
+    /// What the session is doing, for something the runtime says that is
+    /// no part of a turn's record.
+    fn state_only(&self, _input: &str) -> Option<&'static str> {
+        None
+    }
+    /// Whether the decision just printed leaves the person at the
+    /// terminal being asked.
+    fn asks_person(&self, _input: &str, _gate: Gate) -> bool {
+        false
+    }
+    /// Whether its commands are set up once for the whole machine rather
+    /// than for each session: then they are also run where there is no
+    /// session, and must stay out of the way there.
+    fn machine_wide(&self) -> bool {
+        false
+    }
+    /// The file that sets those commands up, and where whoever looks
+    /// after the machine puts it.
+    fn machine_file(&self, _exe: &Path) -> Option<(&'static str, String)> {
+        None
+    }
 }
 
 /// The command a runtime runs to report a state, as `sh -c` takes it.
@@ -454,6 +486,334 @@ impl Adapter for ClaudeCode {
     }
 }
 
+struct Codex;
+
+/// Where a machine's own hooks for the runtime are: set up by whoever
+/// looks after the machine, and run without anyone being asked to trust
+/// them ("managed" hooks, the hooks page).
+const CODEX_HOOKS: &str = "/etc/codex/hooks.json";
+
+/// One use of a tool, from what the runtime hands the command it runs
+/// after one (the hooks page, "PostToolUse", read 2026-11-20). Only what
+/// that page says is relied on: the tool's name, `tool_input.command` for
+/// a command and for a patch, and that `tool_response` is there. Whether
+/// a command succeeded is not said in a way that page documents, so it is
+/// not guessed.
+fn codex_step(said: &Value) -> Step {
+    let tool = said["tool_name"].as_str().unwrap_or_default();
+    let input = &said["tool_input"];
+    let response = &said["tool_response"];
+    let compact = |value: &Value| match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => clip(&other.to_string(), 500).to_owned(),
+    };
+    let command = match &input["command"] {
+        Value::Array(words) => words
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => compact(other),
+    };
+    let mut step = Step {
+        tool: tool.to_owned(),
+        ..Step::default()
+    };
+    let kind = match tool {
+        "Bash" => {
+            step.target = command;
+            step.output = compact(response);
+            "command"
+        }
+        "apply_patch" => {
+            // The patch itself is the change, which the turn's commit
+            // records; how a patch names its files is not something that
+            // page documents, so what the runtime answered is kept and
+            // nothing is read out of the patch.
+            step.output = compact(response);
+            "edit"
+        }
+        _ => {
+            if let Some(own) = tool.strip_prefix(&format!("mcp__{MCP_SERVER}__")) {
+                step.target = format!("{own} {}", clip(&input.to_string(), 500))
+                    .trim_end()
+                    .to_owned();
+                step.output = compact(response);
+                "remote"
+            } else {
+                step.target = if input.is_null() {
+                    String::new()
+                } else {
+                    clip(&input.to_string(), 500).to_owned()
+                };
+                "other"
+            }
+        }
+    };
+    kind.clone_into(&mut step.kind);
+    step
+}
+
+/// A text as TOML writes one.
+fn toml_text(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+impl Adapter for Codex {
+    fn key(&self) -> &'static str {
+        "codex"
+    }
+
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn reports_state(&self) -> bool {
+        true
+    }
+
+    /// The hooks page, "Tool coverage": a command arrives as `Bash`, a
+    /// patch as `apply_patch`.
+    fn tool_class(&self, tool: &str) -> ToolClass {
+        match tool {
+            "Bash" => ToolClass::Shell,
+            "apply_patch" | "Edit" | "Write" => ToolClass::Files,
+            _ => ToolClass::Other,
+        }
+    }
+
+    fn tool_asked(&self, input: &str) -> Option<String> {
+        let input: Value = serde_json::from_str(input).ok()?;
+        input["tool_name"].as_str().map(str::to_owned)
+    }
+
+    /// Before a tool is used (`PreToolUse`) a hook can stop it and
+    /// nothing more: `"ask"` is "parsed but not supported yet", and the
+    /// tool goes ahead. So where the project has a person asked, nothing
+    /// is said here — the session was started so that the runtime itself
+    /// asks before anything that changes something (see [`Self::plan`]).
+    fn tool_answer(&self, gate: Gate, reason: &str) -> String {
+        match gate {
+            Gate::Allow | Gate::Ask => String::new(),
+            Gate::Deny => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            })
+            .to_string(),
+        }
+    }
+
+    /// When the runtime is about to ask the person (`PermissionRequest`,
+    /// which "runs only when Codex would otherwise ask for approval"):
+    /// where the project lets the AI go ahead, it goes ahead; where it
+    /// has a person asked, nothing is said and the runtime asks; where it
+    /// does not allow it, it is refused.
+    fn tool_answer_to(&self, input: &str, gate: Gate, reason: &str) -> String {
+        let asked: Value = serde_json::from_str(input).unwrap_or_default();
+        if asked["hook_event_name"] != "PermissionRequest" {
+            return self.tool_answer(gate, reason);
+        }
+        let decision = match gate {
+            Gate::Ask => return String::new(),
+            Gate::Allow => json!({ "behavior": "allow" }),
+            Gate::Deny => json!({ "behavior": "deny", "message": reason }),
+        };
+        json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
+            .to_string()
+    }
+
+    fn asks_person(&self, input: &str, gate: Gate) -> bool {
+        gate == Gate::Ask
+            && serde_json::from_str::<Value>(input)
+                .is_ok_and(|asked| asked["hook_event_name"] == "PermissionRequest")
+    }
+
+    /// The hooks page: `SessionStart`'s output "is added as extra
+    /// developer context", as plain text or as `additionalContext`.
+    fn told_at_start(&self, context: &str) -> String {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": clip(context, pilottree_proto::session::MAX_CONTEXT),
+            }
+        })
+        .to_string()
+    }
+
+    /// The hooks page, read 2026-11-20: `SessionStart` (with `source`),
+    /// `UserPromptSubmit` (`prompt`), `PostToolUse`, `Stop`
+    /// (`last_assistant_message`, which may be null), `SessionEnd`; every
+    /// one carries `model`. There is no event for a tool that failed, and
+    /// none that says the runtime could not go on.
+    fn heard(&self, input: &str) -> Option<Heard> {
+        let said: Value = serde_json::from_str(input).ok()?;
+        let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+        let (event, state, wait) = match said["hook_event_name"].as_str()? {
+            "SessionStart" => {
+                let waits = said["source"].as_str() != Some("compact");
+                let event = Event::Started {
+                    model: text("model"),
+                };
+                (event, waits.then_some("idle"), true)
+            }
+            "UserPromptSubmit" => {
+                let event = Event::Prompt {
+                    text: text("prompt"),
+                };
+                (event, Some("running"), true)
+            }
+            "PostToolUse" => {
+                let step = codex_step(&said);
+                (Event::Step { step }, Some("running"), false)
+            }
+            "Stop" => {
+                let event = Event::Stop {
+                    said: text("last_assistant_message"),
+                };
+                (event, Some("idle"), false)
+            }
+            "SessionEnd" => (Event::Ended, None, false),
+            _ => return None,
+        };
+        Some(Heard { event, state, wait })
+    }
+
+    /// `Stop` "must emit JSON": an empty object decides nothing.
+    fn said_after(&self, input: &str) -> &'static str {
+        match serde_json::from_str::<Value>(input) {
+            Ok(said) if said["hook_event_name"] == "Stop" => "{}",
+            _ => "",
+        }
+    }
+
+    /// `Interrupt`: the person stopped the turn. It waits for input
+    /// again; the turn is closed as interrupted, as for any runtime.
+    fn state_only(&self, input: &str) -> Option<&'static str> {
+        match serde_json::from_str::<Value>(input) {
+            Ok(said) if said["hook_event_name"] == "Interrupt" => Some("idle"),
+            _ => None,
+        }
+    }
+
+    fn machine_wide(&self) -> bool {
+        true
+    }
+
+    /// The hooks page: hooks in `/etc/codex/hooks.json` are the machine's
+    /// own, "trusted by policy"; a person's or a project's must be
+    /// reviewed in the runtime before they run and are skipped until
+    /// then. PilotTree's are the machine's: nobody's home is written to,
+    /// and no session is started with trust switched off. `SessionEnd`
+    /// and `Interrupt` allow three seconds at most.
+    fn machine_file(&self, exe: &Path) -> Option<(&'static str, String)> {
+        let run = |what: &str, timeout: u32| json!({ "type": "command", "command": format!("'{}' hook {what} codex", exe.display()), "timeout": timeout });
+        let told = |timeout: u32| json!([{ "hooks": [run("event", timeout)] }]);
+        let asked = json!([{ "matcher": "*", "hooks": [run("tool", 20)] }]);
+        let hooks = json!({
+            "hooks": {
+                "SessionStart": told(15),
+                "UserPromptSubmit": told(15),
+                "PreToolUse": asked,
+                "PermissionRequest": asked,
+                "PostToolUse": [{ "matcher": "*", "hooks": [run("event", 15)] }],
+                "Stop": told(15),
+                "Interrupt": told(3),
+                "SessionEnd": told(3),
+            }
+        });
+        let text = serde_json::to_string_pretty(&hooks).expect("always serialisable");
+        Some((CODEX_HOOKS, format!("{text}\n")))
+    }
+
+    /// As documented at learn.chatgpt.com/docs (the command-line
+    /// reference, hooks, MCP, approvals and security, configuration),
+    /// read 2026-11-20:
+    ///
+    /// - A conversation cannot be started under an id of the caller's
+    ///   choosing. Each session has a working directory of its own, and
+    ///   `codex resume --last` takes up "the most recent chat from the
+    ///   current working directory" — so that is how one is resumed, once
+    ///   the runtime has been started in it at all.
+    /// - `--sandbox read-only --ask-for-approval on-request`: the runtime
+    ///   asks before anything that changes something, and what PilotTree
+    ///   says to that is the project's policy at that moment
+    ///   ([`Self::tool_answer_to`]). Started any other way, a hook could
+    ///   not make it ask.
+    /// - `-c key=value` sets a configuration key for one run, the value
+    ///   written as TOML; `mcp_servers.<name>` takes `command`, `args`
+    ///   and `env_vars`, "environment variables to allow and forward" —
+    ///   what tells PilotTree's tools which session they are in is passed
+    ///   on by name and written nowhere.
+    ///
+    /// Nothing is started unless the machine's own hooks file names
+    /// PilotTree's hooks: without them nothing the AI did would be
+    /// recorded or held to the project's policy.
+    fn plan(&self, context: &Context<'_>) -> Plan {
+        let marker = context
+            .home
+            .join(".pilottree-codex")
+            .join(format!("{}.started", context.conversation));
+        let script = format!(
+            "marker=$1; shift\n\
+             if ! grep -qs 'hook event codex' {CODEX_HOOKS}; then\n\
+             \x20 echo \"PilotTree: this machine is not set up for Codex.\"\n\
+             \x20 echo \"{CODEX_HOOKS} does not name PilotTree's hooks, so nothing the\"\n\
+             \x20 echo \"AI did here would be recorded or held to the project's policy.\"\n\
+             \x20 echo \"Whoever looks after the machine runs, as root:\"\n\
+             \x20 echo \"  pt-agent runtime-hooks codex > {CODEX_HOOKS}\"\n\
+             \x20 echo \"This is a shell instead. Once that is put right, stop the session\"\n\
+             \x20 echo \"and start it again.\"\n\
+             \x20 exec \"${{SHELL:-/bin/sh}}\"\n\
+             fi\n\
+             mkdir -p \"$(dirname \"$marker\")\" && : > \"$marker\"\n\
+             exec \"$@\"\n"
+        );
+        let forwarded = [
+            super::launch::ENV_SESSION,
+            super::launch::ENV_HOOK_SOCKET,
+            super::launch::ENV_HOOK_TOKEN,
+        ]
+        .map(toml_text)
+        .join(", ");
+        let server = format!("mcp_servers.{MCP_SERVER}");
+        let argv = |more: &[&str]| {
+            let mut argv = vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                script.clone(),
+                "pilottree-codex".to_owned(),
+                marker.to_string_lossy().into_owned(),
+                "codex".to_owned(),
+                "--sandbox".to_owned(),
+                "read-only".to_owned(),
+                "--ask-for-approval".to_owned(),
+                "on-request".to_owned(),
+                "-c".to_owned(),
+                format!(
+                    "{server}.command={}",
+                    toml_text(&context.exe.to_string_lossy())
+                ),
+                "-c".to_owned(),
+                format!("{server}.args=[\"mcp\"]"),
+                "-c".to_owned(),
+                format!("{server}.env_vars=[{forwarded}]"),
+            ];
+            argv.extend(more.iter().map(|&word| word.to_owned()));
+            argv
+        };
+        Plan {
+            start: argv(&[]),
+            resume: argv(&["resume", "--last"]),
+            resume_if: Some(marker),
+            files: Vec::new(),
+        }
+    }
+}
+
 /// A plain shell: a session without an AI.
 struct Shell;
 
@@ -545,6 +905,7 @@ impl Adapter for Fake {
 pub fn adapter(key: &str) -> Option<&'static dyn Adapter> {
     match key {
         "claude-code" => Some(&ClaudeCode),
+        "codex" => Some(&Codex),
         "shell" => Some(&Shell),
         "fake" => Some(&Fake),
         _ => None,
@@ -903,9 +1264,317 @@ mod tests {
         assert_eq!(server["env"]["PILOTTREE_SESSION"], "${PILOTTREE_SESSION}");
     }
 
+    // ───────────────────────── a second kind of AI runtime ─────────────────────────
+
+    #[test]
+    fn a_second_runtime_is_started_so_that_it_asks_and_is_taken_up_again_where_it_was() {
+        let codex = adapter("codex").unwrap();
+        let plan = codex.plan(&context(Path::new("/run/x")));
+        // Through a few lines of shell that refuse to start it on a machine
+        // that is not set up for it, and note that it was started.
+        assert_eq!(plan.start[..2], ["/bin/sh", "-c"]);
+        assert!(plan.start[2].contains("grep -qs 'hook event codex' /etc/codex/hooks.json"));
+        let marker = "/home/pt-alice/.pilottree-codex/0b0e7b8e-1111-4222-8333-444455556666.started";
+        assert_eq!(plan.start[4], marker);
+        assert_eq!(plan.resume_if.as_deref(), Some(Path::new(marker)));
+        let runtime = &plan.start[5..];
+        assert_eq!(
+            runtime,
+            [
+                "codex",
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "on-request",
+                "-c",
+                "mcp_servers.pilottree.command=\"/usr/local/bin/pt-agent\"",
+                "-c",
+                "mcp_servers.pilottree.args=[\"mcp\"]",
+                "-c",
+                "mcp_servers.pilottree.env_vars=[\"PILOTTREE_SESSION\", \"PILOTTREE_HOOK_SOCKET\", \"PILOTTREE_HOOK_TOKEN\"]",
+            ]
+        );
+        // Taken up again: the most recent conversation of this working directory.
+        assert_eq!(plan.resume[..plan.start.len()], plan.start[..]);
+        assert_eq!(plan.resume[plan.start.len()..], ["resume", "--last"]);
+        // Nothing of the session is written to a file: nothing secret could be.
+        assert!(plan.files.is_empty());
+        // A path with a quote in it is still one value.
+        assert_eq!(toml_text("/opt/a \"b\"\\c"), "\"/opt/a \\\"b\\\"\\\\c\"");
+
+        // On a machine that is not set up for it, nothing is started: the
+        // person is told why and given a shell.
+        let dir = std::env::temp_dir().join(format!("pt-codex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let marker = dir.join("m/x.started");
+        let out = std::process::Command::new(&plan.start[0])
+            .args(&plan.start[1..4])
+            .arg(&marker)
+            .args(["sh", "-c", "echo started-anyway"])
+            .env("SHELL", "/bin/true")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        if Path::new("/etc/codex/hooks.json").exists() {
+            // (A machine that really is set up: the test cannot say more.)
+            return;
+        }
+        assert!(
+            said.contains("this machine is not set up for Codex"),
+            "{said}"
+        );
+        assert!(
+            said.contains("pt-agent runtime-hooks codex > /etc/codex/hooks.json"),
+            "{said}"
+        );
+        assert!(!said.contains("started-anyway"));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_second_runtimes_hooks_are_the_machines_own_and_name_one_command_for_everything() {
+        let codex = adapter("codex").unwrap();
+        assert!(codex.machine_wide());
+        assert!(!adapter("claude-code").unwrap().machine_wide());
+        assert!(
+            adapter("claude-code")
+                .unwrap()
+                .machine_file(Path::new("/x"))
+                .is_none()
+        );
+        let (place, content) = codex
+            .machine_file(Path::new("/usr/local/bin/pt-agent"))
+            .unwrap();
+        assert_eq!(place, "/etc/codex/hooks.json");
+        let hooks: Value = serde_json::from_str(&content).unwrap();
+        for (event, timeout) in [
+            ("SessionStart", 15),
+            ("UserPromptSubmit", 15),
+            ("PostToolUse", 15),
+            ("Stop", 15),
+            ("Interrupt", 3),
+            ("SessionEnd", 3),
+        ] {
+            let hook = &hooks["hooks"][event][0]["hooks"][0];
+            assert_eq!(hook["type"], "command", "{event}");
+            assert_eq!(
+                hook["command"], "'/usr/local/bin/pt-agent' hook event codex",
+                "{event}"
+            );
+            assert_eq!(hook["timeout"], timeout, "{event}");
+        }
+        // Before a tool, and when the runtime is about to ask: every tool.
+        for event in ["PreToolUse", "PermissionRequest"] {
+            assert_eq!(hooks["hooks"][event][0]["matcher"], "*");
+            assert_eq!(
+                hooks["hooks"][event][0]["hooks"][0]["command"],
+                "'/usr/local/bin/pt-agent' hook tool codex"
+            );
+        }
+        assert_eq!(hooks["hooks"].as_object().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_second_runtime_is_stopped_before_a_tool_and_answered_when_it_asks() {
+        let codex = adapter("codex").unwrap();
+        assert_eq!(codex.tool_class("Bash"), ToolClass::Shell);
+        assert_eq!(codex.tool_class("apply_patch"), ToolClass::Files);
+        assert_eq!(
+            codex.tool_class("mcp__pilottree__server_exec"),
+            ToolClass::Other
+        );
+        assert_eq!(codex.tool_class("update_plan"), ToolClass::Other);
+        let before = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
+        let asking = json!({ "hook_event_name": "PermissionRequest", "tool_name": "apply_patch", "tool_input": { "command": "*** Begin Patch" } }).to_string();
+        assert_eq!(codex.tool_asked(&before).as_deref(), Some("Bash"));
+        assert_eq!(codex.tool_asked(&asking).as_deref(), Some("apply_patch"));
+        assert_eq!(codex.tool_asked("not json"), None);
+
+        // Before a tool: stopped where it is not allowed. Never "ask" —
+        // the runtime would go ahead — and never "allow".
+        assert_eq!(codex.tool_answer_to(&before, Gate::Allow, ""), "");
+        assert_eq!(
+            codex.tool_answer_to(&before, Gate::Ask, "a person is asked first"),
+            ""
+        );
+        let denied: Value =
+            serde_json::from_str(&codex.tool_answer_to(&before, Gate::Deny, "an emergency stop"))
+                .unwrap();
+        assert_eq!(
+            denied,
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "an emergency stop",
+            } })
+        );
+        assert!(!codex.asks_person(&before, Gate::Ask));
+
+        // When it is about to ask the person: the project's policy answers.
+        let allowed: Value =
+            serde_json::from_str(&codex.tool_answer_to(&asking, Gate::Allow, "")).unwrap();
+        assert_eq!(
+            allowed,
+            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } })
+        );
+        let denied: Value =
+            serde_json::from_str(&codex.tool_answer_to(&asking, Gate::Deny, "not here")).unwrap();
+        assert_eq!(
+            denied["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "deny", "message": "not here" })
+        );
+        // A person is asked first: nothing is said, the runtime asks, and
+        // the session shows that it waits for them.
+        assert_eq!(
+            codex.tool_answer_to(&asking, Gate::Ask, "a person is asked first"),
+            ""
+        );
+        assert!(codex.asks_person(&asking, Gate::Ask));
+        assert!(!codex.asks_person(&asking, Gate::Allow));
+    }
+
+    #[test]
+    fn what_a_second_runtime_says_becomes_the_same_events() {
+        let codex = adapter("codex").unwrap();
+        let heard = |said: Value| codex.heard(&said.to_string());
+        let common = |event: &str| json!({ "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53", "cwd": "/w", "hook_event_name": event, "model": "gpt-x" });
+        let with = |event: &str, more: Value| {
+            let mut said = common(event);
+            for (key, value) in more.as_object().unwrap() {
+                said[key] = value.clone();
+            }
+            said
+        };
+
+        let started = heard(with("SessionStart", json!({ "source": "startup" }))).unwrap();
+        assert_eq!(
+            started.event,
+            Event::Started {
+                model: "gpt-x".to_owned()
+            }
+        );
+        assert_eq!((started.state, started.wait), (Some("idle"), true));
+        // Started again in the middle of a turn, to make room: it is not waiting.
+        let compacted = heard(with("SessionStart", json!({ "source": "compact" }))).unwrap();
+        assert_eq!(compacted.state, None);
+
+        let prompt = heard(with(
+            "UserPromptSubmit",
+            json!({ "prompt": "fix the login page" }),
+        ))
+        .unwrap();
+        assert_eq!(
+            prompt.event,
+            Event::Prompt {
+                text: "fix the login page".to_owned()
+            }
+        );
+        assert_eq!((prompt.state, prompt.wait), (Some("running"), true));
+
+        let step = |more: Value| match heard(with("PostToolUse", more)).unwrap().event {
+            Event::Step { step } => step,
+            other => panic!("{other:?}"),
+        };
+        let ran = step(
+            json!({ "tool_name": "Bash", "tool_input": { "command": "cargo test" }, "tool_response": "ok: 12 passed" }),
+        );
+        assert_eq!(
+            (ran.kind.as_str(), ran.target.as_str(), ran.output.as_str()),
+            ("command", "cargo test", "ok: 12 passed")
+        );
+        // Whether it succeeded is not said in a way the runtime documents.
+        assert_eq!((ran.ok, ran.exit), (None, None));
+        let listed = step(
+            json!({ "tool_name": "Bash", "tool_input": { "command": ["ls", "-la"] }, "tool_response": { "stdout": "x" } }),
+        );
+        assert_eq!(listed.target, "ls -la");
+        assert_eq!(listed.output, "{\"stdout\":\"x\"}");
+        let patched = step(
+            json!({ "tool_name": "apply_patch", "tool_input": { "command": "\n*** Begin Patch\n*** Update File: src/login.rs\n" }, "tool_response": null }),
+        );
+        assert_eq!(
+            (patched.kind.as_str(), patched.target.as_str()),
+            ("edit", "")
+        );
+        let remote = step(
+            json!({ "tool_name": "mcp__pilottree__server_exec", "tool_input": { "node": "web" }, "tool_response": "exit code 0" }),
+        );
+        assert_eq!(remote.kind, "remote");
+        assert_eq!(remote.target, "server_exec {\"node\":\"web\"}");
+        assert_eq!(remote.output, "exit code 0");
+        assert_eq!(
+            step(json!({ "tool_name": "update_plan", "tool_input": { "plan": [] } })).kind,
+            "other"
+        );
+
+        let stopped = heard(with(
+            "Stop",
+            json!({ "stop_hook_active": false, "last_assistant_message": "Done." }),
+        ))
+        .unwrap();
+        assert_eq!(
+            stopped.event,
+            Event::Stop {
+                said: "Done.".to_owned()
+            }
+        );
+        assert_eq!(stopped.state, Some("idle"));
+        // What it said last may be nothing at all.
+        let silent = heard(with("Stop", json!({ "last_assistant_message": null }))).unwrap();
+        assert_eq!(
+            silent.event,
+            Event::Stop {
+                said: String::new()
+            }
+        );
+        // The runtime wants an answer to that one, whatever it is.
+        assert_eq!(codex.said_after(&common("Stop").to_string()), "{}");
+        assert_eq!(codex.said_after(&common("PostToolUse").to_string()), "");
+        assert_eq!(
+            adapter("claude-code")
+                .unwrap()
+                .said_after(&common("Stop").to_string()),
+            ""
+        );
+
+        assert_eq!(
+            heard(with("SessionEnd", json!({ "reason": "other" })))
+                .unwrap()
+                .event,
+            Event::Ended
+        );
+        // The person stopped the turn: no part of its record, and the
+        // session waits for input again.
+        assert!(heard(common("Interrupt")).is_none());
+        assert_eq!(
+            codex.state_only(&common("Interrupt").to_string()),
+            Some("idle")
+        );
+        assert_eq!(codex.state_only(&common("Stop").to_string()), None);
+        // What PilotTree does not record, and what is no event at all.
+        for other in [
+            "PreToolUse",
+            "PermissionRequest",
+            "PreCompact",
+            "SubagentStop",
+            "PostModelRequest",
+        ] {
+            assert!(heard(common(other)).is_none(), "{other}");
+        }
+        assert!(codex.heard("not json").is_none());
+
+        // What it is told as it starts, the way it takes it.
+        let told: Value =
+            serde_json::from_str(&codex.told_at_start("You are in the shop project.")).unwrap();
+        assert_eq!(told["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        assert_eq!(
+            told["hookSpecificOutput"]["additionalContext"],
+            "You are in the shop project."
+        );
+    }
+
     #[test]
     fn only_known_runtimes_have_an_adapter() {
-        for key in ["claude-code", "shell", "fake"] {
+        for key in ["claude-code", "codex", "shell", "fake"] {
             assert_eq!(adapter(key).unwrap().key(), key);
         }
         assert!(adapter("").is_none());

@@ -331,6 +331,244 @@ async fn a_turn_survives_the_agent_and_its_record_is_sent_until_it_is_kept() {
     assert!(sent.iter().any(|(_, number)| *number == 3), "{sent:?}");
 }
 
+/// What the second kind of runtime hands the command it runs when
+/// something happens, as a line typed into a shell: the same bytes, to
+/// the same program, from inside the session.
+fn hook_line(what: &str, said: &serde_json::Value) -> String {
+    format!("printf '%s' '{said}' | \"$PT\" hook {what} codex\n")
+}
+
+#[tokio::test]
+async fn a_second_kind_of_runtime_is_recorded_as_the_same_turns_and_held_to_the_same_policy() {
+    use pilottree_proto::operation::{Gate, SessionPolicy};
+    use serde_json::json;
+
+    if std::path::Path::new("/etc/codex/hooks.json").exists() {
+        // A machine really set up for that runtime would start it.
+        return;
+    }
+    let mut machine = Machine::new();
+    let repository = machine.origin();
+    machine.connect().await;
+    let mut spec = machine.spec("kit");
+    spec.runtime = "codex".to_owned();
+    spec.repository = Some(repository.clone());
+    spec.branch = format!("pt/kit/{}", &spec.id.simple().to_string()[..8]);
+    spec.author = Some(pilottree_proto::turn::Author {
+        name: "kit Example".to_owned(),
+        email: "kit@example.invalid".to_owned(),
+    });
+    let policy = |shell, files| {
+        Some(SessionPolicy {
+            shell,
+            files,
+            acts: true,
+            ..SessionPolicy::default()
+        })
+    };
+    // Files wait for the person; commands go ahead.
+    spec.policy = policy(Gate::Allow, Gate::Ask);
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    let term = loop {
+        machine
+            .until("the session is there", |machine| {
+                machine.state(id).is_some()
+            })
+            .await;
+        if machine.tmux_alive(id) {
+            break machine.open(id, true).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // This machine is not set up for it: nothing of it is started, and
+    // the person is told why. The shell they are given instead is inside
+    // the session — where the runtime's own hooks would run.
+    machine
+        .shows(term, "this machine is not set up for Codex")
+        .await;
+    machine
+        .type_in(term, &format!("PT='{}'\n", env!("CARGO_BIN_EXE_pt-agent")))
+        .await;
+    let event = |name: &str, more: serde_json::Value| {
+        let mut said = json!({ "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53", "hook_event_name": name, "model": "gpt-x" });
+        for (key, value) in more.as_object().unwrap() {
+            said[key] = value.clone();
+        }
+        said
+    };
+
+    // It starts, and waits for its person.
+    machine
+        .type_in(
+            term,
+            &hook_line(
+                "event",
+                &event("SessionStart", json!({ "source": "startup" })),
+            ),
+        )
+        .await;
+    machine.in_state(id, "idle").await;
+    // An instruction: a turn begins.
+    machine
+        .type_in(
+            term,
+            &hook_line(
+                "event",
+                &event("UserPromptSubmit", json!({ "prompt": "add a greeting" })),
+            ),
+        )
+        .await;
+    machine.in_state(id, "running").await;
+
+    // Before it changes a file nothing stops it; when it is about to ask
+    // its person, PilotTree — whose policy here is that a person is asked
+    // — says nothing, and the session shows that it waits for them.
+    let patch = json!({ "tool_name": "apply_patch", "tool_input": { "command": "*** Begin Patch\n*** Add File: greeting.txt\n" } });
+    machine
+        .type_in(
+            term,
+            &format!(
+                "{}echo \"before=$?\"\n",
+                hook_line("tool", &event("PreToolUse", patch.clone()))
+                    .trim_end()
+                    .to_owned()
+                    + "; "
+            ),
+        )
+        .await;
+    machine.shows(term, "before=0").await;
+    machine
+        .type_in(
+            term,
+            &hook_line("tool", &event("PermissionRequest", patch.clone())),
+        )
+        .await;
+    machine.in_state(id, "waiting_approval").await;
+    assert!(
+        !machine.screen(term).contains("\"behavior\""),
+        "{}",
+        machine.screen(term)
+    );
+
+    // The person says yes, the file is changed, and the runtime says so.
+    machine.type_in(term, "echo hello > greeting.txt\n").await;
+    let mut done = patch.clone();
+    done["tool_response"] = json!("Success. Updated the following files:\nA greeting.txt\n");
+    machine
+        .type_in(term, &hook_line("event", &event("PostToolUse", done)))
+        .await;
+    machine.in_state(id, "running").await;
+    machine
+        .type_in(
+            term,
+            &hook_line(
+                "event",
+                &event(
+                    "Stop",
+                    json!({ "last_assistant_message": "Added the greeting." }),
+                ),
+            ),
+        )
+        .await;
+
+    // The same record as any turn, and the same commit.
+    let record = machine.turn(1).await;
+    assert_eq!((record.session, record.number), (id, 1));
+    assert_eq!(record.outcome, "done");
+    assert_eq!(record.model, "gpt-x");
+    assert_eq!(record.prompt, "add a greeting");
+    assert_eq!(record.said, "Added the greeting.");
+    let steps: Vec<_> = record
+        .steps
+        .iter()
+        .map(|step| (step.kind.as_str(), step.tool.as_str(), step.target.as_str()))
+        .collect();
+    assert_eq!(steps, [("edit", "apply_patch", "")]);
+    assert!(record.steps[0].output.contains("A greeting.txt"));
+    let changes = record.changes.clone().unwrap();
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(
+        (
+            changes.files[0].path.as_str(),
+            changes.files[0].status.as_str()
+        ),
+        ("greeting.txt", "added")
+    );
+    let message = log(&machine, id, "%B");
+    assert!(
+        message.contains(&format!("PilotTree-Turn: {}", record.id)),
+        "{message}"
+    );
+    assert_eq!(log(&machine, id, "%an").trim(), "kit Example");
+    machine.in_state(id, "idle").await;
+
+    // The policy changes while the session runs: commands are not
+    // allowed any more, files go ahead. The runtime is told so in the
+    // words it takes: stopped before a command; allowed when it would
+    // have asked about a file.
+    spec.policy = policy(Gate::Deny, Gate::Allow);
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let command = json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf build" } });
+    machine
+        .type_in(
+            term,
+            &hook_line("tool", &event("PreToolUse", command.clone())),
+        )
+        .await;
+    machine.shows(term, "\"permissionDecision\":\"deny\"").await;
+    machine
+        .type_in(
+            term,
+            &hook_line("tool", &event("PermissionRequest", command)),
+        )
+        .await;
+    machine.shows(term, "\"behavior\":\"deny\"").await;
+    machine
+        .type_in(term, &hook_line("tool", &event("PermissionRequest", patch)))
+        .await;
+    machine.shows(term, "\"behavior\":\"allow\"").await;
+
+    // Its person stops it in the middle of a turn: closed as interrupted.
+    machine
+        .type_in(
+            term,
+            &hook_line(
+                "event",
+                &event("UserPromptSubmit", json!({ "prompt": "and a farewell" })),
+            ),
+        )
+        .await;
+    machine.in_state(id, "running").await;
+    machine.type_in(term, "echo bye > farewell.txt\n").await;
+    machine
+        .type_in(term, &hook_line("event", &event("Interrupt", json!({}))))
+        .await;
+    let interrupted = machine.turn(2).await;
+    assert_eq!(interrupted.outcome, "interrupted");
+    assert_eq!(interrupted.prompt, "and a farewell");
+    assert_eq!(interrupted.changes.unwrap().files[0].path, "farewell.txt");
+
+    // The same commands, run by someone's own use of that runtime outside
+    // any session, stay out of the way: nothing is asked, nothing refused.
+    let outside = std::process::Command::new(env!("CARGO_BIN_EXE_pt-agent"))
+        .args(["hook", "tool", "codex"])
+        .env_remove("PILOTTREE_HOOK_SOCKET")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(outside.status.success() && outside.stdout.is_empty());
+    // (The runtime whose hooks are a session's own is stopped there.)
+    let own = std::process::Command::new(env!("CARGO_BIN_EXE_pt-agent"))
+        .args(["hook", "tool", "claude-code"])
+        .env_remove("PILOTTREE_HOOK_SOCKET")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(own.status.code(), Some(2));
+}
+
 fn revert_of(record: &pilottree_proto::turn::TurnRecord) -> Revert {
     let changes = record.changes.as_ref().unwrap();
     Revert {

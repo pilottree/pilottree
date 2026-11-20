@@ -241,8 +241,17 @@ pub fn tell(event: Event, state: Option<&str>, wait: bool) -> EventReply {
 /// reads what the runtime hands it and passes on what its adapter makes
 /// of that. What the adapter does not know is not an error.
 pub fn hook_event(adapter: &str, input: &str) {
-    let Some(heard) = super::runtime::adapter(adapter).and_then(|adapter| adapter.heard(input))
-    else {
+    let known = super::runtime::adapter(adapter);
+    // Where the runtime wants something printed whatever happened.
+    let after = known.map_or("", |adapter| adapter.said_after(input));
+    if !after.is_empty() {
+        println!("{after}");
+    }
+    let Some(heard) = known.and_then(|adapter| adapter.heard(input)) else {
+        // Not part of a turn's record; it may still say what the session is doing.
+        if let Some(state) = known.and_then(|adapter| adapter.state_only(input)) {
+            hook(state);
+        }
         return;
     };
     let starting = matches!(heard.event, Event::Started { .. });
@@ -316,20 +325,40 @@ pub fn hook_tool(adapter: &str, input: &str) -> u8 {
         eprintln!("PilotTree: `{adapter}` is not a kind of runtime this agent knows");
         return 2;
     };
+    // Set up for the whole machine, and run here by someone's own use of
+    // the runtime, outside any session: none of PilotTree's business.
+    if adapter.machine_wide()
+        && std::env::var(ENV_HOOK_SOCKET)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return 0;
+    }
     let Some(tool) = adapter.tool_asked(input) else {
         eprintln!("PilotTree: the runtime did not say which tool it is about to use");
         return 2;
     };
     match ask_gate(&tool) {
         Ok(reply) => {
-            let said = adapter.tool_answer(reply.gate, &reply.reason);
+            let said = adapter.tool_answer_to(input, reply.gate, &reply.reason);
             if !said.is_empty() {
                 println!("{said}");
+            }
+            if adapter.asks_person(input, reply.gate) {
+                hook("waiting_approval");
             }
             0
         }
         Err(reason) => {
-            eprintln!("PilotTree: {reason}. Until it can be asked, the tool is not used.");
+            let reason =
+                format!("PilotTree: {reason}. Until it can be asked, the tool is not used.");
+            eprintln!("{reason}");
+            // A runtime whose commands refuse in words is refused in words.
+            let said = adapter.tool_answer_to(input, Gate::Deny, &reason);
+            if adapter.machine_wide() && !said.is_empty() {
+                println!("{said}");
+                return 0;
+            }
             2
         }
     }
