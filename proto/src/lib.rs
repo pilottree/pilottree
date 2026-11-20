@@ -12,6 +12,7 @@
 pub mod browser;
 pub mod channel;
 pub mod enrollment;
+pub mod extension;
 pub mod inventory;
 pub mod message;
 pub mod operation;

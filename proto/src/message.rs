@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::browser::{BrowserLimits, BrowserPort, BrowserSpec, BrowserState};
+use crate::extension::{ExtensionLimits, ExtensionSpec, ExtensionState};
 use crate::inventory::{Host, Inventory, Load};
 use crate::operation::{ExecLimits, OpResult};
 use crate::session::{SecretRef, SessionLimits, SessionSpec, SessionStatus, Size};
@@ -46,6 +47,9 @@ pub struct Limits {
     /// What the machine allows of browsers, when that module is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browsers: Option<BrowserLimits>,
+    /// What the machine allows of extension modules, when that is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<ExtensionLimits>,
 }
 
 /// The first message of an agent.
@@ -213,6 +217,17 @@ pub enum Up {
         browser: Uuid,
         #[serde(default)]
         error: String,
+    },
+    /// Asks for a piece of a module's package, from `offset`.
+    FetchExtension {
+        id: String,
+        version: String,
+        offset: u64,
+    },
+    /// How every extension module on this machine is. Said after each
+    /// [`Down::Extensions`], and whenever one changes.
+    Extensions {
+        extensions: Vec<ExtensionState>,
     },
     /// What the other end of a tunnel sent, base64.
     TunnelData {
@@ -448,6 +463,27 @@ pub enum Down {
     BrowserPurge {
         browser: Uuid,
     },
+    /// Every extension module that should be on this machine. One that
+    /// is not listed is no longer asked anything and its files are
+    /// removed. Whether a module is taken at all is the machine's own
+    /// to say: its configuration names whose packages it runs.
+    Extensions {
+        extensions: Vec<ExtensionSpec>,
+    },
+    /// A piece of a module's package.
+    ExtensionChunk {
+        id: String,
+        version: String,
+        offset: u64,
+        /// base64.
+        data: String,
+        last: bool,
+    },
+    /// The package asked for is not there (any more).
+    ExtensionUnavailable {
+        id: String,
+        version: String,
+    },
     /// Connect to a running browser, from inside it, and carry what is
     /// sent either way — as a tunnel to a session's port is carried.
     BrowserTunnel {
@@ -547,6 +583,7 @@ mod tests {
                 sessions: None,
                 exec: None,
                 browsers: None,
+                extensions: None,
             },
             started_at: OffsetDateTime::UNIX_EPOCH,
         }

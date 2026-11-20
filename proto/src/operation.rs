@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::extension::{self, Target};
 use crate::session::{SecretRef, valid_env_name};
 
 /// The longest a ticket may be good for. The server issues them for much
@@ -105,6 +106,19 @@ pub enum Action {
         name: String,
         lines: u32,
     },
+    /// Something an extension module does to a node: the module, which of
+    /// its operations, and what it is told.
+    Extension {
+        extension: String,
+        /// The version the asking was checked against. A machine that has
+        /// another does not do it.
+        version: String,
+        operation: String,
+        target: Target,
+        #[serde(default)]
+        params: serde_json::Map<String, serde_json::Value>,
+        timeout_seconds: u32,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -149,6 +163,7 @@ impl Action {
             Action::WriteFile { .. } => "write_file",
             Action::Service { .. } => "service",
             Action::Logs { .. } => "logs",
+            Action::Extension { .. } => "extension",
             Action::Unknown => "unknown",
         }
     }
@@ -248,6 +263,35 @@ impl Action {
                 }
                 if !(1..=MAX_LOG_LINES).contains(lines) {
                     return Err(format!("1 to {MAX_LOG_LINES} lines are read"));
+                }
+                Ok(())
+            }
+            Action::Extension {
+                extension,
+                version,
+                operation,
+                target,
+                params,
+                timeout_seconds,
+            } => {
+                if !extension::valid_id(extension) || extension::version_of(version).is_none() {
+                    return Err("that names no module".to_owned());
+                }
+                if !plain(operation, 40) {
+                    return Err("that names no operation of a module".to_owned());
+                }
+                if !(1..=extension::MAX_TIMEOUT_SECONDS).contains(timeout_seconds) {
+                    return Err(format!(
+                        "a module is given 1 to {} seconds",
+                        extension::MAX_TIMEOUT_SECONDS
+                    ));
+                }
+                let told = serde_json::to_string(params).map_or(usize::MAX, |text| text.len())
+                    + target.attrs.to_string().len()
+                    + target.name.len()
+                    + target.kind.len();
+                if told > extension::MAX_REQUEST {
+                    return Err("a module is told too much at once".to_owned());
                 }
                 Ok(())
             }
