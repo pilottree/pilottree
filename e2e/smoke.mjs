@@ -1718,7 +1718,7 @@ try {
     await owner.goto(`${base}/tree`);
     await owner.locator(".tree").getByText("Demo project").click();
     await owner.getByRole("link", { name: "Permissions" }).click();
-    const who = await owner.getByLabel("Who").locator("option", { hasText: "nightly" }).getAttribute("value");
+    const who = await owner.getByLabel("Who").locator("option", { hasText: "(nightly)" }).getAttribute("value");
     for (const capability of ["view", "session.manage"]) {
       await owner.getByLabel("Who").selectOption(who);
       await owner.getByLabel("Capability").selectOption(capability);
