@@ -89,7 +89,9 @@ is named. Where something is not defended, it says so, under
 
 *What is left*: the server is a web application on the Internet if you put
 it there. Put a reverse proxy with TLS in front; a VPN in front of that is
-better. There is no check of passwords against lists of breached ones.
+better. A new password is checked against a list that comes with the
+server — the most used, and many found in breaches — not against a
+service that knows them all.
 
 ### Someone signed in, wanting more than they were given
 
