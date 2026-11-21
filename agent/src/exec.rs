@@ -285,6 +285,12 @@ fn changing_user_env() -> BTreeMap<String, String> {
 /// changes user and not yet theirs.
 #[must_use]
 pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
+    plan_on(who, cmd, has_systemd())
+}
+
+/// [`plan`], on a machine that has systemd or has not: where it has, a
+/// program asked for as a unit is started by `systemd-run`.
+fn plan_on(who: As<'_>, cmd: &Cmd, systemd: bool) -> (Vec<String>, BTreeMap<String, String>) {
     let me = myself();
     let user = match who {
         As::Me => &me,
@@ -293,7 +299,7 @@ pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
     let mut env = base_env(user);
     env.extend(cmd.env.clone());
     let mut argv = Vec::new();
-    match (who, cmd.unit.as_ref().filter(|_| has_systemd())) {
+    match (who, cmd.unit.as_ref().filter(|_| systemd)) {
         (As::User(user), Some(unit)) => {
             argv.push(system_program("systemd-run"));
             argv.extend(["--quiet", "--collect", "--service-type=forking"].map(str::to_owned));
@@ -520,10 +526,19 @@ mod tests {
             unit: Some(unit),
             ..hostile.clone()
         };
-        for cmd in [hostile, in_a_unit] {
-            let (argv, env) = plan(As::User(&alice), &cmd);
+        // Both ways of becoming the user: `setpriv`, and `systemd-run` for a
+        // session's unit on a machine that has systemd.
+        for (cmd, systemd, changes_user) in [
+            (hostile, false, "setpriv"),
+            (in_a_unit, true, "systemd-run"),
+        ] {
+            let (argv, env) = plan_on(As::User(&alice), &cmd, systemd);
             // By its whole path, in one of the system's own directories.
             let program = Path::new(&argv[0]);
+            assert_eq!(
+                program.file_name().and_then(|name| name.to_str()),
+                Some(changes_user)
+            );
             assert!(
                 SYSTEM_DIRS
                     .iter()

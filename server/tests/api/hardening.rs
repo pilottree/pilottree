@@ -312,8 +312,14 @@ async fn a_request_is_not_taken_for_the_consoles_or_for_another_address_by_what_
     // that is not the console: neither is believed.
     let mine = owner.cookie.clone().unwrap();
     owner.get("/api/v1/me").await.ok();
-    owner.cookie = Some(format!("planted; {SESSION_COOKIE}={mine}"));
-    owner.get("/api/v1/me").await.refused(401, "not_signed_in");
+    // (Whichever of the two comes first.)
+    for two in [
+        format!("planted; {SESSION_COOKIE}={mine}"),
+        format!("{mine}; {SESSION_COOKIE}=planted"),
+    ] {
+        owner.cookie = Some(two);
+        owner.get("/api/v1/me").await.refused(401, "not_signed_in");
+    }
     owner.cookie = Some(mine);
     owner.get("/api/v1/me").await.ok();
 }
