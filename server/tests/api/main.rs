@@ -11,6 +11,7 @@ mod browser;
 mod demo;
 mod extensions;
 mod grants;
+mod hardening;
 mod map;
 mod memory;
 mod operations;

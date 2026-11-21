@@ -289,3 +289,31 @@ async fn a_passkey_confirms_identity_and_the_last_second_factor_cannot_be_remove
             .unwrap();
     assert_eq!(left, 0);
 }
+
+/// A passkey is a second factor. An account that has only that, disabled
+/// and enabled again, is an account like before — not one that is setting
+/// up its second step, which whoever knows its password could finish.
+#[tokio::test]
+async fn an_account_with_only_a_passkey_is_not_handed_to_its_password_when_enabled_again() {
+    let app = TestApp::new().await;
+    let (mut owner, _) = app.set_up().await;
+    let mut pat = invited(&app, &mut owner, "pat").await;
+    let mut device = SoftPasskey::new(true);
+    add_passkey(&mut pat, &mut device, "laptop").await;
+    let pat_id = id(&pat.get("/api/v1/me").await.ok()["id"]);
+    for what in ["disable", "enable"] {
+        owner
+            .post(&format!("/api/v1/admin/accounts/{pat_id}/{what}"), json!({}))
+            .await
+            .ok();
+    }
+    let status: String = sqlx::query_scalar("SELECT status FROM account WHERE id = $1")
+        .bind(pat_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "active");
+    // The password alone still opens nothing: the second step is the passkey.
+    let (_, first) = password_step(&app, "pat").await;
+    assert_eq!(first["stage"], "second_factor");
+}

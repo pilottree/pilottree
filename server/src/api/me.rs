@@ -322,12 +322,18 @@ pub async fn change_password(
     }
     let mut tx = state.pool.begin().await?;
     let settings = settings::load(&mut tx).await?;
+    // Guessing the current password here counts as guessing it at the
+    // door: someone holding a session that is not theirs gets no more
+    // tries than anyone else.
+    accounts::check_lockout(&mut tx, &me.username, &settings, &meta).await?;
     let hash: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM account WHERE id = $1")
             .bind(me.account)
             .fetch_one(&mut *tx)
             .await?;
     if !hash.is_some_and(|hash| state.passwords.verify(&body.current, &hash)) {
+        accounts::record_attempt(&mut tx, &me.username, false, &meta).await?;
+        tx.commit().await?;
         return Err(ApiError::forbidden(
             "wrong_password",
             "the current password is wrong",

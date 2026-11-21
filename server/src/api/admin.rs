@@ -190,8 +190,11 @@ pub async fn enable(
     }
     // Without a second factor the account goes back to setting one up.
     let status: String = sqlx::query_scalar(
-        "UPDATE account a SET disabled_at = NULL, status = CASE WHEN a.password_hash IS NOT NULL AND EXISTS
+        "UPDATE account a SET disabled_at = NULL, status = CASE WHEN a.password_hash IS NOT NULL AND (EXISTS
              (SELECT 1 FROM credential_totp t WHERE t.account_id = a.id AND t.secret_enc IS NOT NULL)
+             -- A passkey is a second factor too: an account that has only
+             -- that must not be handed back to whoever knows its password.
+             OR EXISTS (SELECT 1 FROM credential_passkey k WHERE k.account_id = a.id))
              THEN 'active' ELSE 'enrolling' END
          WHERE a.id = $1 RETURNING status",
     )
@@ -305,6 +308,15 @@ pub async fn reset_credentials(
     ] {
         sqlx::query(delete).bind(target).execute(&mut *tx).await?;
     }
+    // Its API tokens are ways in as well: whoever is being shut out by
+    // this may hold one.
+    sqlx::query(
+        "UPDATE api_token SET revoked_at = $2 WHERE account_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(target)
+    .bind(meta.now)
+    .execute(&mut *tx)
+    .await?;
     let ended = accounts::revoke_sessions(&mut tx, target, None, meta.now).await?;
     sqlx::query("UPDATE invite SET revoked_at = $2 WHERE account_id = $1 AND used_at IS NULL AND revoked_at IS NULL")
         .bind(target)

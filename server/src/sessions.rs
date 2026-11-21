@@ -142,9 +142,10 @@ pub async fn secrets_above(conn: &mut PgConnection, node: Uuid) -> ApiResult<Vec
              SELECT n.id, n.parent_id, n.environment, up.depth + 1 FROM node n JOIN up ON n.id = up.parent_id
          )
          SELECT r.id, r.node_id, r.name, r.backend, r.locator, r.description,
-                COALESCE(e.is_production, false) AS production
+                -- As everywhere: a node is of the environment the nearest
+                -- node at or above it names, not only of its own.
+                node_is_production(r.node_id) AS production
          FROM up JOIN secret_ref r ON r.node_id = up.id
-         LEFT JOIN environment e ON e.key = up.environment
          ORDER BY up.depth, r.name",
     )
     .bind(node)

@@ -23,6 +23,11 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 pub const SESSION_COOKIE: &str = "pt_session";
+/// The same over https: by this prefix a browser takes the cookie only
+/// from this very host, over https, for every path — so a page at a
+/// related address (a preview at a name below the console's, say) cannot
+/// hand the console a session of its own choosing.
+pub const HOST_SESSION_COOKIE: &str = "__Host-pt_session";
 /// What an API token starts with, so that one found in a log or a commit is
 /// recognisable.
 pub const TOKEN_PREFIX: &str = "pt_";
@@ -52,13 +57,17 @@ pub async fn authenticate(
         .config
         .trust_forwarded_for
         .then(|| {
+            // The last entry is the one the proxy in front wrote: whatever
+            // stands before it came with the request, and is whoever sent
+            // it saying who they are. Nothing that is not an address.
             headers
                 .get("x-forwarded-for")?
                 .to_str()
                 .ok()?
-                .split(',')
+                .rsplit(',')
                 .next()
-                .map(|ip| ip.trim().to_owned())
+                .and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok())
+                .map(|ip| ip.to_string())
         })
         .flatten();
     let peer = request
@@ -92,23 +101,11 @@ async fn resolve(
     headers: &HeaderMap,
     meta: &RequestMeta,
 ) -> ApiResult<Option<Principal>> {
-    if let Some(value) = headers.get(AUTHORIZATION) {
-        let token = value
-            .to_str()
-            .ok()
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or_default();
-        // A monitoring tool's token for sending alerts is nobody's sign-in:
-        // the one address that takes it checks it itself.
-        if token.starts_with(crate::alerts::TOKEN_PREFIX) {
-            return Ok(None);
-        }
-        return by_token(state, token, meta).await.map(Some);
-    }
-
-    // A browser is the only client that sends cookies on its own, and it
-    // says where a request comes from: one that changes something must come
-    // from the console itself.
+    // A browser says where a request comes from: one that changes something
+    // must come from the console itself — whatever else it carries. (A
+    // program that is no browser says nothing of the kind, and is held to
+    // its token.) Before anything else: a page somewhere else must not get
+    // past this by adding a header.
     if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let cross_site = match (
@@ -127,23 +124,62 @@ async fn resolve(
         }
     }
 
-    match session_token(headers) {
+    if let Some(value) = headers.get(AUTHORIZATION) {
+        let token = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        // A monitoring tool's token for sending alerts is nobody's sign-in:
+        // the one address that takes it checks it itself.
+        if token.starts_with(crate::alerts::TOKEN_PREFIX) {
+            return Ok(None);
+        }
+        return by_token(state, token, meta).await.map(Some);
+    }
+
+    match session_token(&state.config, headers) {
         Some(token) => by_session(state, &token, meta).await,
         None => Ok(None),
     }
 }
 
-/// The session token in the `Cookie` header.
-pub fn session_token(headers: &HeaderMap) -> Option<String> {
-    headers
+/// What the session cookie is called at the address this server is
+/// reached at.
+#[must_use]
+pub fn session_cookie_name(config: &crate::config::Config) -> &'static str {
+    if config.is_secure() {
+        HOST_SESSION_COOKIE
+    } else {
+        SESSION_COOKIE
+    }
+}
+
+/// Whether a cookie of this name is the console's session, under either of
+/// its names: what is shown at another origin is never passed one, and
+/// never sets one.
+#[must_use]
+pub fn is_session_cookie(name: &str) -> bool {
+    name == SESSION_COOKIE || name == HOST_SESSION_COOKIE
+}
+
+/// The session token in the `Cookie` header — when there is exactly one.
+/// A browser that sends two has been handed one by a page that is not the
+/// console (a page on the same host can set a cookie for a narrower path,
+/// which is sent first): neither is believed.
+pub fn session_token(config: &crate::config::Config, headers: &HeaderMap) -> Option<String> {
+    let wanted = session_cookie_name(config);
+    let mut found = headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|pair| {
+        .filter_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then(|| value.to_owned())
-        })
+            (name == wanted && !value.is_empty()).then(|| value.to_owned())
+        });
+    let token = found.next()?;
+    found.next().is_none().then_some(token)
 }
 
 macro_rules! is_platform_admin {
@@ -284,8 +320,9 @@ pub fn session_cookie(state: &AppState, token: Option<(&str, Duration)>) -> Head
         ""
     };
     let (value, max_age) = token.map_or(("", 0), |(token, ttl)| (token, ttl.whole_seconds()));
+    let name = session_cookie_name(&state.config);
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+        "{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
     ))
     .expect("a cookie made of token characters")
 }

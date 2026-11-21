@@ -167,6 +167,28 @@ pub async fn failed(
     Ok(())
 }
 
+/// An agent says its update did not work, or that it would not take it.
+/// That counts for an agent that was being updated: one that was offered
+/// nothing has nothing to report, and stops nobody else's update by
+/// saying so.
+pub async fn reported_failed(
+    conn: &mut PgConnection,
+    agent: Uuid,
+    reason: &str,
+    now: OffsetDateTime,
+) -> ApiResult<()> {
+    let being_updated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE id = $1 AND update_state IN ('offered', 'confirming'))",
+    )
+    .bind(agent)
+    .fetch_one(&mut *conn)
+    .await?;
+    if being_updated {
+        failed(conn, agent, reason, now).await?;
+    }
+    Ok(())
+}
+
 /// Moves the roll-out one step on. Called every few seconds; does nothing
 /// when there is nothing to do.
 pub async fn drive(state: &AppState) -> ApiResult<()> {

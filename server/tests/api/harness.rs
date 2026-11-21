@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 pub const PASSWORD: &str = "a long and unusual phrase";
 pub const ORIGIN: &str = "https://tree.test";
+/// What the session cookie is called at an https address.
+pub const SESSION_COOKIE: &str = "__Host-pt_session";
 pub const PREVIEW_ORIGIN: &str = "https://preview.test";
 pub const BROWSER_ORIGIN: &str = "https://browser.test";
 
@@ -418,7 +420,7 @@ impl<'a> Client<'a> {
     pub async fn request(&mut self, method: &str, path: &str, body: Option<Value>) -> Reply {
         let mut request = Request::builder().method(method).uri(path);
         if let Some(cookie) = &self.cookie {
-            request = request.header(COOKIE, format!("pt_session={cookie}"));
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
         }
         if let Some(token) = &self.bearer {
             request = request.header(AUTHORIZATION, format!("Bearer {token}"));
@@ -444,7 +446,8 @@ impl<'a> Client<'a> {
                 .split(';')
                 .next()
                 .unwrap()
-                .trim_start_matches("pt_session=");
+                .trim_start_matches(SESSION_COOKIE)
+                .trim_start_matches('=');
             self.cookie = (!value.is_empty()).then(|| value.to_owned());
         }
         let status = response.status();

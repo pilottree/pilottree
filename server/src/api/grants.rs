@@ -735,8 +735,18 @@ pub async fn simulate(
     let node_rows = sqlx::query("SELECT id, name FROM node")
         .fetch_all(&state.pool)
         .await?;
+    // Only the nodes whoever asks may see: an explanation names nodes, and
+    // must not be a list of the ones that were hidden.
     let nodes: serde_json::Map<String, Value> = node_rows
         .iter()
+        .filter(|row| {
+            me.allowed(
+                &snapshot,
+                row.get("id"),
+                pilottree_core::authz::VIEW,
+                meta.now,
+            )
+        })
         .map(|row| {
             (
                 row.get::<Uuid, _>("id").to_string(),

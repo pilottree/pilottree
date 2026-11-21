@@ -298,7 +298,9 @@ async fn open(
     );
     let mut request = address.into_client_request().unwrap();
     if let Some(cookie) = cookie {
-        let value = format!("pt_session={cookie}").parse().unwrap();
+        let value = format!("{}={cookie}", crate::harness::SESSION_COOKIE)
+            .parse()
+            .unwrap();
         request.headers_mut().insert("cookie", value);
     }
     if let Some(origin) = origin {

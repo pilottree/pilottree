@@ -32,7 +32,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::agents::{eventually, hello, prepare};
-use crate::harness::{BROWSER_ORIGIN, Client, Person, TestApp};
+use crate::harness::{BROWSER_ORIGIN, Client, Person, SESSION_COOKIE, TestApp};
 use crate::id;
 use crate::sessions::{Machine, Screen, developer, in_state, start_session, terminal};
 
@@ -693,7 +693,7 @@ async fn a_browser_is_made_for_its_owner_opened_once_and_shown_to_nobody_else() 
     for cookie in [
         None,
         Some("pt_browser=made-up".to_owned()),
-        ann.cookie.as_ref().map(|c| format!("pt_session={c}")),
+        ann.cookie.as_ref().map(|c| format!("{SESSION_COOKIE}={c}")),
     ] {
         let (status, _, _) = at_browsers(&app, "/", cookie.as_deref(), &[]).await;
         assert_eq!(status, 401);
@@ -701,7 +701,7 @@ async fn a_browser_is_made_for_its_owner_opened_once_and_shown_to_nobody_else() 
     // With it: her browser's screen, called what it is called here, and
     // handed neither the console's sign-in nor PilotTree's own cookie.
     let with = format!(
-        "{cookie}; pt_session={}; NEKO_SESSION=abc",
+        "{cookie}; {SESSION_COOKIE}={}; NEKO_SESSION=abc",
         ann.cookie.clone().unwrap()
     );
     let (status, headers, body) = at_browsers(&app, "/api/whoami?x=1", Some(&with), &[]).await;

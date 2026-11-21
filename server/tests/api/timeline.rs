@@ -17,7 +17,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::agents::eventually;
-use crate::harness::{Client, PREVIEW_ORIGIN, Person, TestApp};
+use crate::harness::{Client, PREVIEW_ORIGIN, Person, SESSION_COOKIE, TestApp};
 use crate::id;
 use crate::sessions::{Machine, Screen, developer, in_state, start_session, terminal};
 
@@ -1214,7 +1214,7 @@ async fn what_a_session_serves_is_shown_at_another_origin_to_those_who_may_look(
     let (status, _, _) = at_preview(&app, "GET", "/", Some("pt_preview=made-up"), None).await;
     assert_eq!(status, 401);
     // The console's own sign-in means nothing there.
-    let console = format!("pt_session={}", dev.cookie.clone().unwrap());
+    let console = format!("{SESSION_COOKIE}={}", dev.cookie.clone().unwrap());
     let (status, _, _) = at_preview(&app, "GET", "/", Some(&console), None).await;
     assert_eq!(status, 401);
 

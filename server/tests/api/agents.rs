@@ -233,9 +233,11 @@ async fn an_agent_enrols_once_with_a_code_and_is_known_by_its_key_after() {
     assert_eq!(identity.pending_secret, None);
     assert!(!welcome.update_key.is_empty());
     // (The server notices that it has gone a moment after it went.)
-    let after = eventually(&mut owner, &format!("/api/v1/nodes/{node}/agent"), |reply| {
-        reply["agent"]["status"] == "offline"
-    })
+    let after = eventually(
+        &mut owner,
+        &format!("/api/v1/nodes/{node}/agent"),
+        |reply| reply["agent"]["status"] == "offline",
+    )
     .await;
     assert_eq!(after["agent"]["limits"]["observe"], true);
     assert_eq!(after["agent"]["limits"]["updates"], "off");
@@ -672,6 +674,24 @@ async fn agents_are_updated_one_at_a_time_and_a_failure_stops_the_rest() {
         agent_row(&mut owner, p).await["update"]["state"],
         "waiting_approval"
     );
+    assert_eq!(
+        agent_row(&mut owner, fixed).await["update"]["state"],
+        "idle"
+    );
+    // An agent that was offered nothing says an update failed: it has
+    // none, and what it says stops nobody else's.
+    fixed_link
+        .send(&Up::Event(AgentEvent {
+            seq: 1,
+            at: OffsetDateTime::now_utc(),
+            kind: "update_refused".to_owned(),
+            payload: json!({ "version": "1.1.0", "reason": "made up by a machine that was not asked" }),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut fixed_link).await, Down::Ack { seq: 1 });
+    assert_eq!(agent_row(&mut owner, a).await["update"]["state"], "offered");
+    assert_eq!(agent_row(&mut owner, b).await["update"]["state"], "queued");
     assert_eq!(
         agent_row(&mut owner, fixed).await["update"]["state"],
         "idle"

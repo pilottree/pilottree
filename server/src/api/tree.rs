@@ -486,6 +486,26 @@ pub async fn delete_node(
             "the root cannot be deleted",
         ));
     }
+    // What was decided about permissions on the node goes with it: a
+    // grant, a denial, what an AI may do there, an emergency stop, a rule
+    // about commands. Deleting the node and making it again would undo
+    // all of that — so it takes what undoing each of them takes.
+    let decided: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM node_grant WHERE node_id = $1 AND revoked_at IS NULL)
+             OR EXISTS (SELECT 1 FROM node WHERE id = $1 AND ai_policy IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM ai_halt WHERE node_id = $1)
+             OR EXISTS (SELECT 1 FROM command_rule WHERE node_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if decided && !me.allowed(&snapshot, id, GRANT_MANAGE, meta.now) {
+        return Err(ApiError::forbidden(
+            "carries_decisions",
+            "grants, an AI policy, an emergency stop or rules about commands are set on this node: \
+             deleting it takes the say over grants here as well",
+        ));
+    }
     let children: i64 = sqlx::query_scalar("SELECT count(*) FROM node WHERE parent_id = $1")
         .bind(id)
         .fetch_one(&mut *tx)

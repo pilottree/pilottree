@@ -785,7 +785,7 @@ async fn record(
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("no reason given");
-            rollout::failed(&mut tx, known.id, &clip(reason, 300), now).await?;
+            rollout::reported_failed(&mut tx, known.id, &clip(reason, 300), now).await?;
         }
     } else {
         tracing::warn!(kind = %clip(&reported.kind, 64), "an agent reported a kind of event this server does not know");

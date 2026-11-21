@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use crate::authz::{Permit, Via};
 use crate::error::{ApiError, ApiResult};
-use crate::http::SESSION_COOKIE;
+use crate::http::is_session_cookie;
 use crate::state::AppState;
 use crate::tunnel::{self, Tunnel};
 use crate::{crypto, events, settings};
@@ -649,7 +649,7 @@ fn cookies_for_the_browser(headers: &HeaderMap) -> Option<HeaderValue> {
         .map(str::trim)
         .filter(|pair| {
             let name = pair.split('=').next().unwrap_or_default().trim();
-            !pair.is_empty() && name != SESSION_COOKIE && name != COOKIE_NAME
+            !pair.is_empty() && !is_session_cookie(name) && name != COOKIE_NAME
         })
         .collect();
     if kept.is_empty() {
@@ -670,7 +670,7 @@ fn sets_our_cookie(value: &HeaderValue) -> bool {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    value.to_str().is_err() || name == SESSION_COOKIE || name == COOKIE_NAME
+    value.to_str().is_err() || is_session_cookie(&name) || name == COOKIE_NAME
 }
 
 fn plain(status: StatusCode, text: &str) -> Response {

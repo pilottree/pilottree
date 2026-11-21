@@ -1082,6 +1082,16 @@ async fn machines_below(
     Ok(agents)
 }
 
+fn not_with_a_token(me: &crate::authz::Principal) -> ApiResult<()> {
+    if me.token.is_some() {
+        return Err(ApiError::forbidden(
+            "not_with_a_token",
+            "this cannot be done with an API token",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn put_setup(
     State(state): State<AppState>,
     Me(me): Me,
@@ -1089,6 +1099,10 @@ pub async fn put_setup(
     Id(node): Id,
     Body(definition): Body<SetupDefinition>,
 ) -> ApiResult<axum::Json<Value>> {
+    // Its command is run in the sessions other people start here, as
+    // them: said by a person at the console with identity confirmed, as a
+    // node's deployment commands are — never by a token.
+    not_with_a_token(&me)?;
     let snapshot = state.snapshot().await?;
     let permit = me.permit_node(&snapshot, node, cap::NODE_MANAGE, meta.now)?;
     definition.validate()?;
@@ -1129,6 +1143,9 @@ pub async fn delete_setup(
     Meta(meta): Meta,
     Id(node): Id,
 ) -> ApiResult<axum::Json<Value>> {
+    // Taking one away leaves the one above it in force: a change of what
+    // runs in people's sessions all the same.
+    not_with_a_token(&me)?;
     let snapshot = state.snapshot().await?;
     let permit = me.permit_node(&snapshot, node, cap::NODE_MANAGE, meta.now)?;
     let mut tx = state.pool.begin().await?;

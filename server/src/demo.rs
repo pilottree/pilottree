@@ -44,7 +44,7 @@ use crate::authz::{Permit, Stage, Via};
 use crate::crypto::{self, totp};
 use crate::error::{ApiError, ApiResult};
 use crate::http::Policy::{Public, SignedIn};
-use crate::http::{Api, Body, Me, Meta, RequestMeta, SESSION_COOKIE, with_session_cookie};
+use crate::http::{Api, Body, Me, Meta, RequestMeta, session_cookie_name, with_session_cookie};
 use crate::state::AppState;
 use crate::{accounts, events, sessions, settings};
 
@@ -102,11 +102,18 @@ pub async fn prepare(pool: &PgPool, demo: bool, now: OffsetDateTime) -> Result<(
                 .to_owned(),
         ),
         (true, false) => {
-            let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM account")
-                .fetch_one(pool)
-                .await
-                .map_err(fail)?;
-            if accounts > 0 {
+            // In one statement: the mark is made only if nobody has an
+            // account at that very moment.
+            let marked = sqlx::query(
+                "INSERT INTO demonstration (began_at)
+                 SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM account)",
+            )
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(fail)?
+            .rows_affected();
+            if marked == 0 {
                 return Err(
                     "PILOTTREE_DEMO is set, and this database holds an installation: a \
                      demonstration lets anyone in as anyone, so it starts only on a database \
@@ -114,11 +121,6 @@ pub async fn prepare(pool: &PgPool, demo: bool, now: OffsetDateTime) -> Result<(
                         .to_owned(),
                 );
             }
-            sqlx::query("INSERT INTO demonstration (began_at) VALUES ($1)")
-                .bind(now)
-                .execute(pool)
-                .await
-                .map_err(fail)?;
             Ok(())
         }
     }
@@ -192,6 +194,15 @@ async fn open(
     account: Uuid,
     meta: &RequestMeta,
 ) -> ApiResult<(String, Duration)> {
+    // Said here once more, where the door is: whoever calls this, it opens
+    // only in a demonstration.
+    if !state.config.demo {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "there is nothing at this address",
+        ));
+    }
     let mut tx = state.pool.begin().await?;
     let settings = settings::load(&mut tx).await?;
     let ttl = Duration::hours(settings.session_absolute_hours);
@@ -314,6 +325,7 @@ async fn machine(State(state): State<AppState>) -> ApiResult<String> {
 /// same rules as one from a browser.
 pub struct Actor {
     router: Router,
+    /// The session cookie as a browser would send it back: `name=value`.
     cookie: String,
 }
 
@@ -344,14 +356,14 @@ impl Actor {
             .await
             .map_err(|error| error.message)?;
         let mut actor = Self::visitor(state);
-        actor.cookie = token;
+        actor.cookie = format!("{}={token}", session_cookie_name(&state.config));
         Ok(actor)
     }
 
     async fn ask(&mut self, method: &str, path: &str, body: Option<Value>) -> Told<Value> {
         let mut request = Request::builder().method(method).uri(path);
         if !self.cookie.is_empty() {
-            request = request.header(COOKIE, format!("{SESSION_COOKIE}={}", self.cookie));
+            request = request.header(COOKIE, self.cookie.as_str());
         }
         let request = match body {
             Some(body) => request
@@ -370,12 +382,12 @@ impl Actor {
             .get(SET_COOKIE)
             .and_then(|set| set.to_str().ok())
         {
-            let value = set.split(';').next().unwrap_or_default();
-            let value = value
-                .trim_start_matches(SESSION_COOKIE)
-                .trim_start_matches('=');
-            if !value.is_empty() {
-                value.clone_into(&mut self.cookie);
+            let pair = set.split(';').next().unwrap_or_default().trim();
+            if pair
+                .split_once('=')
+                .is_some_and(|(_, value)| !value.is_empty())
+            {
+                pair.clone_into(&mut self.cookie);
             }
         }
         let status = response.status();
