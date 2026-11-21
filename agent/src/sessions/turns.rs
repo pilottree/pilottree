@@ -532,6 +532,12 @@ async fn work(inner: Arc<Inner>, session: Uuid, mut jobs: mpsc::UnboundedReceive
         }
     };
     while let Some(job) = jobs.recv().await {
+        // Nothing of a session is recorded before it is known what must
+        // not be: an agent started anew reads that again first. (Should it
+        // never come to be known, the record is made all the same.)
+        if super::known_masks(&inner.live, session).await.is_none() {
+            tracing::warn!(%session, "a turn is recorded without knowing what the session must not show");
+        }
         match job {
             Job::Event(event, done) => {
                 match event {

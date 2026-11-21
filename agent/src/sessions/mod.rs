@@ -222,7 +222,31 @@ struct Live {
     limited: bool,
     /// The values its terminals must not show.
     masks: Vec<String>,
+    /// Whether `masks` is known. Not from the moment the agent starts —
+    /// a session goes on while the agent is started again, and its secrets
+    /// were only in the agent's memory — until they have been read again:
+    /// nothing of the session is shown or recorded before.
+    masked: bool,
     sweeps: u32,
+}
+
+/// How long what shows or records a session's words waits to be told what
+/// they must be cleared of.
+const MASKS_WAIT: Duration = Duration::from_secs(30);
+
+/// The values a session's words are cleared of, once they are known.
+async fn known_masks(live: &Mutex<HashMap<Uuid, Live>>, session: Uuid) -> Option<Vec<String>> {
+    let give_up = tokio::time::Instant::now() + MASKS_WAIT;
+    loop {
+        let known = locked(live)
+            .get(&session)
+            .filter(|live| live.masked)
+            .map(|live| live.masks.clone());
+        if known.is_some() || tokio::time::Instant::now() >= give_up {
+            return known;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Held by whoever is working on something only one may work on at a time.
@@ -709,6 +733,11 @@ impl Inner {
             (None, false) => None,
         };
         if let Some(user) = &user {
+            // First of all, for a session this agent did not start itself:
+            // what must not be shown of it.
+            if !locked(&self.live).get(&id).is_some_and(|live| live.masked) {
+                self.remask(id, &entry.spec).await;
+            }
             let was_alive = locked(&self.live).get(&id).is_some_and(|live| live.alive);
             // Not being able to ask is not an answer: nothing is started,
             // stopped or cleaned up on the strength of it.
@@ -1075,6 +1104,7 @@ impl Inner {
         let reports = adapter.reports_state();
         self.update(id, |live| {
             live.masks = masks;
+            live.masked = true;
             live.note = notes.join("; ");
             live.limited = limited;
             live.failed = None;
@@ -1087,6 +1117,26 @@ impl Inner {
         self.edit(id, |entry| entry.said = reports.then(|| "idle".to_owned()));
         tracing::info!(session = %id, user = %user.name, "a session was started");
         Ok(())
+    }
+
+    /// The values a session was given that must not be shown, read again:
+    /// the agent was started anew while the session went on. The same
+    /// values `start` handed it — its database's password, which is worked
+    /// out and not kept, and its secrets, read where they are kept.
+    async fn remask(&self, id: Uuid, spec: &SessionSpec) {
+        let mut masks = Vec::new();
+        if spec.setup.database && !self.config.postgres_url_file.is_empty() {
+            masks.push(database::password_of(&self.key, id));
+        }
+        for secret in &spec.secrets {
+            if let Ok(value) = secrets::resolve(&self.sops, secret).await {
+                masks.push(value);
+            }
+        }
+        self.update(id, |live| {
+            live.masks = masks;
+            live.masked = true;
+        });
     }
 
     async fn database(&self, id: Uuid) -> Result<database::Database, String> {
@@ -1382,7 +1432,10 @@ impl Inner {
         tokio::select! {
             answered = answered => match answered {
                 Ok(mut reply) => {
-                    if listing && let Some(tools) = reply.result["tools"].as_array_mut() {
+                    if listing
+                        && let Some(tools) =
+                            reply.result.get_mut("tools").and_then(serde_json::Value::as_array_mut)
+                    {
                         tools.push(describe_tool());
                     }
                     reply
@@ -1563,11 +1616,11 @@ impl Inner {
         let cmd = Self::tmux(session, attach)
             .env("TERM", "xterm-256color")
             .cwd(&user.home);
+        // Nothing of a session is shown before it is known what must not be.
+        let masks = known_masks(&self.live, session)
+            .await
+            .ok_or("what this session must not show is not known yet: try again in a moment")?;
         let mut terminal = self.runner.pty(&user, cmd, size.cols, size.rows).await?;
-        let masks = locked(&self.live)
-            .get(&session)
-            .map(|live| live.masks.clone())
-            .unwrap_or_default();
 
         let inner = Arc::clone(self);
         tokio::spawn(async move {

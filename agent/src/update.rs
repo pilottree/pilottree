@@ -48,10 +48,10 @@ pub const RELEASE_KEY: Option<&str> = match option_env!("PILOTTREE_RELEASE_KEY")
 ///
 /// The keys the machine's own configuration names — or, when it names
 /// none, the key the running program's release was signed with. The key
-/// of the server it enrolled with only where the machine says so, or where
-/// that leaves no key at all (a program built from source, on a machine
-/// that names none): a server that has been taken over then cannot have a
-/// machine run a program of its own making.
+/// of the server it enrolled with only where the machine says so, or for a
+/// program built from source on a machine that names none: a server that
+/// has been taken over then cannot have a machine run a program of its own
+/// making.
 #[must_use]
 pub fn trusted_keys(
     config: &Config,
@@ -70,7 +70,11 @@ pub fn trusted_keys(
             .filter_map(|key| pilottree_proto::decode_key(key))
             .collect()
     };
-    if config.updates.server_key || trusted.is_empty() {
+    // "Nobody at all" is only ever a program built from source. One that
+    // was given a release key it cannot read came from a release that went
+    // wrong, and takes nobody's word rather than its server's.
+    let from_source = named.is_empty() && release_key.is_none();
+    if config.updates.server_key || from_source {
         trusted.extend(
             identity
                 .update_key
@@ -429,8 +433,10 @@ mod tests {
         assert_eq!(keys(&named, Some(&release)), [key_of(&other)]);
         named.updates.server_key = true;
         assert_eq!(keys(&named, Some(&release)), [key_of(&other), server]);
-        // A build given something that is no key carries none.
-        assert_eq!(keys(&auto(), Some("not a key")), [server]);
+        // A build given something that is no key is a release that went
+        // wrong: it takes nobody's word — not its server's by default.
+        assert!(keys(&auto(), Some("not a key")).is_empty());
+        assert_eq!(keys(&both, Some("not a key")), [server]);
 
         // And so: the same offer, signed by the server alone, is taken by a
         // program built from source and refused by one from a release —

@@ -128,6 +128,17 @@ pub fn fits(capability: &str, action: &Action) -> bool {
     }
 }
 
+/// Whether a variable says where programs are found, what a program loads
+/// before it begins, or what a shell runs before what it was given.
+fn redirects_a_program(name: &str) -> bool {
+    name == "PATH"
+        || name.starts_with("LD_")
+        || matches!(
+            name,
+            "BASH_ENV" | "ENV" | "SHELLOPTS" | "BASHOPTS" | "PS4" | "IFS" | "CDPATH" | "GLOBIGNORE"
+        )
+}
+
 /// The machine's own word on a ticket that is genuine: whether what it
 /// asks is allowed here at all.
 pub fn allowed_here(config: &Exec, ticket: &Ticket) -> Result<(), Refusal> {
@@ -187,6 +198,17 @@ pub fn allowed_here(config: &Exec, ticket: &Ticket) -> Result<(), Refusal> {
                 return no(format!(
                     "`{}` is not among the programs this machine's configuration lists",
                     argv[0]
+                ));
+            }
+            // Where the machine names its programs, what comes with a
+            // deployment command may not say where programs are found or
+            // what one loads before it begins: that would be another
+            // program under a listed one's name.
+            if !config.programs.is_empty()
+                && let Some(name) = env.keys().find(|name| redirects_a_program(name))
+            {
+                return no(format!(
+                    "`{name}` is not given to a program on a machine that lists its programs: it would change which program runs"
                 ));
             }
             if *timeout_seconds > config.max_seconds {
@@ -425,7 +447,10 @@ impl Inner {
         let id = Some(ticket.id);
         // An agent that does not know who it is acts on nothing.
         let agent = agent.ok_or_else(|| (id, TicketError::WrongAgent.into()))?;
-        let now = OffsetDateTime::now_utc() + *locked(&self.ahead);
+        // (A server's clock so far off that the sum is no time at all is
+        // not followed: the machine's own is used.)
+        let here = OffsetDateTime::now_utc();
+        let now = here.checked_add(*locked(&self.ahead)).unwrap_or(here);
         ticket
             .check(agent, now)
             .map_err(|error| (id, error.into()))?;
@@ -1311,7 +1336,41 @@ mod tests {
         }
         assert_eq!(code(allowed_here(&listed, &with_env)), "not_allowed_here");
         with_env.capability = DEPLOY_SCRIPT.to_owned();
-        assert_eq!(code(allowed_here(&listed, &with_env)), "ok");
+        // And even then not one that would make a listed program another:
+        // where programs are found, what one loads, what a shell runs first.
+        assert_eq!(code(allowed_here(&listed, &with_env)), "not_allowed_here");
+        for name in [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "BASH_ENV",
+            "ENV",
+            "SHELLOPTS",
+            "PS4",
+            "IFS",
+        ] {
+            let mut redirected = exec_ticket(&["docker", "ps"]);
+            redirected.capability = DEPLOY_SCRIPT.to_owned();
+            if let Action::Exec { env, .. } = &mut redirected.action {
+                env.insert(name.to_owned(), "/tmp/x".to_owned());
+            }
+            assert_eq!(
+                code(allowed_here(&listed, &redirected)),
+                "not_allowed_here",
+                "{name}"
+            );
+        }
+        let mut told = exec_ticket(&["docker", "ps"]);
+        told.capability = DEPLOY_SCRIPT.to_owned();
+        if let Action::Exec { env, .. } = &mut told.action {
+            env.insert("PILOTTREE_VERSION".to_owned(), "1.4.0".to_owned());
+            env.insert("APP_ENV".to_owned(), "staging".to_owned());
+        }
+        assert_eq!(code(allowed_here(&listed, &told)), "ok");
+        // A machine that lists no programs lets any be run, and so has
+        // nothing for an environment to get around.
+        let mut anything = listed.clone();
+        anything.programs.clear();
+        assert_eq!(code(allowed_here(&anything, &with_env)), "ok");
     }
 
     #[test]

@@ -525,6 +525,17 @@ impl Config {
         {
             return Err("exec: a program's name cannot be empty".to_owned());
         }
+        // `./deploy.sh` would be whatever is called that in the directory
+        // a ticket names.
+        if let Some(program) = exec
+            .programs
+            .iter()
+            .find(|program| program.contains('/') && !program.starts_with('/'))
+        {
+            return Err(format!(
+                "exec.programs: `{program}` is neither a program's name nor its whole path"
+            ));
+        }
         if config.modules.exec && config.observe {
             return Err(
                 "modules.exec needs `observe = false`: a machine that only reports does nothing it is asked"

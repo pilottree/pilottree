@@ -186,6 +186,39 @@ async fn an_agent_started_again_knows_what_its_sessions_were_doing() {
     assert!(machine.tmux_alive(id));
 }
 
+/// What a session must not show was only in the agent's memory: an agent
+/// started again — updated, restarted — reads it again before it shows
+/// anything of a session that went on without it.
+#[tokio::test]
+async fn a_secret_stays_off_the_screen_after_the_agent_is_started_again() {
+    let mut machine = Machine::new();
+    machine.connect().await;
+    let mut spec = machine.spec("frank");
+    spec.secrets = vec![SecretRef {
+        name: "STRIPE_KEY".to_owned(),
+        backend: "sops".to_owned(),
+        locator: "dev.enc.yaml#STRIPE_KEY".to_owned(),
+    }];
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+
+    machine.halt();
+    assert!(machine.tmux_alive(id));
+    machine.boot();
+    machine.connect().await;
+
+    // The runtime still has the secret; the screen still does not show it.
+    let term = machine.open(id, true).await;
+    machine.type_in(term, "env STRIPE_KEY\n").await;
+    machine.shows(term, "STRIPE_KEY=********").await;
+    assert!(
+        !machine.screen(term).contains(SECRET),
+        "{}",
+        machine.screen(term)
+    );
+}
+
 #[tokio::test]
 async fn two_sessions_share_no_port_no_directory_and_no_database() {
     let mut machine = Machine::new();

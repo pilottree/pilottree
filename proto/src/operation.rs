@@ -407,7 +407,12 @@ impl Ticket {
         if self.expires_at - self.issued_at > MAX_LIFETIME || self.expires_at < self.issued_at {
             return Err(TicketError::TooLong);
         }
-        if now > self.expires_at + CLOCK_SKEW {
+        // (A time so late that nothing can be added to it has not passed.)
+        if self
+            .expires_at
+            .checked_add(CLOCK_SKEW)
+            .is_some_and(|limit| now > limit)
+        {
             return Err(TicketError::Expired);
         }
         if now < self.issued_at - CLOCK_SKEW {

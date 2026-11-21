@@ -91,10 +91,9 @@ impl Inner {
         };
         let _held = turn.lock().await;
         let env = self.plain_env(&user, spec).await;
-        let masks = locked(&self.live)
-            .get(&asked.session)
-            .map(|live| live.masks.clone())
-            .unwrap_or_default();
+        let masks = super::known_masks(&self.live, asked.session)
+            .await
+            .ok_or("what this session must not show is not known yet")?;
         let title = one_line(&asked.title);
         let mut message = format!(
             "Deliver: {}\n\nPilotTree-Session: {}\nPilotTree-Delivery: {}\nPilotTree-User: {}\n",
