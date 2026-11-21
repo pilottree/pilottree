@@ -245,6 +245,12 @@ Not verified, and it matters:
   release, and the release key that would sign one does not exist yet.
 - **A review by someone outside.**
 - **The seven findings left** are open.
+- **One failure of the walk-through is not explained.** Of its last four
+  whole runs, one stopped where a member should have read a node's page:
+  nothing was shown to her, and the server had logged nothing. The runs
+  before and after passed, and thirty saves and eighty openings of that
+  page by hand did not bring it back. The walk-through now keeps what
+  every page showed, and what the server refused, when a step fails.
 
 ## Only the owner can
 
