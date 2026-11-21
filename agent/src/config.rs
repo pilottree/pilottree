@@ -1064,6 +1064,9 @@ mod tests {
             "[modules]\nexec = true",
             "[updates]\nmode = \"always\"",
             "[updates]\ntrusted_keys = [\"not a key\"]",
+            // Whatever is called that in the directory a ticket names.
+            "[exec]\nprograms = [\"./deploy.sh\"]",
+            "[exec]\nprograms = [\"bin/deploy\"]",
             "[inventory]\ndocker = true",
             "observe = \"no\"",
             "[sessions]\nisolation = \"containers\"",

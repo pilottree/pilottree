@@ -619,6 +619,12 @@ mod tests {
         // A clock a little off is forgiven; more is not.
         assert_eq!(ticket.check(agent, at(120 + 90)), Ok(()));
         assert_eq!(ticket.check(agent, at(120 + 91)), Err(TicketError::Expired));
+        // One dated at the end of time is a ticket like any other to
+        // check — not a way to stop the machine that reads it.
+        let mut last = ticket.clone();
+        last.expires_at = time::PrimitiveDateTime::MAX.assume_utc();
+        last.issued_at = last.expires_at - Duration::seconds(60);
+        assert_eq!(last.check(agent, at(0)), Err(TicketError::NotYetValid));
         assert_eq!(ticket.check(agent, at(-90)), Ok(()));
         assert_eq!(ticket.check(agent, at(-91)), Err(TicketError::NotYetValid));
         assert_eq!(
