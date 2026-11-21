@@ -84,6 +84,8 @@ const STAGING: &str = "shop (staging)";
 /// How far the story has been told.
 const SCENE_SET: i32 = 1;
 const STORY_TOLD: i32 = 2;
+/// It could not be told to the end; what was told of it is there.
+const STORY_STOPPED: i32 = 3;
 
 /// Makes sure the server and its database agree about what this is. Run
 /// at every start, after the schema is there and before anything listens.
@@ -183,7 +185,9 @@ async fn info(State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
         "ready": told >= SCENE_SET,
         "machine_online": machine_online(&state).await?,
         // Its sessions have done their work: something waits for a decision.
-        "story_told": told >= STORY_TOLD,
+        "story_told": told == STORY_TOLD,
+        // It was begun and could not be finished: the log says where.
+        "story_stopped": told == STORY_STOPPED,
     })))
 }
 
@@ -758,9 +762,19 @@ where
 /// Has a session's stand-in AI told something, as a task that runs by
 /// itself has its own told — and puts it on record the same way.
 async fn tell(state: &AppState, node: Uuid, session: Uuid, text: &str) -> Told<()> {
-    sessions::tell(state, session, text)
-        .await
-        .map_err(|error| error.message)?;
+    // The server hears that a session waits a moment after the session
+    // does: "not waiting for input right now" is asked again.
+    let mut tries = 0;
+    loop {
+        match sessions::tell(state, session, text).await {
+            Ok(()) => break,
+            Err(error) if error.code == "not_told" && tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(Wait::from_secs(1)).await;
+            }
+            Err(error) => return Err(error.message),
+        }
+    }
     let mut conn = state
         .pool
         .acquire()
@@ -801,7 +815,7 @@ async fn session(
 /// Until a session waits for a word again, having done at least `turns`.
 async fn waits(who: &Actor, session: Uuid, turns: u64) -> Told<()> {
     let path = format!("/api/v1/sessions/{session}");
-    until("a session of the stand-in runtime", 120, || async {
+    until("a session of the stand-in runtime", 300, || async {
         let seen = who.get(&path).await?;
         let done = seen["turns"].as_u64().unwrap_or(0);
         Ok((seen["state"] == "idle" && done >= turns).then_some(seen))
@@ -864,7 +878,7 @@ async fn tell_the_story(state: &AppState) -> Told<()> {
     )
     .await?)?;
     let sent = format!("/api/v1/deliveries/{delivery}");
-    until("the delivery's checks", 180, || async {
+    until("the delivery's checks", 300, || async {
         let seen = ben.get(&sent).await?;
         Ok((seen["state"] != "checking").then_some(seen))
     })
@@ -927,7 +941,7 @@ pub async fn run(state: AppState) {
                 match told(&state.pool).await {
                     Ok(told) if told >= SCENE_SET => {
                         // Told as far as it got; a visitor has the rest to do by hand.
-                        let _ = set_told(&state.pool, STORY_TOLD).await;
+                        let _ = set_told(&state.pool, STORY_STOPPED).await;
                     }
                     _ => return,
                 }

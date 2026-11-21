@@ -2025,6 +2025,7 @@
   "demo.machineWaiting": "替身機器還沒連上：樹已經在了，session 稍後就會出現。",
   "demo.storyComing": "機器已連上。有一個 session 正在做一點事，好讓你有東西可看：大約一分鐘。",
   "demo.storyTold": "有事項正在等待決定：以 Ada 或 Chen 的身分去核准，或以 Ben 的身分看 Ben 的 session。在 session 的終端機裡輸入 help。",
+  "demo.storyStopped": "session 的工作沒能做到最後——伺服器的日誌會說停在哪裡。其他的都在：照樣可以到處看看。",
   "demo.end": "要結束並清除一切：用啟動它的那個檔案執行 docker compose down -v。",
   "demo.banner": "展示模式——這裡沒有任何東西是真的。你現在是 {name}。",
   "demo.beSomeoneElse": "換一個身分",

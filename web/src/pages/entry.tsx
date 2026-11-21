@@ -70,6 +70,7 @@ interface Demonstration {
   ready: boolean;
   machine_online: boolean;
   story_told: boolean;
+  story_stopped: boolean;
 }
 
 /** A demonstration has no sign-in: whoever is here chooses who to be. */
@@ -116,7 +117,13 @@ export function DemoPage({ onDone }: { onDone: () => void }) {
             ))}
           </ul>
           <p className="muted" data-testid="demo-progress">
-            {!demo.data.machine_online ? t("demo.machineWaiting") : demo.data.story_told ? t("demo.storyTold") : t("demo.storyComing")}
+            {demo.data.story_told
+              ? t("demo.storyTold")
+              : demo.data.story_stopped
+                ? t("demo.storyStopped")
+                : demo.data.machine_online
+                  ? t("demo.storyComing")
+                  : t("demo.machineWaiting")}
           </p>
         </>
       )}

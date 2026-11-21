@@ -2025,6 +2025,7 @@
   "demo.machineWaiting": "The stand-in machine has not connected yet: the tree is there, sessions will be in a moment.",
   "demo.storyComing": "The machine is connected. A session is doing some work, so that there is something to look at: it takes a minute.",
   "demo.storyTold": "Something waits for a decision: be Ada or Chen to approve it, or Ben to see Ben's sessions. In a session's terminal, type help.",
+  "demo.storyStopped": "The sessions' work could not be done to the end — the server's log says where it stopped. Everything else is here: look around all the same.",
   "demo.end": "To end it and forget everything: docker compose down -v, with the file it was started from.",
   "demo.banner": "A demonstration — nothing here is real. You are {name}.",
   "demo.beSomeoneElse": "Be someone else",

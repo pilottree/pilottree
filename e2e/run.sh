@@ -147,6 +147,10 @@ cleanup() {
         echo "dev-1's agent and helper:"
         docker exec "$DEV" journalctl --no-pager -n 60 -u pilottree-agent -u pilottree-agent-helper 2>/dev/null || true
         echo "the server:"; compose logs --no-log-prefix --tail 40 server 2>&1 || true
+        if [ "${current:-}" = demo ]; then
+            echo "the demonstration's server:"; docker logs --tail 40 "${DEMO}-server-1" 2>&1 | grep -v '^$' || true
+            echo "the demonstration's machine:"; docker logs --tail 40 "${DEMO}-machine-1" 2>&1 || true
+        fi
     fi
     if [ -n "${started:-}" ] && { [ "${E2E_KEEP:-}" = 1 ] || [ -n "$resume" ]; }; then
         echo
