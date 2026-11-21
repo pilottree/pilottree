@@ -1,0 +1,61 @@
+# Makes a release from a tag (docs/RELEASING.md): builds the images for
+# both kinds of machine, pushes them, signs, and leaves a DRAFT release
+# with the files for a maintainer to look at and publish.
+#
+# It runs in the environment `release`, which holds the release key
+# (PILOTTREE_RELEASE_SIGNING_KEY) and must be set to need a maintainer's
+# approval for every run. Nothing here runs another project's action with
+# the key in reach: the steps are this repository's own scripts.
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: write # the draft release
+  packages: write # the images
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A builder that makes images for both kinds of machine
+        run: docker buildx create --use
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Build, push, list and sign
+        env:
+          PILOTTREE_RELEASE_SIGNING_KEY: ${{ secrets.PILOTTREE_RELEASE_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/release.key"
+          printf '%s\n' "$PILOTTREE_RELEASE_SIGNING_KEY" > "$key"
+          unset PILOTTREE_RELEASE_SIGNING_KEY
+          sh deploy/release/build.sh --version "${GITHUB_REF_NAME#v}" --key "$key"
+          rm -f "$key"
+      - name: A draft of the release, with its files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v version="$version" '
+            $0 ~ "^## " version "( |$)" { on = 1; next }
+            /^## / { on = 0 }
+            on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "PilotTree $version" --notes-file "$RUNNER_TEMP/notes.md" dist/*

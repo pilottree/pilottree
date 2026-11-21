@@ -1,0 +1,49 @@
+# What every change must pass (CONTRIBUTING.md). The same `make check` a
+# contributor runs: everything happens in the tools container.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: format, lint, licences and advisories, tests, console
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the tools image
+        run: make tools
+      - name: make check
+        run: make check
+
+  signed-off:
+    name: every commit is signed off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Signed-off-by, on each commit of the pull request
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=
+          for commit in $(git rev-list "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: .\+ <.\+>$'; then
+              echo "$(git log -1 --format='%h %s' "$commit") — not signed off (git commit -s)"
+              missing=yes
+            fi
+          done
+          [ -z "$missing" ]

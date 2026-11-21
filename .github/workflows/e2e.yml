@@ -1,0 +1,29 @@
+# The walk-through: installs from a release made on the spot and goes
+# through everything in a real browser, against real agents. It takes
+# about an hour and starts a privileged container, so it runs when asked
+# and once a week, not on every change.
+name: walk-through
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: make e2e
+        run: make e2e
+      - name: What each side said, if it failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: walk-through
+          path: e2e/out
+          if-no-files-found: ignore
