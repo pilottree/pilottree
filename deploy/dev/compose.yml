@@ -59,9 +59,11 @@ services:
       timeout: 3s
       retries: 30
     cpus: 2
-    # Every test has a database of its own, and all of them are in memory:
-    # a hundred and some of them need more than a gigabyte.
-    mem_limit: 2g
+    # Every test has a database of its own, and all of them are in memory
+    # until the run is over: a hundred and some of them come to about two
+    # gigabytes, and a server at its limit answers too slowly for the tests
+    # that wait for something to happen.
+    mem_limit: 4g
 
   # A throwaway S3-compatible storage for the tests of backups to a bucket:
   # one that checks request signatures, as the real ones do. Nothing in it
