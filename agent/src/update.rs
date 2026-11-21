@@ -37,39 +37,68 @@ pub fn can_replace(exe: &Path) -> bool {
     writable
 }
 
-/// Decides whether an offer may be taken at all. The reason for a refusal
-/// is reported to the server.
-pub fn consider(
+/// The key releases are signed with, when this program came from one: the
+/// build puts it in. A program built from source carries none.
+pub const RELEASE_KEY: Option<&str> = match option_env!("PILOTTREE_RELEASE_KEY") {
+    Some(key) if !key.is_empty() => Some(key),
+    _ => None,
+};
+
+/// Whose signature over a newer program this machine takes.
+///
+/// The keys the machine's own configuration names — or, when it names
+/// none, the key the running program's release was signed with. The key
+/// of the server it enrolled with only where the machine says so, or where
+/// that leaves no key at all (a program built from source, on a machine
+/// that names none): a server that has been taken over then cannot have a
+/// machine run a program of its own making.
+#[must_use]
+pub fn trusted_keys(
     config: &Config,
     identity: &Identity,
-    updates: UpdateMode,
-    own_version: &str,
-    manifest: &Manifest,
-    signature: &str,
-) -> Result<(), String> {
-    if updates != UpdateMode::Auto {
-        return Err("updates from the server are off on this machine".to_owned());
-    }
-    // The machine's own list of signers, when it has one, is the only one.
-    let trusted: Vec<[u8; 32]> = if config.updates.trusted_keys.is_empty() {
-        identity
-            .update_key
-            .as_deref()
+    release_key: Option<&str>,
+) -> Vec<[u8; 32]> {
+    let named = &config.updates.trusted_keys;
+    let mut trusted: Vec<[u8; 32]> = if named.is_empty() {
+        release_key
             .and_then(pilottree_proto::decode_key)
             .into_iter()
             .collect()
     } else {
-        config
-            .updates
-            .trusted_keys
+        named
             .iter()
             .filter_map(|key| pilottree_proto::decode_key(key))
             .collect()
     };
-    if !trusted
-        .iter()
-        .any(|key| update::verify(key, manifest, signature))
-    {
+    if config.updates.server_key || trusted.is_empty() {
+        trusted.extend(
+            identity
+                .update_key
+                .as_deref()
+                .and_then(pilottree_proto::decode_key),
+        );
+    }
+    trusted
+}
+
+/// Decides whether an offer may be taken at all. The reason for a refusal
+/// is reported to the server. `signatures` are the ones the offer came
+/// with: one by a key in `trusted` is enough.
+pub fn consider(
+    trusted: &[[u8; 32]],
+    updates: UpdateMode,
+    own_version: &str,
+    manifest: &Manifest,
+    signatures: &[&str],
+) -> Result<(), String> {
+    if updates != UpdateMode::Auto {
+        return Err("updates from the server are off on this machine".to_owned());
+    }
+    if !trusted.iter().any(|key| {
+        signatures
+            .iter()
+            .any(|signature| !signature.is_empty() && update::verify(key, manifest, signature))
+    }) {
         return Err("the program is not signed by a key this machine trusts".to_owned());
     }
     if manifest.target != pilottree_proto::target() {
@@ -318,7 +347,8 @@ mod tests {
     fn an_offer_is_taken_only_when_everything_about_it_is_right() {
         let (manifest, signature) = offer("1.1.0", &SERVER_SECRET);
         let ok = |config: &Config, mode, manifest: &Manifest, signature: &str| {
-            consider(config, &identity(), mode, "1.0.0", manifest, signature)
+            let trusted = trusted_keys(config, &identity(), None);
+            consider(&trusted, mode, "1.0.0", manifest, &[signature])
         };
         assert_eq!(ok(&auto(), UpdateMode::Auto, &manifest, &signature), Ok(()));
 
@@ -357,18 +387,71 @@ mod tests {
         ))];
         let (manifest, by_server) = offer("1.1.0", &SERVER_SECRET);
         let (_, by_release) = offer("1.1.0", &RELEASE_SECRET);
-        let check = |signature: &str| {
-            consider(
-                &config,
-                &identity(),
-                UpdateMode::Auto,
-                "1.0.0",
-                &manifest,
-                signature,
-            )
+        let trusted = trusted_keys(&config, &identity(), None);
+        let check = |signatures: &[&str]| {
+            consider(&trusted, UpdateMode::Auto, "1.0.0", &manifest, signatures)
         };
-        assert!(check(&by_server).is_err());
-        assert_eq!(check(&by_release), Ok(()));
+        assert!(check(&[&by_server]).is_err());
+        assert_eq!(check(&[&by_release]), Ok(()));
+        // Either of the signatures an offer comes with will do; none, or an
+        // empty one, will not.
+        assert_eq!(check(&[&by_server, &by_release]), Ok(()));
+        assert!(check(&[]).is_err());
+        assert!(check(&["", &by_server]).is_err());
+    }
+
+    fn key_of(secret: &[u8; 32]) -> [u8; 32] {
+        update::public_key(secret)
+    }
+
+    /// A program from a release takes the release's signature and not its
+    /// server's, unless the machine says otherwise; one built from source
+    /// has only its server to go by.
+    #[test]
+    fn a_program_from_a_release_does_not_take_its_servers_word_by_itself() {
+        let release = pilottree_proto::encode_key(&key_of(&RELEASE_SECRET));
+        let (server, released) = (key_of(&SERVER_SECRET), key_of(&RELEASE_SECRET));
+        let keys =
+            |config: &Config, carried: Option<&str>| trusted_keys(config, &identity(), carried);
+
+        // Built from source, nothing named: the server it enrolled with.
+        assert_eq!(keys(&auto(), None), [server]);
+        // From a release, nothing named: the release's key, and only it.
+        assert_eq!(keys(&auto(), Some(&release)), [released]);
+        // The machine may take its server's word as well — by saying so.
+        let mut both = auto();
+        both.updates.server_key = true;
+        assert_eq!(keys(&both, Some(&release)), [released, server]);
+        // What the machine names comes before what the program carries.
+        let other = [7u8; 32];
+        let mut named = auto();
+        named.updates.trusted_keys = vec![pilottree_proto::encode_key(&key_of(&other))];
+        assert_eq!(keys(&named, Some(&release)), [key_of(&other)]);
+        named.updates.server_key = true;
+        assert_eq!(keys(&named, Some(&release)), [key_of(&other), server]);
+        // A build given something that is no key carries none.
+        assert_eq!(keys(&auto(), Some("not a key")), [server]);
+
+        // And so: the same offer, signed by the server alone, is taken by a
+        // program built from source and refused by one from a release —
+        // which takes it once the release has signed it too.
+        let (manifest, by_server) = offer("1.1.0", &SERVER_SECRET);
+        let (_, by_release) = offer("1.1.0", &RELEASE_SECRET);
+        let taken = |trusted: &[[u8; 32]], signatures: &[&str]| {
+            consider(trusted, UpdateMode::Auto, "1.0.0", &manifest, signatures).is_ok()
+        };
+        assert!(taken(&keys(&auto(), None), &[&by_server, ""]));
+        assert!(!taken(&keys(&auto(), Some(&release)), &[&by_server, ""]));
+        assert!(taken(
+            &keys(&auto(), Some(&release)),
+            &[&by_server, &by_release]
+        ));
+        assert!(taken(&keys(&both, Some(&release)), &[&by_server, ""]));
+        // An enrolment that never learnt the server's key trusts nobody.
+        let mut unknown = identity();
+        unknown.update_key = None;
+        assert!(trusted_keys(&auto(), &unknown, None).is_empty());
+        assert!(!taken(&[], &[&by_server, &by_release]));
     }
 
     fn scratch() -> PathBuf {

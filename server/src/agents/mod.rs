@@ -345,7 +345,12 @@ impl Hub {
 #[derive(Clone)]
 pub struct Program {
     pub manifest: Manifest,
+    /// This server's own.
     pub signature: String,
+    /// The one the program came with, when it is from a release: an agent
+    /// from a release takes this one, and not the server's, unless its
+    /// machine says otherwise. Empty when there is none.
+    pub release_signature: String,
     pub bytes: Arc<Vec<u8>>,
 }
 
@@ -357,7 +362,10 @@ pub struct Programs {
 
 impl Programs {
     /// Reads `<dir>/<target>/pt-agent` and the `version` file beside it, and
-    /// signs what it finds. A directory that is not there means no programs.
+    /// signs what it finds; a `signature` file beside them is the release's
+    /// own over the same program, and is passed on as it is — the server
+    /// cannot tell whether a machine will take it, only the machine can.
+    /// A directory that is not there means no programs.
     #[must_use]
     pub fn load(dir: Option<&Path>, signing_key: &[u8; 32]) -> Self {
         let mut programs = Self::default();
@@ -375,12 +383,19 @@ impl Programs {
             ) else {
                 continue;
             };
-            programs.add(target, version.trim(), bytes, signing_key);
+            let release_signature = std::fs::read_to_string(path.join("signature"))
+                .map(|text| text.trim().to_owned())
+                .unwrap_or_default();
             tracing::info!(
                 target,
                 version = version.trim(),
+                from_a_release = !release_signature.is_empty(),
                 "an agent program is available"
             );
+            programs.add(target, version.trim(), bytes, signing_key);
+            if let Some(program) = programs.by_target.get_mut(target) {
+                program.release_signature = release_signature;
+            }
         }
         programs
     }
@@ -393,6 +408,7 @@ impl Programs {
             Program {
                 manifest,
                 signature,
+                release_signature: String::new(),
                 bytes: Arc::new(bytes),
             },
         );
@@ -544,6 +560,25 @@ mod tests {
         assert_eq!(programs.iter().count(), 1);
         let program = programs.get("x86_64-linux").unwrap();
         assert_eq!(program.manifest.version, "1.2.0");
+        assert!(update::verify(
+            &update::public_key(&key),
+            &program.manifest,
+            &program.signature
+        ));
+        // It came with no signature of a release's.
+        assert_eq!(program.release_signature, "");
+        // One that did is handed on with it, as it came.
+        let release = [4u8; 32];
+        let signed = update::sign(&release, &program.manifest);
+        std::fs::write(dir.join("x86_64-linux/signature"), format!("{signed}\n")).unwrap();
+        let programs = Programs::load(Some(&dir), &key);
+        let program = programs.get("x86_64-linux").unwrap();
+        assert_eq!(program.release_signature, signed);
+        assert!(update::verify(
+            &update::public_key(&release),
+            &program.manifest,
+            &program.release_signature
+        ));
         assert!(update::verify(
             &update::public_key(&key),
             &program.manifest,

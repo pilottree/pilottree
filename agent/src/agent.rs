@@ -452,9 +452,11 @@ impl Agent {
                             }
                         }
                         Down::Ping { id } => send!(Up::Pong { id }),
-                        Down::UpdateOffer { manifest, signature } => {
+                        Down::UpdateOffer { manifest, signature, release_signature } => {
+                            let trusted =
+                                update::trusted_keys(&self.config, &self.identity, update::RELEASE_KEY);
                             let considered = update::consider(
-                                &self.config, &self.identity, self.updates, VERSION, &manifest, &signature,
+                                &trusted, self.updates, VERSION, &manifest, &[&signature, &release_signature],
                             )
                             .and_then(|()| Download::start(&self.exe, manifest.clone()));
                             match considered {

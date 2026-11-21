@@ -232,8 +232,11 @@ async fn an_agent_enrols_once_with_a_code_and_is_known_by_its_key_after() {
     assert_eq!(identity.agent_id, Some(welcome.agent_id));
     assert_eq!(identity.pending_secret, None);
     assert!(!welcome.update_key.is_empty());
-    let after = owner.get(&format!("/api/v1/nodes/{node}/agent")).await.ok();
-    assert_eq!(after["agent"]["status"], "offline");
+    // (The server notices that it has gone a moment after it went.)
+    let after = eventually(&mut owner, &format!("/api/v1/nodes/{node}/agent"), |reply| {
+        reply["agent"]["status"] == "offline"
+    })
+    .await;
     assert_eq!(after["agent"]["limits"]["observe"], true);
     assert_eq!(after["agent"]["limits"]["updates"], "off");
     assert_eq!(
@@ -649,6 +652,7 @@ async fn agents_are_updated_one_at_a_time_and_a_failure_stops_the_rest() {
     let Down::UpdateOffer {
         manifest,
         signature,
+        ..
     } = next(&mut a_link).await
     else {
         panic!("expected an offer");

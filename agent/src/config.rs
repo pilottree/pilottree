@@ -258,9 +258,13 @@ pub struct Updates {
     /// `off` (the default) or `auto`: whether the server may replace this
     /// program with a signed newer version.
     pub mode: Mode,
-    /// Public keys trusted to sign an agent program. Empty: the key of the
-    /// server this agent enrolled with.
+    /// Public keys trusted to sign an agent program. Empty: the key this
+    /// program's release was signed with — or, for a program built from
+    /// source, the key of the server this agent enrolled with.
     pub trusted_keys: Vec<String>,
+    /// Take a program signed by the server alone as well: for a server
+    /// that hands out agent programs it built itself.
+    pub server_key: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -828,9 +832,14 @@ watch = []
 # "off": this program is updated by whoever looks after the machine.
 # "auto": the server may replace it with a signed newer version.
 mode = "{mode}"
-# Public keys trusted to sign an agent program. Empty: the key of the server
-# this agent enrolled with.
+# Public keys trusted to sign an agent program. Empty: the key this
+# program's release was signed with (`pt-agent status` names it) — or, for a
+# program built from source, the key of the server this agent enrolled with.
 trusted_keys = []
+# true: a program signed by the server alone is taken too. For a server that
+# hands out agent programs it built itself; it also means that whoever takes
+# that server over can replace this program.
+server_key = false
 
 [sessions]
 # "users": each account its own Linux user. "none": every session runs as

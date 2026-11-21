@@ -254,6 +254,7 @@ pub async fn drive(state: &AppState) -> ApiResult<()> {
             let offer = Down::UpdateOffer {
                 manifest: program.manifest.clone(),
                 signature: program.signature.clone(),
+                release_signature: program.release_signature.clone(),
             };
             if !state.agents.send(id, offer) {
                 continue;

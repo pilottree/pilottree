@@ -156,8 +156,28 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
                 limits.modules.into_iter().collect::<Vec<_>>().join(", ")
             );
             println!("updates:   {:?}", limits.updates);
+            match update::RELEASE_KEY {
+                Some(key) => {
+                    println!("release:   this program is from a release signed with {key}")
+                }
+                None => println!("release:   this program was built from source"),
+            }
             match Identity::load(&paths.state) {
                 Ok(identity) => {
+                    // Whose signature over a newer program is taken here.
+                    let trusted: Vec<String> =
+                        update::trusted_keys(&config, &identity, update::RELEASE_KEY)
+                            .iter()
+                            .map(|key| pilottree_proto::encode_key(key))
+                            .collect();
+                    println!(
+                        "trusts:    {}",
+                        if trusted.is_empty() {
+                            "nobody's signature".to_owned()
+                        } else {
+                            trusted.join(", ")
+                        }
+                    );
                     println!("server:    {}", identity.server_url);
                     println!("this key:  {}", identity.public_key);
                     match identity.agent_id {

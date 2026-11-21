@@ -350,8 +350,13 @@ pub enum Down {
     /// A newer program is available; fetch it if the machine allows.
     UpdateOffer {
         manifest: Manifest,
-        /// Over [`Manifest::signed_bytes`], base64url.
+        /// The server's own, over [`Manifest::signed_bytes`], base64url.
         signature: String,
+        /// The signature the program came with, when it is from a release:
+        /// over the same bytes, by the key releases are signed with. A
+        /// machine decides which of the two it takes.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        release_signature: String,
     },
     UpdateChunk {
         version: String,
@@ -885,6 +890,35 @@ mod tests {
         // What is required stays required.
         assert!(Up::decode(br#"{"t":"hello"}"#).is_err());
         assert!(Up::decode(br#"{"seq":1}"#).is_err());
+    }
+
+    /// An offer says who signed the program: the server always, a release
+    /// when the program is from one. A server from before releases were
+    /// signed says nothing of a release, and that reads as "none".
+    #[test]
+    fn an_offer_may_carry_a_releases_signature_beside_the_servers() {
+        let manifest = Manifest::of("1.1.0", "x86_64-linux", b"a program");
+        let offer = |release: &str| Down::UpdateOffer {
+            manifest: manifest.clone(),
+            signature: "the server's".to_owned(),
+            release_signature: release.to_owned(),
+        };
+        let wire: Value = serde_json::from_slice(&offer("the release's").encode()).unwrap();
+        assert_eq!(wire["signature"], "the server's");
+        assert_eq!(wire["release_signature"], "the release's");
+        assert_eq!(
+            Down::decode(&offer("the release's").encode()).unwrap(),
+            offer("the release's")
+        );
+        // None is not sent, and none sent is none.
+        let wire: Value = serde_json::from_slice(&offer("").encode()).unwrap();
+        assert!(wire.get("release_signature").is_none());
+        let older =
+            json!({ "t": "update_offer", "manifest": manifest, "signature": "the server's" });
+        assert_eq!(
+            Down::decode(older.to_string().as_bytes()).unwrap(),
+            offer("")
+        );
     }
 
     proptest! {
