@@ -39,7 +39,10 @@ COPY deploy/cross.sh /cross.sh
 RUN . /cross.sh \
  && for cpu in $agent_cpus; do \
         toolchain "$cpu"; targets="${targets:-} $gnu $musl"; \
-        if [ "$cpu" != "$(uname -m)" ]; then cross="${cross:-} gcc-$(echo "$cpu" | tr _ -)-linux-gnu"; fi; \
+        if [ "$cpu" != "$(uname -m)" ]; then \
+            case "$cpu" in aarch64) debian=arm64 ;; x86_64) debian=amd64 ;; esac; \
+            cross="${cross:-} gcc-$(echo "$cpu" | tr _ -)-linux-gnu libc6-dev-$debian-cross"; \
+        fi; \
     done \
  && apt-get update \
  && apt-get install -y --no-install-recommends musl-tools ${cross:-} \

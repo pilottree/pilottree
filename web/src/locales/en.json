@@ -415,7 +415,6 @@
   "agent.issuedTitle": "Install the agent",
   "agent.issuedIntro": "This code is shown only now. It carries this server's key, so the agent knows whom it must be talking to. It works once, until",
   "agent.onTheMachine": "On the machine",
-  "agent.machineKind": "Kind of machine",
   "agent.noProgram": "This server holds no agent program to download. Copy pt-agent to the machine yourself, then run:",
   "agent.optionUpdates": "Let this server update the agent (otherwise you update it on the machine)",
   "agent.optionContainers": "Let the agent list containers (adds its user to the docker group, which is as good as root on that machine)",

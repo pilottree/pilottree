@@ -169,10 +169,15 @@ In the console: create a node of the kind *Server* for the machine, open its
 
 **On the machine, as a service** (the usual way; lists systemd services too):
 
-    curl -fsSLo pt-agent https://pilottree.example.com/agent/v1/programs/x86_64-linux
-    echo "<sha256 shown in the console>  pt-agent" | sha256sum -c -
+    kind=$(uname -m)-linux
+    case $kind in x86_64-linux) sum=<shown in the console> ;; aarch64-linux) sum=<shown in the console> ;; *) sum="no agent program for $kind" ;; esac
+    curl -fsSLo pt-agent https://pilottree.example.com/agent/v1/programs/$kind
+    echo "$sum  pt-agent" | sha256sum -c -
     chmod +x pt-agent
     sudo ./pt-agent install --server https://pilottree.example.com --code pte1.…
+
+(The machine says what kind it is — x86_64 or arm64 — and the program for
+that kind is fetched and checked against the checksum for it.)
 
 `install` creates the user `pt-agent`, puts the program in
 `/opt/pilottree-agent`, writes `/etc/pilottree/agent.toml` and a systemd

@@ -415,7 +415,6 @@
   "agent.issuedTitle": "安裝 agent",
   "agent.issuedIntro": "註冊碼只顯示這一次。它帶有這台 server 的金鑰，讓 agent 知道應該連到誰。只能用一次，有效至",
   "agent.onTheMachine": "在主機上執行",
-  "agent.machineKind": "主機類型",
   "agent.noProgram": "這台 server 沒有可下載的 agent 程式。請自行把 pt-agent 複製到主機上，再執行：",
   "agent.optionUpdates": "允許這台 server 更新 agent（否則要到主機上自行更新）",
   "agent.optionContainers": "讓 agent 列出容器（會把它的使用者加入 docker 群組，在那台主機上等同 root）",

@@ -410,7 +410,6 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
   const [operations, setOperations] = useState(false);
   const [containers, setContainers] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
-  const [target, setTarget] = useState("");
   const { run, busy, error } = useAction();
   if (!issued) {
     return (
@@ -421,7 +420,6 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
             await run(async () => {
               const answer = await post<Issued>(`/api/v1/nodes/${node.id}/agent`, { name });
               setIssued(answer);
-              setTarget(answer.programs[0]?.target ?? "");
             });
           }}
         >
@@ -440,17 +438,22 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
       </Dialog>
     );
   }
-  const program = issued.programs.find((candidate) => candidate.target === target);
   const options = `${updates ? " --updates auto" : ""}${containers ? " --containers" : ""}${sessions ? " --sessions" : ""}${operations ? " --exec" : ""}`;
   const install = `sudo ./pt-agent install --server ${issued.server_url} --code ${issued.code}${options}`;
-  const commands = program
-    ? [
-        `curl -fsSLo pt-agent ${issued.server_url}/agent/v1/programs/${program.target}`,
-        `echo "${program.sha256}  pt-agent" | sha256sum -c -`,
-        "chmod +x pt-agent",
-        install,
-      ].join("\n")
-    : install;
+  // The machine says what kind it is: whoever copies this cannot fetch the
+  // program for another kind, and the checksum is the one for what was fetched.
+  const sums = issued.programs.map((candidate) => `${candidate.target}) sum=${candidate.sha256} ;;`).join(" ");
+  const commands =
+    issued.programs.length > 0
+      ? [
+          "kind=$(uname -m)-linux",
+          `case $kind in ${sums} *) sum="no agent program for $kind" ;; esac`,
+          `curl -fsSLo pt-agent ${issued.server_url}/agent/v1/programs/$kind`,
+          'echo "$sum  pt-agent" | sha256sum -c -',
+          "chmod +x pt-agent",
+          install,
+        ].join("\n")
+      : install;
   return (
     <Dialog title={t("agent.issuedTitle")} onClose={onClose} wide>
       <p>
@@ -458,18 +461,7 @@ function Enroll({ node, replacing, production, onClose }: { node: { id: string; 
       </p>
       <Copyable text={issued.code} />
       <h3>{t("agent.onTheMachine")}</h3>
-      {issued.programs.length > 1 && (
-        <Field label={t("agent.machineKind")}>
-          <select value={target} onChange={(event) => setTarget(event.target.value)}>
-            {issued.programs.map((candidate) => (
-              <option key={candidate.target} value={candidate.target}>
-                {candidate.target} · {candidate.version}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-      {!program && <p className="muted">{t("agent.noProgram")}</p>}
+      {issued.programs.length === 0 && <p className="muted">{t("agent.noProgram")}</p>}
       <label className="check">
         <input type="checkbox" checked={updates} onChange={(event) => setUpdates(event.target.checked)} /> {t("agent.optionUpdates")}
       </label>

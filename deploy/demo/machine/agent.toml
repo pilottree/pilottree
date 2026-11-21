@@ -21,6 +21,10 @@ mode = "off"
 isolation = "none"
 # No AI account is needed: "fake" is a stand-in that does what it is told.
 runtimes = ["fake", "shell"]
+# This container has one user and no root: what a machine keeps under /run
+# is kept beside the agent's own files.
+runtime_dir = "/var/lib/pilottree-agent/run"
+hook_socket = "/var/lib/pilottree-agent/hook.sock"
 
 [exec]
 capabilities = ["read", "exec", "deploy.script"]
