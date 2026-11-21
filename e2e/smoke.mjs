@@ -112,6 +112,22 @@ async function typeIn(page, text) {
 /** Everything a terminal shows now. */
 const terminalText = (page) => page.locator(".xterm-rows").innerText();
 
+/**
+ * Opens a node from the tree, and one of its tabs. The tab is found by the
+ * node's own address, so it cannot be the tab of whichever node the page
+ * was showing before.
+ */
+async function openNode(page, name, tab) {
+  const node = page.locator(".tree a").filter({ hasText: name });
+  const address = await node.getAttribute("href");
+  await node.click();
+  await page
+    .getByRole("link", { name: tab, exact: true })
+    .and(page.locator(`a[href^="${address}/"]`))
+    .click();
+  await page.waitForURL((url) => url.pathname.startsWith(`${address}/`));
+}
+
 /** The row of an agent on Administration → Agents. */
 async function agentRow(page, name) {
   await page.goto(`${base}/admin/agents`);
@@ -121,6 +137,22 @@ async function agentRow(page, name) {
 }
 
 const browser = await chromium.launch();
+// What the server refused or failed, in every browser: said when a step
+// fails, since a page that shows nothing often shows it for that reason.
+const refusals = [];
+const newContext = browser.newContext.bind(browser);
+browser.newContext = async (options) => {
+  const context = await newContext(options);
+  context.on("response", (response) => {
+    if (response.status() < 400) return;
+    const { pathname } = new URL(response.url());
+    refusals.push(`${new Date().toISOString().slice(11, 19)} ${response.status()} ${response.request().method()} ${pathname}`);
+  });
+  context.on("requestfailed", (request) => {
+    refusals.push(`${new Date().toISOString().slice(11, 19)} failed (${request.failure()?.errorText}) ${request.method()} ${new URL(request.url()).pathname}`);
+  });
+  return context;
+};
 try {
   if (phase === "1") {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
@@ -579,8 +611,7 @@ try {
     for (const { name, page } of people) {
       console.log(`${name} starts a session`);
       await page.goto(`${base}/tree`);
-      await page.locator(".tree a").filter({ hasText: /app$/ }).click();
-      await page.getByRole("link", { name: "Sessions", exact: true }).click();
+      await openNode(page, /app$/, "Sessions");
       await page.getByRole("button", { name: "New session" }).click();
       const dialog = page.locator("dialog[open]");
       await field(dialog, "Name").fill(`${name}'s work`);
@@ -927,8 +958,7 @@ try {
 
     console.log("on the repository an AI changes files without asking each time; how its deliveries are checked");
     await owner.goto(`${base}/tree`);
-    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await owner.getByRole("link", { name: "Permissions" }).click();
+    await openNode(owner, /app$/, "Permissions");
     await owner.getByRole("button", { name: "Full", exact: true }).click();
     await owner.locator("dialog[open]").getByRole("button", { name: "Yes, allow it" }).click();
     await confirmIfAsked(owner, secret, owner.getByText("An AI may do what its owner may do, directly."));
@@ -1089,8 +1119,7 @@ try {
 
     console.log("a node's activity, and who ran what");
     await owner.goto(`${base}/tree`);
-    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await owner.getByRole("link", { name: "Activity", exact: true }).click();
+    await openNode(owner, /app$/, "Activity");
     await owner.locator("ul.timeline li.event", { hasText: "A delivery was merged: Notes for the shop" }).waitFor({ timeout: 30000 });
     await owner.getByTestId("turn-row").filter({ hasText: "Keep notes in a table" }).waitFor();
     // Most turns only ask something. Those that changed something are a short list.
@@ -1151,8 +1180,7 @@ try {
 
     console.log("the next session is told it as it starts, finds it and reads it");
     await pam.goto(`${base}/tree`);
-    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await openNode(pam, /app$/, "Sessions");
     await pam.getByRole("button", { name: "New session" }).click();
     await startSession(pam, "pam looks again");
     await terminalShows(pam, "told at the start");
@@ -1180,8 +1208,7 @@ try {
 
     console.log("a page for people, on the node");
     await owner.goto(`${base}/tree`);
-    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await owner.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await openNode(owner, /app$/, "Memory and manual");
     await owner.getByText("This node has no page yet").waitFor();
     await owner.getByRole("button", { name: "Write the page" }).click();
     const editor = owner.locator("dialog[open]");
@@ -1190,8 +1217,7 @@ try {
     await editor.getByRole("button", { name: "Save" }).click();
     await owner.getByTestId("manual").getByText("The shop's storefront.").waitFor({ timeout: 30000 });
     await pam.goto(`${base}/tree`);
-    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await pam.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await openNode(pam, /app$/, "Memory and manual");
     await pam.getByTestId("manual").getByText("The shop's storefront.").waitFor({ timeout: 30000 });
     expect(true, "the owner writes and publishes the node's page, and a member reads it");
     await owner.screenshot({ path: "out/38-manual.png", fullPage: true });
@@ -1225,8 +1251,7 @@ try {
 
     console.log("what the week was spent on");
     await owner.goto(`${base}/tree`);
-    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await owner.getByRole("link", { name: "Memory and manual", exact: true }).click();
+    await openNode(owner, /app$/, "Memory and manual");
     await owner.getByRole("button", { name: "The last seven days" }).click();
     const week = await owner.getByTestId("document").innerText();
     expect(week.includes("Who worked on it") && week.includes("Add the notes") && week.includes("Notes for the shop"),
@@ -1560,8 +1585,7 @@ try {
     const { page: pam, save: keepPam } = await memberPage(browser, "pam");
     pam.on("pageerror", (error) => errors.push(String(error)));
     await pam.goto(`${base}/tree`);
-    await pam.locator(".tree a").filter({ hasText: "sensor-1" }).click();
-    await pam.getByRole("link", { name: "Operations", exact: true }).click();
+    await openNode(pam, "sensor-1", "Operations");
     const offered = pam.getByTestId("module-operations");
     await offered.waitFor({ timeout: 30000 });
     await field(offered, "Operation").selectOption({ label: "Write firmware to the device — Bench devices (example)" });
@@ -1585,8 +1609,7 @@ try {
     // set up for it yet: nothing of it is started.
     const { page: pam, save } = await memberPage(browser, "pam");
     await pam.goto(`${base}/tree`);
-    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await openNode(pam, /app$/, "Sessions");
     await pam.getByRole("button", { name: "New session" }).click();
     const dialog = pam.locator("dialog[open]");
     await field(dialog, "Name").fill("pam with the second runtime");
@@ -1729,8 +1752,7 @@ try {
     const { page: owner, save } = await ownerPage(browser);
     const { page: pam, save: keepPam } = await memberPage(browser, "pam");
     await pam.goto(`${base}/tree`);
-    await pam.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await pam.getByRole("link", { name: "Sessions", exact: true }).click();
+    await openNode(pam, /app$/, "Sessions");
     await pam.getByRole("button", { name: "New session" }).click();
     const starting = pam.locator("dialog[open]");
     await field(starting, "Name").fill("pam's work for review");
@@ -1813,8 +1835,7 @@ try {
     }
 
     console.log("a task on the repository, run now");
-    await owner.locator(".tree a").filter({ hasText: /app$/ }).click();
-    await owner.getByRole("link", { name: "Sessions", exact: true }).click();
+    await openNode(owner, /app$/, "Sessions");
     const tasks = owner.getByTestId("tasks");
     await tasks.getByRole("button", { name: "Define a task" }).click();
     const editor = owner.locator("dialog[open]");
@@ -1966,6 +1987,24 @@ try {
     await save();
   }
   console.log(`phase ${phase} passed`);
+} catch (error) {
+  // What every page showed when it went wrong: a picture of each, and the
+  // words of whatever dialog or error was open — the reason is usually there.
+  let n = 0;
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) {
+      n += 1;
+      const picture = `out/failed-${phase}-${n}.png`;
+      await page.screenshot({ path: picture, fullPage: true }).catch(() => {});
+      const said = await page
+        .locator("dialog[open], [role=alert], .error")
+        .allInnerTexts()
+        .catch(() => []);
+      console.log(`when it failed, ${picture} was at ${page.url()}${said.length ? `, saying: ${said.join(" | ").replace(/\s+/g, " ").slice(0, 600)}` : ""}`);
+    }
+  }
+  if (refusals.length) console.log(`the last the server refused or failed:\n  ${refusals.slice(-15).join("\n  ")}`);
+  throw error;
 } finally {
   await browser.close();
 }
