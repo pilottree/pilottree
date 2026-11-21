@@ -248,7 +248,41 @@ pub fn base_env(user: &UserInfo) -> BTreeMap<String, String> {
     .collect()
 }
 
-/// The program and arguments that run `cmd` as `who`, and its environment.
+/// Where the programs that change user are found: the system's own
+/// directories, which only root writes to. Never looked for along a
+/// `PATH` — least of all the `PATH` of the user to become, which begins in
+/// that user's home.
+const SYSTEM_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+/// A program of the system's, by its whole path.
+#[must_use]
+pub fn system_program(name: &str) -> String {
+    SYSTEM_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| Path::new(SYSTEM_DIRS[0]).join(name))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What a program that changes user runs with while it is still root:
+/// nothing anyone chose. What the user's program is to have reaches it
+/// after the change, as arguments — a variable such as `LD_PRELOAD` or
+/// `PATH` given to the program that is still root would be root's to obey.
+fn changing_user_env() -> BTreeMap<String, String> {
+    [
+        ("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"),
+        ("LANG", "C.UTF-8"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect()
+}
+
+/// The program and arguments that run `cmd` as `who`, and the environment
+/// of the program started here — which, for another user, is the one that
+/// changes user and not yet theirs.
 #[must_use]
 pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
     let me = myself();
@@ -261,15 +295,8 @@ pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
     let mut argv = Vec::new();
     match (who, cmd.unit.as_ref().filter(|_| has_systemd())) {
         (As::User(user), Some(unit)) => {
-            argv.extend(
-                [
-                    "systemd-run",
-                    "--quiet",
-                    "--collect",
-                    "--service-type=forking",
-                ]
-                .map(str::to_owned),
-            );
+            argv.push(system_program("systemd-run"));
+            argv.extend(["--quiet", "--collect", "--service-type=forking"].map(str::to_owned));
             argv.push(format!("--unit={}", unit.name));
             // By name, so that the unit says whose it is.
             argv.push(format!("--uid={}", user.name));
@@ -293,11 +320,23 @@ pub fn plan(who: As<'_>, cmd: &Cmd) -> (Vec<String>, BTreeMap<String, String>) {
                 argv.push(format!("--setenv={name}={value}"));
             }
             argv.push("--".to_owned());
+            env = changing_user_env();
         }
         (As::User(user), None) => {
-            argv.extend(["setpriv".to_owned(), format!("--reuid={}", user.uid)]);
+            argv.extend([system_program("setpriv"), format!("--reuid={}", user.uid)]);
             argv.push(format!("--regid={}", user.gid));
             argv.extend(["--init-groups", "--"].map(str::to_owned));
+            // From here on it is the user: `env` gives the program its
+            // environment, and a shell finds the program along the user's
+            // own `PATH` and becomes it. (The shell is there so that a
+            // program whose name holds a `=` is not read as a variable.)
+            argv.extend([system_program("env"), "-i".to_owned()]);
+            for (name, value) in &env {
+                argv.push(format!("{name}={value}"));
+            }
+            argv.extend([system_program("sh"), "-c".to_owned()]);
+            argv.extend(["exec \"$@\"", "sh"].map(str::to_owned));
+            env = changing_user_env();
         }
         (As::Me, _) => {}
     }
@@ -431,28 +470,122 @@ mod tests {
     fn another_user_is_reached_through_setpriv_with_its_own_environment() {
         let alice = find_user(PASSWD, "pt-alice").unwrap();
         let cmd = Cmd::new(["tmux", "ls"]).env("TERM", "xterm");
-        let (argv, env) = plan(As::User(&alice), &cmd);
+        let (argv, _) = plan(As::User(&alice), &cmd);
+        let change = &argv[..5];
+        assert!(change[0].ends_with("/setpriv"), "{argv:?}");
         assert_eq!(
-            argv,
-            [
-                "setpriv",
-                "--reuid=1001",
-                "--regid=1001",
-                "--init-groups",
-                "--",
-                "tmux",
-                "ls"
-            ]
+            change[1..],
+            ["--reuid=1001", "--regid=1001", "--init-groups", "--"]
         );
-        assert_eq!(env["HOME"], "/home/pt-alice");
-        assert_eq!(env["USER"], "pt-alice");
-        assert_eq!(env["TERM"], "xterm");
-        assert!(env["PATH"].starts_with("/home/pt-alice/.local/bin:"));
+        // What the program is to have is handed over after the change of
+        // user, by `env`, and the program found from there.
+        let after = &argv[5..];
+        assert!(after[0].ends_with("/env") && after[1] == "-i", "{argv:?}");
+        for given in ["HOME=/home/pt-alice", "USER=pt-alice", "TERM=xterm"] {
+            assert!(after.contains(&given.to_owned()), "{given} in {argv:?}");
+        }
+        assert!(
+            after
+                .iter()
+                .any(|one| one.starts_with("PATH=/home/pt-alice/.local/bin:"))
+        );
+        let tail = &argv[argv.len() - 6..];
+        assert!(tail[0].ends_with("/sh"), "{argv:?}");
+        assert_eq!(tail[1..], ["-c", "exec \"$@\"", "sh", "tmux", "ls"]);
         // Nothing of this process's own environment comes along.
-        assert!(!env.contains_key("CARGO_HOME"));
+        assert!(!argv.iter().any(|one| one.starts_with("CARGO_HOME=")));
 
-        let (argv, _) = plan(As::Me, &cmd);
+        let (argv, env_of_mine) = plan(As::Me, &cmd);
         assert_eq!(argv, ["tmux", "ls"]);
+        assert_eq!(env_of_mine["TERM"], "xterm");
+    }
+
+    /// The program that changes user is still root while it starts: it is
+    /// found where only root writes, and is given nothing that the user it
+    /// is about to become, or whoever asked, could have chosen. A `PATH`
+    /// that begins in that user's home, or an `LD_PRELOAD`, in the hands of
+    /// a program that is still root would make the user root.
+    #[test]
+    fn what_changes_user_takes_nothing_from_the_user_or_the_asker() {
+        let alice = find_user(PASSWD, "pt-alice").unwrap();
+        let hostile = Cmd::new(["true"])
+            .env("LD_PRELOAD", "/home/pt-alice/evil.so")
+            .env("LD_LIBRARY_PATH", "/home/pt-alice/lib")
+            .env("PATH", "/home/pt-alice/bin:/usr/bin");
+        let unit = Unit {
+            name: "pt-session-0123456789abcdef0123456789abcdef".to_owned(),
+            ..Unit::default()
+        };
+        let in_a_unit = Cmd {
+            unit: Some(unit),
+            ..hostile.clone()
+        };
+        for cmd in [hostile, in_a_unit] {
+            let (argv, env) = plan(As::User(&alice), &cmd);
+            // By its whole path, in one of the system's own directories.
+            let program = Path::new(&argv[0]);
+            assert!(
+                SYSTEM_DIRS
+                    .iter()
+                    .any(|dir| program.parent() == Some(Path::new(dir))),
+                "{argv:?}"
+            );
+            // Its own environment: two fixed things.
+            let names: Vec<&str> = env.keys().map(String::as_str).collect();
+            assert_eq!(names, ["LANG", "PATH"], "{env:?}");
+            assert_eq!(env["PATH"], "/usr/sbin:/usr/bin:/sbin:/bin");
+            assert!(
+                !env.values().any(|value| value.contains("pt-alice")),
+                "{env:?}"
+            );
+            // The user's program still gets what was asked for it.
+            assert!(
+                argv.iter()
+                    .any(|one| one.ends_with("LD_PRELOAD=/home/pt-alice/evil.so")),
+                "{argv:?}"
+            );
+        }
+    }
+
+    /// From `env` on, the plan is what the user's own side of it does:
+    /// here it is run for real, as whoever runs the tests.
+    #[tokio::test]
+    async fn after_the_change_the_program_is_found_along_its_own_path_and_given_its_own_variables()
+    {
+        let alice = find_user(PASSWD, "pt-alice").unwrap();
+        let dir = std::env::temp_dir().join(format!("pt-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A program with a `=` in its name, found only along the PATH given.
+        let program = dir.join("says=so");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\necho \"$GIVEN|$1|${LANG_OF_THE_ASKER:-none}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let cmd = Cmd::new(["says=so", "a b"])
+            .env("GIVEN", "yes; it is")
+            .env("PATH", &format!("{}:/usr/bin:/bin", dir.display()));
+        let (argv, _) = plan(As::User(&alice), &cmd);
+        let from_env = argv.iter().position(|one| one.ends_with("/env")).unwrap();
+        let out = tokio::process::Command::new(&argv[from_env])
+            .args(&argv[from_env + 1..])
+            .env_clear()
+            .env("LANG_OF_THE_ASKER", "should not arrive")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "yes; it is|a b|none\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
