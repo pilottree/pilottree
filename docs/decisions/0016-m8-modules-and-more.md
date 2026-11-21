@@ -1,6 +1,6 @@
 # 0016 — M8: extension modules, a second AI runtime, batches, deployment windows and groups, review round trips, tasks that run by themselves
 
-2026-11-20 · made while building M8 · not yet confirmed by the owner
+2026-11-20 · made while building M8 · confirmed by the owner 2026-11-21
 
 SPEC §13 gives M8 one line: extension modules from outside (loading,
 signing, an index, tools for whoever writes one); the Codex adapter;
