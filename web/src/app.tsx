@@ -6,7 +6,7 @@ import { I18n, LOCALES, type Locale, initialLocale, translator, useI18n } from "
 import { AccountPage } from "./pages/account";
 import { AdminPage } from "./pages/admin";
 import { BrowserPage, EntrancesPage } from "./pages/browser";
-import { EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
+import { DemoPage, EnrollPage, InvitePage, LoginPage, SecondFactorPage, SetupPage } from "./pages/entry";
 import { DeliveriesPage, DeliveryPage, WorkItemPage, WorkPage } from "./pages/delivery";
 import { BatchesPage } from "./pages/batches";
 import { ApprovalsPage, OperationPage, StopBar } from "./pages/operations";
@@ -48,7 +48,7 @@ function Gate() {
   const { t } = useI18n();
   const path = usePath();
   const auth = useLoad(() => get<AuthState>("/api/v1/auth/state"), []);
-  const setup = useLoad(() => get<{ initialized: boolean; recovery_pending: boolean }>("/api/v1/setup/status"), []);
+  const setup = useLoad(() => get<{ initialized: boolean; recovery_pending: boolean; demo?: boolean }>("/api/v1/setup/status"), []);
   useEffect(() => onSessionEnded(auth.reload), [auth.reload]);
   // Once signed in, the pages for getting in have nothing left to show.
   const signedIn = auth.data?.stage === "full";
@@ -73,8 +73,10 @@ function Gate() {
   if (stage === "second_factor") return <SecondFactorPage auth={auth.data} onDone={refresh} />;
   if (stage === "full" && auth.data.account) {
     const passkey = Boolean(auth.data.methods?.includes("passkey"));
-    return <Console session={{ account: auth.data.account, refresh }} passkey={passkey} />;
+    return <Console session={{ account: auth.data.account, refresh }} passkey={passkey} demo={Boolean(setup.data.demo)} />;
   }
+  // A demonstration has made-up people and no sign-in: a visitor chooses who to be.
+  if (setup.data.demo) return <DemoPage onDone={refresh} />;
   if (path.startsWith("/invite/")) return <InvitePage token={path.slice("/invite/".length)} onDone={refresh} />;
   if (!setup.data.initialized || (path === "/setup" && setup.data.recovery_pending)) {
     return <SetupPage first={!setup.data.initialized} onDone={refresh} />;
@@ -87,7 +89,7 @@ function Gate() {
   );
 }
 
-function Console({ session, passkey }: { session: Session; passkey: boolean }) {
+function Console({ session, passkey, demo }: { session: Session; passkey: boolean; demo: boolean }) {
   const { t, locale, setLocale } = useI18n();
   const path = usePath();
   const section = path.split("/")[1] ?? "";
@@ -141,6 +143,14 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
   ];
   return (
     <>
+      {demo && (
+        <div className="demo-banner" data-testid="demo-banner">
+          {t("demo.banner", { name: session.account.display_name })}{" "}
+          <button type="button" className="linklike" onClick={signOut}>
+            {t("demo.beSomeoneElse")}
+          </button>
+        </div>
+      )}
       <header className="top">
         <Link to="/" className="brand">
           PilotTree
@@ -217,13 +227,13 @@ function Console({ session, passkey }: { session: Session; passkey: boolean }) {
           <TreePage session={session} path={path} />
         )}
       </main>
-      <ReauthHost passkey={passkey} />
+      <ReauthHost passkey={passkey} demo={demo} />
     </>
   );
 }
 
 /** Asks for the password and a fresh code when the server wants identity confirmed. */
-function ReauthHost({ passkey }: { passkey: boolean }) {
+function ReauthHost({ passkey, demo }: { passkey: boolean; demo: boolean }) {
   const { t } = useI18n();
   const [pending, setPending] = useState<((confirmed: boolean) => void) | null>(null);
   const [password, setPassword] = useState("");
@@ -250,6 +260,28 @@ function ReauthHost({ passkey }: { passkey: boolean }) {
       throw caught;
     }
   };
+  // In a demonstration nobody has a password: what would ask for one says
+  // that it would, and goes on.
+  if (demo) {
+    return (
+      <Dialog title={t("reauth.title")} onClose={() => finish(false)}>
+        <p>{t("demo.confirmWhy")}</p>
+        <ErrorText error={error} />
+        <div className="actions">
+          <Button onClick={() => finish(false)}>{t("common.cancel")}</Button>
+          <Button
+            kind="primary"
+            disabled={busy}
+            onClick={async () => {
+              if (await run(() => unlessAskedAgain(() => post("/api/v1/demo/confirm")))) finish(true);
+            }}
+          >
+            {t("reauth.confirm")}
+          </Button>
+        </div>
+      </Dialog>
+    );
+  }
   return (
     <Dialog title={t("reauth.title")} onClose={() => finish(false)}>
       {passkey && passkeysSupported() && (

@@ -2014,5 +2014,20 @@
   "error.invalid_task": "這不是可以執行的任務設定。",
   "error.service_identity": "這是服務身分，沒有人可以用它登入。",
   "error.invalid_params": "範本的參數只能包含字母、數字、空格、句點、連字號與底線。",
-  "error.invalid_tree_file": "這不是本系統可讀取的節點檔案。"
+  "error.invalid_tree_file": "這不是本系統可讀取的節點檔案。",
+  "demo.title": "展示模式",
+  "demo.intro": "這是用虛構的人、虛構的專案（一間小店）和替身 AI 組成的 PilotTree。這裡沒有任何東西是真的，也不需要你的任何東西：選一個身分，到處看看。",
+  "demo.warning": "任何能開啟這個頁面的人，都能成為這裡的任何人，也能在展示用的替身機器上執行命令。請只留在這台電腦上。",
+  "demo.gettingReady": "展示內容正在準備中，請稍候。",
+  "demo.be": "以 {name} 的身分進入",
+  "demo.part.owner": "專案擁有者兼 PilotTree 管理員：看得到一切，決定等待核准的事項，並設定 AI 在哪裡可以做什麼。",
+  "demo.part.developer": "有帶著 AI 的 session，把成果送交合併，並部署到 staging。那個 AI 要動 staging 之前會先問。",
+  "demo.part.reviewer": "審查交付、核准 AI 提出的請求。不改程式碼，也沒有 session。",
+  "demo.machineWaiting": "替身機器還沒連上：樹已經在了，session 稍後就會出現。",
+  "demo.storyComing": "機器已連上。有一個 session 正在做一點事，好讓你有東西可看：大約一分鐘。",
+  "demo.storyTold": "有事項正在等待決定：以 Ada 或 Chen 的身分去核准，或以 Ben 的身分看 Ben 的 session。在 session 的終端機裡輸入 help。",
+  "demo.end": "要結束並清除一切：用啟動它的那個檔案執行 docker compose down -v。",
+  "demo.banner": "展示模式——這裡沒有任何東西是真的。你現在是 {name}。",
+  "demo.beSomeoneElse": "換一個身分",
+  "demo.confirmWhy": "這項操作會改變誰能做什麼，或某人的登入方式。在正式安裝中，這裡會要求你輸入密碼與新的驗證碼；展示模式裡沒有人有這兩樣東西。"
 }

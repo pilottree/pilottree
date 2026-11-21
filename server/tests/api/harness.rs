@@ -140,6 +140,17 @@ impl TestApp {
         Self::assemble(pool, config, make)
     }
 
+    /// A demonstration: a server started as one, on a database that has
+    /// never held anything.
+    pub async fn demonstration() -> Self {
+        let (pool, mut config) = installation(Some(template().await)).await;
+        config.demo = true;
+        pilottree_server::demo::prepare(&pool, true, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        Self::assemble(pool, config, |_| Programs::default())
+    }
+
     /// A server that copies its backups to a bucket.
     pub async fn with_bucket(bucket: pilottree_server::s3::S3Config) -> Self {
         let (pool, mut config) = installation(Some(template().await)).await;

@@ -27,9 +27,12 @@ pub async fn status(State(state): State<AppState>) -> ApiResult<axum::Json<Value
     .bind(state.now())
     .fetch_one(&state.pool)
     .await?;
-    Ok(axum::Json(
-        json!({ "initialized": accounts > 0, "recovery_pending": recovering }),
-    ))
+    Ok(axum::Json(json!({
+        "initialized": accounts > 0,
+        "recovery_pending": recovering,
+        // A demonstration: the console lets a visitor choose who to be.
+        "demo": state.config.demo,
+    })))
 }
 
 #[derive(Deserialize)]

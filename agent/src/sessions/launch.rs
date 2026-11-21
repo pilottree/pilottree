@@ -612,6 +612,7 @@ fn fake_log(conversation: &str) -> PathBuf {
 /// fail            end this turn as a runtime that cannot go on does
 /// stall           end this line without saying the turn ended, as a
 ///                 runtime that was interrupted does
+/// help            say what it understands
 /// exit            end
 /// ```
 ///
@@ -625,6 +626,7 @@ pub fn fake_runtime(conversation: &str) {
     }
     let earlier = std::fs::read_to_string(&log).unwrap_or_default();
     println!("stand-in runtime, conversation {conversation}");
+    println!("(no AI is here: `help` says what this understands)");
     if !earlier.is_empty() {
         println!("resumed with {} earlier lines:", earlier.lines().count());
         for line in earlier.lines() {
@@ -816,6 +818,13 @@ fn fake_command(
             *ending = Ending::Unsaid;
             "interrupted".to_owned()
         }
+        "help" => "this stands in for an AI: it does what a line says, and tells PilotTree of it as a real one would\n  \
+                   write PATH TEXT            change a file in the working directory\n  \
+                   run COMMAND                run a command there\n  \
+                   mcp list                   name PilotTree's tools; mcp TOOL JSON uses one\n  \
+                   describe CATEGORY TITLE    say what this turn was for\n\
+                   several on one line: write notes.txt hello && run cat notes.txt"
+            .to_owned(),
         _ => format!("you said: {command}"),
     }
 }

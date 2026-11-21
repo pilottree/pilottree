@@ -1224,3 +1224,39 @@ code.path {
   margin-top: 1rem;
   text-align: center;
 }
+
+/* A demonstration says what it is on every page, and lets a visitor choose who to be. */
+.demo-banner {
+  padding: 0.35rem 1rem;
+  background: var(--approval-bg);
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.demo-people {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.demo-people li {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.demo-people li p {
+  margin: 0.25rem 0 0;
+}
+
+.demo-people li button {
+  flex: none;
+}

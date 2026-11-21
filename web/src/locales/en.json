@@ -2014,5 +2014,20 @@
   "error.invalid_task": "That is not a task that can be run.",
   "error.service_identity": "This is a service identity: nobody signs in as it.",
   "error.invalid_params": "A template's values are plain: letters, digits, spaces, dots, hyphens and underscores.",
-  "error.invalid_tree_file": "That is not a tree file this server reads."
+  "error.invalid_tree_file": "That is not a tree file this server reads.",
+  "demo.title": "A demonstration",
+  "demo.intro": "PilotTree with made-up people, a made-up project — a small shop — and a stand-in for the AI. Nothing here is real, and nothing of yours is needed: choose who to be and look around.",
+  "demo.warning": "Anyone who can open this page can be anyone here, and can run commands in the demonstration's stand-in machine. Keep it on this computer.",
+  "demo.gettingReady": "The demonstration is being set up. A moment.",
+  "demo.be": "Be {name}",
+  "demo.part.owner": "Owns the project and administers PilotTree: sees everything, decides what waits to be approved, and says what an AI may do where.",
+  "demo.part.developer": "Has sessions with an AI in them, sends their work to be merged, and deploys to staging. That AI asks before it touches staging.",
+  "demo.part.reviewer": "Reviews deliveries and approves what an AI asked for. Changes no code and has no session.",
+  "demo.machineWaiting": "The stand-in machine has not connected yet: the tree is there, sessions will be in a moment.",
+  "demo.storyComing": "The machine is connected. A session is doing some work, so that there is something to look at: it takes a minute.",
+  "demo.storyTold": "Something waits for a decision: be Ada or Chen to approve it, or Ben to see Ben's sessions. In a session's terminal, type help.",
+  "demo.end": "To end it and forget everything: docker compose down -v, with the file it was started from.",
+  "demo.banner": "A demonstration — nothing here is real. You are {name}.",
+  "demo.beSomeoneElse": "Be someone else",
+  "demo.confirmWhy": "This changes who may do what, or how someone signs in. In an installation you would be asked for your password and a fresh code here; in a demonstration nobody has either."
 }

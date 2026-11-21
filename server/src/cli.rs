@@ -117,15 +117,27 @@ async fn server() -> Result<(), Failure> {
     crate::prepare(&pool, clock())
         .await
         .map_err(|error| error.message)?;
-    if let Some(code) = crate::offer_setup_code(&pool, clock())
+    // Whether this is a demonstration is the database's word as much as
+    // the configuration's: the two must agree before anything listens.
+    crate::demo::prepare(&pool, config.demo, clock()).await?;
+    if config.demo {
+        println!();
+        println!("  THIS IS A DEMONSTRATION: anyone who can reach it is let in as anyone.");
+        println!("  Open {} and choose who to be.", config.public_origin);
+        println!();
+    } else if let Some(code) = crate::offer_setup_code(&pool, clock())
         .await
         .map_err(|error| error.message)?
     {
         print_setup_code(&config, &code, "PilotTree has no administrator yet.");
     }
     let listen = config.listen;
+    let demo = config.demo;
     let state = AppState::new(pool, config, master_key, keys, Passwords::default(), clock);
     tokio::spawn(crate::background(state.clone()));
+    if demo {
+        tokio::spawn(crate::demo::run(state.clone()));
+    }
     // What sessions serve is shown at an address of its own, never the
     // console's.
     if let Some(preview) = state.config.preview.clone() {

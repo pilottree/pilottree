@@ -1,0 +1,29 @@
+# The stand-in machine of a demonstration. A real machine's file is written
+# by `pt-agent install`, and allows far less until someone on it says more.
+observe = false
+
+[modules]
+inventory = true
+sessions = true
+exec = true
+
+[inventory]
+container_socket = ""
+systemd = false
+nginx = ["/etc/nginx/conf.d"]
+watch = ["/srv/shop"]
+
+[updates]
+mode = "off"
+
+[sessions]
+# One user for everything: there is nobody here to keep apart.
+isolation = "none"
+# No AI account is needed: "fake" is a stand-in that does what it is told.
+runtimes = ["fake", "shell"]
+
+[exec]
+capabilities = ["read", "exec", "deploy.script"]
+ai = "full"
+programs = ["sh", "echo", "cat", "ls", "date", "uptime", "df", "sleep", "tail", "wc"]
+read_paths = ["/srv/shop", "/var/log"]

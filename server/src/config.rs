@@ -56,6 +56,10 @@ pub struct Config {
     /// Where people's own browsers are shown: as previews are, at an
     /// origin that is neither the console's nor the previews'.
     pub browser: Option<Preview>,
+    /// A demonstration: made-up people whom anyone who reaches the console
+    /// may be, and a stand-in machine (`crate::demo`). `PILOTTREE_DEMO`.
+    /// Only a database that has never held anything else becomes one.
+    pub demo: bool,
 }
 
 /// A listener and the origin what it serves is reached at: previews, or
@@ -161,6 +165,14 @@ impl Config {
             .unwrap_or_default();
         let migrate_without_backup =
             matches!(var("MIGRATE_WITHOUT_BACKUP").as_deref(), Some("true" | "1"));
+        let demo = match var("DEMO").as_deref() {
+            None | Some("false" | "0") => false,
+            Some("true" | "1") => true,
+            Some(other) => {
+                problems.push(format!("{PREFIX}DEMO: `{other}` is not true or false"));
+                false
+            }
+        };
         let backup_s3 = var("BACKUP_S3_BUCKET").and_then(|bucket| {
             let mut need = |name: &str| {
                 let value = var(name);
@@ -302,6 +314,7 @@ impl Config {
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),
                 trust_forwarded_for,
+                demo,
             })
         } else {
             Err(ConfigError(problems))

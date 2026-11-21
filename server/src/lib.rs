@@ -14,6 +14,7 @@ pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod deliveries;
+pub mod demo;
 pub mod deploy;
 pub mod deploy_groups;
 pub mod discovery;
@@ -166,7 +167,14 @@ async fn not_found() -> ApiError {
 
 /// The whole application: the API, and the web console if there is one to serve.
 pub fn router(state: AppState) -> Router {
-    let api = api::api()
+    let api = api::api();
+    // A demonstration's own way in: there, and nowhere else.
+    let api = if state.config.demo {
+        demo::routes(api)
+    } else {
+        api
+    };
+    let api = api
         .into_router()
         // An address under /api that is no route is an API error, never the console.
         .route("/api/{*rest}", axum::routing::any(not_found))

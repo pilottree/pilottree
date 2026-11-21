@@ -3,8 +3,8 @@ import qrcode from "qrcode-generator";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { type AuthState, get, post } from "../api";
-import { useI18n } from "../i18n";
-import { Button, ErrorText, Field, Loading, TextInput, useAction, useLoad } from "../ui";
+import { label, useI18n } from "../i18n";
+import { Button, ErrorText, Field, Loading, TextInput, useAction, useLoad, usePoll } from "../ui";
 import { ServerSwitch } from "../servers";
 import { addPasskey, passkeysSupported, presentPasskey } from "../webauthn";
 
@@ -61,6 +61,67 @@ export function SetupPage({ first, onDone }: { first: boolean; onDone: () => voi
           </Button>
         </div>
       </form>
+    </Entry>
+  );
+}
+
+interface Demonstration {
+  people: { username: string; name: string; part: string }[];
+  ready: boolean;
+  machine_online: boolean;
+  story_told: boolean;
+}
+
+/** A demonstration has no sign-in: whoever is here chooses who to be. */
+export function DemoPage({ onDone }: { onDone: () => void }) {
+  const { t } = useI18n();
+  const demo = usePoll(() => get<Demonstration>("/api/v1/demo"), [], 2000);
+  const { run, busy, error } = useAction();
+  if (!demo.data) {
+    return (
+      <Entry title={t("demo.title")}>
+        <Loading of={demo} />
+      </Entry>
+    );
+  }
+  return (
+    <Entry title={t("demo.title")}>
+      <p>{t("demo.intro")}</p>
+      <p className="error" data-testid="demo-warning">
+        {t("demo.warning")}
+      </p>
+      {!demo.data.ready ? (
+        <p className="muted" data-testid="demo-unready">
+          {t("demo.gettingReady")}
+        </p>
+      ) : (
+        <>
+          <ul className="demo-people" data-testid="demo-people">
+            {demo.data.people.map((person) => (
+              <li key={person.username}>
+                <div>
+                  <strong>{person.name}</strong>
+                  <p className="muted">{label(t, "demo.part", person.part)}</p>
+                </div>
+                <Button
+                  kind="primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (await run(() => post("/api/v1/demo/sign-in", { username: person.username }))) onDone();
+                  }}
+                >
+                  {t("demo.be", { name: person.name.split(" ")[0] ?? person.name })}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <p className="muted" data-testid="demo-progress">
+            {!demo.data.machine_online ? t("demo.machineWaiting") : demo.data.story_told ? t("demo.storyTold") : t("demo.storyComing")}
+          </p>
+        </>
+      )}
+      <ErrorText error={error} />
+      <p className="muted">{t("demo.end")}</p>
     </Entry>
   );
 }

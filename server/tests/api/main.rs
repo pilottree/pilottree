@@ -8,6 +8,7 @@ mod automation;
 mod backups;
 mod batches;
 mod browser;
+mod demo;
 mod extensions;
 mod grants;
 mod map;

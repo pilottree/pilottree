@@ -103,6 +103,32 @@ impl Machine {
         let root = app.root().await;
         let node = owner.node(root, "server", name).await;
         let prepared = prepare(owner, olivia, node).await;
+        let machine = Self::from_code(
+            url,
+            node,
+            id(&prepared["agent_id"]),
+            prepared["code"].as_str().unwrap(),
+            exec,
+            extensions,
+        );
+        let path = format!("/api/v1/nodes/{node}/agent");
+        eventually(owner, &path, |reply| {
+            reply["agent"]["status"] == "online" && reply["agent"]["limits"]["sessions"].is_object()
+        })
+        .await;
+        machine
+    }
+
+    /// The real agent, started with an enrolment code for a place that is
+    /// prepared already — however the code was come by.
+    pub fn from_code(
+        url: &str,
+        node: Uuid,
+        agent: Uuid,
+        code: &str,
+        exec: Option<&str>,
+        extensions: Option<&str>,
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!("pt-machine-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         std::fs::create_dir_all(dir.join("state")).unwrap();
@@ -154,23 +180,18 @@ age_key_file = "{dir}/age.key"
                 .replace("{dir}", &dir.display().to_string()),
         );
         let config = Config::parse(&text).unwrap();
-        Identity::new(url, prepared["code"].as_str().unwrap())
+        Identity::new(url, code)
             .unwrap()
             .save(&dir.join("state"))
             .unwrap();
         let mut machine = Self {
             node,
-            agent: id(&prepared["agent_id"]),
+            agent,
             dir,
             config,
             task: None,
         };
         machine.start();
-        let path = format!("/api/v1/nodes/{node}/agent");
-        eventually(owner, &path, |reply| {
-            reply["agent"]["status"] == "online" && reply["agent"]["limits"]["sessions"].is_object()
-        })
-        .await;
         machine
     }
 
