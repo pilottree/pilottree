@@ -331,7 +331,7 @@ async fn dump(pool: &PgPool, spool: &Path, now: OffsetDateTime) -> Result<Manife
     tx.commit().await?;
     Ok(Manifest {
         format: FORMAT,
-        product_version: env!("CARGO_PKG_VERSION").to_owned(),
+        product_version: crate::VERSION.to_owned(),
         schema_version,
         created_at: now,
         tables: described,

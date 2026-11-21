@@ -60,7 +60,7 @@ pub async fn run(args: &[String]) -> Result<i32, Failure> {
         ["healthcheck"] => Ok(healthcheck()),
         ["ext", rest @ ..] => crate::authoring::run(rest),
         ["version" | "--version" | "-V"] => {
-            println!("pt {}", env!("CARGO_PKG_VERSION"));
+            println!("pt {}", crate::VERSION);
             Ok(0)
         }
         [] | ["help" | "--help" | "-h"] => {

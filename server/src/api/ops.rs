@@ -44,14 +44,14 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
         "# TYPE pilottree_build_info gauge\npilottree_build_info{{version=\"{}\"}} 1\n\
          # TYPE pilottree_uptime_seconds gauge\npilottree_uptime_seconds {uptime}\n\
          # TYPE pilottree_database_up gauge\npilottree_database_up {database_up}\n",
-        env!("CARGO_PKG_VERSION")
+        crate::VERSION
     );
     ([(CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
 pub async fn version() -> axum::Json<Value> {
     axum::Json(
-        json!({ "name": pilottree_core::PRODUCT_NAME, "version": env!("CARGO_PKG_VERSION"), "api": "v1" }),
+        json!({ "name": pilottree_core::PRODUCT_NAME, "version": crate::VERSION, "api": "v1" }),
     )
 }
 
@@ -79,7 +79,7 @@ pub async fn openapi() -> ApiResult<axum::Json<Value>> {
     }
     Ok(axum::Json(json!({
         "openapi": "3.1.0",
-        "info": { "title": pilottree_core::PRODUCT_NAME, "version": env!("CARGO_PKG_VERSION") },
+        "info": { "title": pilottree_core::PRODUCT_NAME, "version": crate::VERSION },
         "paths": paths,
     })))
 }

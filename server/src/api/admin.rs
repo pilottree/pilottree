@@ -875,7 +875,7 @@ pub async fn health(State(state): State<AppState>) -> ApiResult<axum::Json<Value
         Err(_) => None,
     };
     Ok(axum::Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::VERSION,
         "uptime_seconds": (now - state.started_at).whole_seconds(),
         "postgres": row.get::<String, _>("postgres"),
         "database_bytes": row.get::<i64, _>("database_bytes"),

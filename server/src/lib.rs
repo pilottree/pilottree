@@ -54,6 +54,14 @@ use crate::authz::{Permit, Via};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+/// The version of this program: the release it is from, which the build
+/// says (`PILOTTREE_BUILD_VERSION`). One built from source without being
+/// told is the workspace's 0.0.0 — older than any release.
+pub const VERSION: &str = match option_env!("PILOTTREE_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// The schema, embedded in the binary. Forward only.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 

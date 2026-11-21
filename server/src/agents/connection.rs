@@ -198,7 +198,7 @@ async fn converse(state: &AppState, socket: WebSocket, address: Option<String>) 
     };
     let welcome = Down::Welcome(Welcome {
         protocol: pilottree_proto::PROTOCOL,
-        server_version: env!("CARGO_PKG_VERSION").to_owned(),
+        server_version: crate::VERSION.to_owned(),
         agent_id: known.id,
         name: known.name.clone(),
         heartbeat_seconds: u32::try_from(settings.agent_heartbeat_seconds).unwrap_or(15),
