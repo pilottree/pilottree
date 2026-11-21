@@ -189,6 +189,15 @@ verified turned out not to be. But for those checks it had been luck.
   machine could not start a session (it keeps under `/run` what its one
   user cannot write there); the compiler for the other kind of machine
   came without that machine's C headers.
+- **An event appended outside a transaction.** The record is a chain, and
+  an event's place in it is kept by a lock that lasts as long as its
+  transaction. Three places — all of them "a session was told something",
+  two from M8 — appended on a connection that was in none: the lock was
+  gone as soon as it was taken, and when something else was being recorded
+  at that very moment, that something else failed. The demonstration made
+  it happen one run in three, to the request of the session's AI — which
+  is how it was found. An event appended outside a transaction is now
+  refused every time, and the three are in one.
 - The tests' database was at its memory limit, and a different test
   failed each run (decision 0016 had raised it once already).
 - `pt` and the agent could disagree about the version of one release: the
@@ -209,7 +218,7 @@ verified turned out not to be. But for those checks it had been luck.
 ## Verified, and not
 
 - `make check` passes: format, lint, licences and advisories, every test
-  (116 of the API against a real database and real agents), the console
+  (117 of the API against a real database and real agents), the console
   and its two locale files.
 - `make e2e` passes, 292 checks, from nothing: a release made and signed
   on the spot, refused when tampered with, installed from its files alone,

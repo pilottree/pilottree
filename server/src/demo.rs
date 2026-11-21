@@ -775,13 +775,15 @@ async fn tell(state: &AppState, node: Uuid, session: Uuid, text: &str) -> Told<(
             Err(error) => return Err(error.message),
         }
     }
-    let mut conn = state
+    // In a transaction, as every event is: its place in the record is its
+    // own only while nothing else is being appended.
+    let mut tx = state
         .pool
-        .acquire()
+        .begin()
         .await
         .map_err(|error| error.to_string())?;
     events::append(
-        &mut conn,
+        &mut tx,
         &Permit::system(Via::System),
         event::SESSION_TOLD,
         Some(node),
@@ -789,8 +791,8 @@ async fn tell(state: &AppState, node: Uuid, session: Uuid, text: &str) -> Told<(
         state.now(),
     )
     .await
-    .map(|_| ())
-    .map_err(|error| error.message)
+    .map_err(|error| error.message)?;
+    tx.commit().await.map_err(|error| error.to_string())
 }
 
 /// A session of the stand-in runtime, started and waiting for a word.
@@ -903,6 +905,16 @@ async fn tell_the_story(state: &AppState) -> Told<()> {
         "mcp server_exec {}",
         json!({ "node": format!("Development/{MACHINE}/{STAGING}"), "argv": ["tail", "-n", "5", "/srv/shop/log/shop.log"], "reason": "To see what the shop logged around the time checkout was slow." }),
     ))
+    .await?;
+    // The story is told when that request is there for someone to decide —
+    // not when the words that would lead to it were typed.
+    until("the request of the session's AI", 120, || async {
+        let queue = chen.get("/api/v1/approvals").await?;
+        let waits = queue["waiting"]
+            .as_array()
+            .is_some_and(|waiting| !waiting.is_empty());
+        Ok(waits.then_some(queue))
+    })
     .await?;
     Ok(())
 }

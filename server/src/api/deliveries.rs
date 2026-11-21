@@ -531,9 +531,9 @@ pub async fn hand(
     let (row, text) = instruction_for(&state, &me, id, &body.kind, meta.now).await?;
     let session: Uuid = row.get("session_id");
     crate::sessions::tell(&state, session, &text).await?;
-    let mut conn = state.pool.acquire().await?;
+    let mut tx = state.pool.begin().await?;
     events::append(
-        &mut conn,
+        &mut tx,
         &me.permit_asking(),
         event::SESSION_TOLD,
         Some(row.get("node_id")),
@@ -542,6 +542,7 @@ pub async fn hand(
         meta.now,
     )
     .await?;
+    tx.commit().await?;
     Ok(axum::Json(json!({ "ok": true, "text": text })))
 }
 

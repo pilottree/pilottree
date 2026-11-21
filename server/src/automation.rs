@@ -351,14 +351,16 @@ async fn advance(state: &AppState, run: &PgRow) -> ApiResult<()> {
             let text = told(&task, &run.get::<String, _>("cause"), happened.as_ref());
             match sessions::tell(state, session, &text).await {
                 Ok(()) => {
-                    let mut conn = state.pool.acquire().await?;
+                    // In a transaction: an event has its place in the
+                    // record only while nothing else is being appended.
+                    let mut tx = state.pool.begin().await?;
                     sqlx::query("UPDATE automation_run SET state = 'running', told_at = $2 WHERE id = $1 AND state = 'starting'")
                         .bind(id)
                         .bind(now)
-                        .execute(&mut *conn)
+                        .execute(&mut *tx)
                         .await?;
                     events::append(
-                        &mut conn,
+                        &mut tx,
                         &Permit::service(task.get("service_id")),
                         event::SESSION_TOLD,
                         Some(task.get("node_id")),
@@ -367,6 +369,7 @@ async fn advance(state: &AppState, run: &PgRow) -> ApiResult<()> {
                         now,
                     )
                     .await?;
+                    tx.commit().await?;
                 }
                 // Not waiting after all, or its machine is away: tried
                 // again at the next look, until its time to start is up.

@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::authz::Permit;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 
 /// Serialises appends, so that the chain has one tail.
 const CHAIN_LOCK: i64 = 0x7074_6576; // "ptev"
@@ -57,6 +57,23 @@ pub async fn append(
         .bind(CHAIN_LOCK)
         .execute(&mut *conn)
         .await?;
+    // The lock is a transaction's. On a connection that is in none it is
+    // gone the moment it is taken: two events appended at once would then
+    // be given the same place in the chain, and whichever came second —
+    // someone else's, as likely as not — would fail. That is refused here,
+    // every time, rather than left to happen once in a while.
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()
+             AND granted AND classid::bigint = 0 AND objid::bigint = $1 AND objsubid = 1)",
+    )
+    .bind(CHAIN_LOCK)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !held {
+        return Err(ApiError::internal(
+            "an event was appended outside a transaction",
+        ));
+    }
     let tail = sqlx::query("SELECT seq, hash FROM event ORDER BY seq DESC LIMIT 1")
         .fetch_optional(&mut *conn)
         .await?;

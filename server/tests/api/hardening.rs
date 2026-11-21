@@ -323,3 +323,37 @@ async fn a_request_is_not_taken_for_the_consoles_or_for_another_address_by_what_
     owner.cookie = Some(mine);
     owner.get("/api/v1/me").await.ok();
 }
+
+/// The record is a chain: an event's place in it is its own only while
+/// nothing else is being appended, which a transaction sees to. An event
+/// appended on a connection that is in none would, once in a while, take
+/// the place of someone else's — whose request would then fail. It is
+/// refused every time instead.
+#[tokio::test]
+async fn an_event_is_appended_in_a_transaction_or_not_at_all() {
+    use pilottree_server::authz::{Permit, Via};
+    use pilottree_server::events;
+
+    let app = TestApp::new().await;
+    let permit = Permit::system(Via::System);
+    let before = app.events().await;
+    let mut loose = app.pool.acquire().await.unwrap();
+    let refused = events::append(
+        &mut loose,
+        &permit,
+        "auth.logout",
+        None,
+        json!({}),
+        app.now(),
+    )
+    .await;
+    assert!(refused.is_err());
+    assert_eq!(app.events().await, before);
+
+    let mut tx = app.pool.begin().await.unwrap();
+    events::append(&mut tx, &permit, "auth.logout", None, json!({}), app.now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(app.events().await, before + 1);
+}
