@@ -303,7 +303,10 @@ async fn an_account_with_only_a_passkey_is_not_handed_to_its_password_when_enabl
     let pat_id = id(&pat.get("/api/v1/me").await.ok()["id"]);
     for what in ["disable", "enable"] {
         owner
-            .post(&format!("/api/v1/admin/accounts/{pat_id}/{what}"), json!({}))
+            .post(
+                &format!("/api/v1/admin/accounts/{pat_id}/{what}"),
+                json!({}),
+            )
             .await
             .ok();
     }
