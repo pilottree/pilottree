@@ -11,7 +11,18 @@
 # a restore from it on a clean host.
 # Leaves nothing behind.
 #
-#   make e2e            (or: sh e2e/run.sh)
+#   make e2e                        (or: sh e2e/run.sh) from scratch
+#   E2E_KEEP=1 make e2e             the same, and everything is left running — passed or failed
+#   sh e2e/run.sh steps             the names of its steps
+#   E2E_FROM=<step> sh e2e/run.sh   in what was left running: from that step to the end
+#   E2E_ONLY=<step> sh e2e/run.sh   in what was left running: that step alone
+#   sh e2e/run.sh down              takes down what was left running
+#
+# Going back to a step is for the step being written, or one that failed
+# before it changed anything: a step begins with what the ones before it
+# left, and one that has half run has left something else. The server is
+# built again from the source as it is now; the machines keep the agent
+# they were installed with.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -54,7 +65,44 @@ second() {
         PILOTTREE_BACKUP_S3_BUCKET= PILOTTREE_BACKUP_S3_ENDPOINT= PILOTTREE_BACKUP_S3_ACCESS_KEY_ID= PILOTTREE_BACKUP_S3_PREFIX= \
         docker compose -p "$PROJECT_B" -f deploy/compose.yml "$@"
 }
-step() { printf '\n── %s\n' "$1"; }
+# The server, with the agent programs it was last given to hand out.
+server_compose() { if [ -n "${E2E_AGENTS:-}" ]; then compose_with_agents "$@"; else compose "$@"; fi; }
+
+if [ "${1:-}" = steps ]; then
+    sed -n 's/^if begin \([a-z-]*\) "\(.*\)"; then$/\1\t\2/p' "$0" | awk -F '\t' '{ printf "  %-12s %s\n", $1, $2 }'
+    exit 0
+fi
+
+# What a run that is gone back to needs to know of the one before it.
+STATE="$OUT/state"
+remember() { for name; do eval "value=\$$name"; printf "%s='%s'\n" "$name" "$value" >> "$STATE"; done; }
+resume="${E2E_FROM:-}${E2E_ONLY:-}"
+if [ -n "$resume" ] && ! grep -q "^if begin $resume \"" "$0"; then
+    echo "no step is called $resume; they are:"; sh "$0" steps; exit 1
+fi
+
+# A step: named, so that it can be gone back to.
+reached=; [ -n "$resume" ] || reached=yes
+begin() {
+    if [ "$1" = "${E2E_FROM:-}" ]; then reached=yes; fi
+    if [ -n "${E2E_ONLY:-}" ]; then
+        [ "$1" = "$E2E_ONLY" ] || return 1
+    elif [ -z "$reached" ]; then
+        return 1
+    fi
+    current=$1
+    printf '\n── %s\n' "$2"
+}
+
+take_down() {
+    docker rm -f "$WEB" "$DB" "$DEV" "$DEVDB" >/dev/null 2>&1 || true
+    second down --volumes --remove-orphans >/dev/null 2>&1 || true
+    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    # The secrets of an installation that no longer exists — unless they
+    # were here before, and so are someone's real ones.
+    if [ -n "${made_secrets:-}" ]; then rm -rf deploy/secrets; fi
+    rm -f "$STATE"
+}
 
 cleanup() {
     status=$?
@@ -67,29 +115,50 @@ cleanup() {
         docker exec "$DEV" journalctl --no-pager -n 60 -u pilottree-agent -u pilottree-agent-helper 2>/dev/null || true
         echo "the server:"; compose logs --no-log-prefix --tail 40 server 2>&1 || true
     fi
-    docker rm -f "$WEB" "$DB" "$DEV" "$DEVDB" >/dev/null 2>&1 || true
-    second down --volumes --remove-orphans >/dev/null 2>&1 || true
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    # The secrets of an installation that no longer exists — unless they
-    # were here before, and so are someone's real ones.
-    if [ -n "${made_secrets:-}" ]; then rm -rf deploy/secrets; fi
+    if [ -n "${started:-}" ] && { [ "${E2E_KEEP:-}" = 1 ] || [ -n "$resume" ]; }; then
+        echo
+        if [ "$status" -ne 0 ]; then echo "── stopped in the step called ${current:-}; everything is left running"
+        else echo "── everything is left running"; fi
+        echo "   E2E_FROM=<step> sh e2e/run.sh   goes on from a step (sh e2e/run.sh steps names them)"
+        echo "   sh e2e/run.sh down              takes it all down"
+        return
+    fi
+    take_down
 }
-trap cleanup EXIT
-cleanup
 
-started=yes
-if [ -e deploy/secrets ]; then
-    echo "deploy/secrets is there already: the walk-through makes its own, and will not touch someone's real ones."
-    echo "Move it aside, or run this from a clean checkout."
-    started=; exit 1
+# What an earlier run left running is that run's: its secrets too.
+if [ -e "$STATE" ]; then . "$STATE"; fi
+if [ "${1:-}" = down ]; then take_down; exit 0; fi
+
+if [ -n "$resume" ]; then
+    [ -e "$STATE" ] || { echo "nothing was left running: run it once with E2E_KEEP=1"; exit 1; }
+    [ -z "${E2E_AGENTS:-}" ] || export E2E_AGENTS
+    trap cleanup EXIT
+    started=yes
+    # The server as the source now has it; the rest as it was left.
+    server_compose up -d --build --wait
+else
+    trap cleanup EXIT
+    take_down
+    unset code newer E2E_AGENTS
+
+    started=yes
+    if [ -e deploy/secrets ]; then
+        echo "deploy/secrets is there already: the walk-through makes its own, and will not touch someone's real ones."
+        echo "Move it aside, or run this from a clean checkout."
+        started=; exit 1
+    fi
+    made_secrets=yes
+    sh deploy/init.sh
+    printf '%s' "$S3_SECRET" > deploy/secrets/backup_s3_secret
+    rm -rf e2e/out && mkdir -p "$OUT"
+    remember made_secrets
+    compose up -d --build --wait
+
+    code=$(compose logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
+    [ -n "$code" ] || { echo "no setup code in the server's output"; compose logs server; exit 1; }
+    remember code
 fi
-made_secrets=yes
-sh deploy/init.sh
-printf '%s' "$S3_SECRET" > deploy/secrets/backup_s3_secret
-compose up -d --build --wait
-
-code=$(compose logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
-[ -n "$code" ] || { echo "no setup code in the server's output"; compose logs server; exit 1; }
 
 browser() {
     phase=$1; shift
@@ -100,8 +169,16 @@ browser() {
 }
 sql() { compose exec -T db psql -q -U pilottree -d pilottree -c "$1" </dev/null; }
 
-rm -rf e2e/out
-step "the console"
+# The machine with a real init has started.
+booted() {
+    for _ in $(seq 60); do
+        case "$(docker exec "$DEV" systemctl is-system-running 2>/dev/null || true)" in running|degraded) return 0 ;; esac
+        sleep 1
+    done
+    echo "dev-1 did not start"; return 1
+}
+
+if begin console "the console"; then
 browser 1
 # Ten minutes pass, as far as the server can tell.
 sql "UPDATE login_session SET reauth_at = now() - interval '1 hour'"
@@ -110,20 +187,14 @@ browser 2
 # Quicker than a real installation needs, so that the walk-through is not all waiting.
 sql "INSERT INTO setting (key, value) VALUES ('agent_heartbeat_seconds', '2'), ('agent_inventory_seconds', '5'),
      ('agent_update_confirm_seconds', '5') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+fi
 
-step "a machine that hosts sessions"
+if begin sessions "a machine that hosts sessions"; then
 docker build -q -f e2e/machine.Dockerfile -t "$MACHINE_IMAGE" e2e >/dev/null
 docker run -d --name "$DEVDB" --network "$NETWORK" -e POSTGRES_PASSWORD=only-for-the-walk-through postgres:18 >/dev/null
 # A machine with a real init, as a server has.
 docker run -d --name "$DEV" --network "$NETWORK" --network-alias shop.test --hostname dev-1 --privileged --cgroupns=private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$MACHINE_IMAGE" >/dev/null
-booted() {
-    for _ in $(seq 60); do
-        case "$(docker exec "$DEV" systemctl is-system-running 2>/dev/null || true)" in running|degraded) return 0 ;; esac
-        sleep 1
-    done
-    echo "dev-1 did not start"; return 1
-}
 booted
 # What the people who look after the machine put on it: a repository to
 # work on, a secret kept the way a team keeps one (a file encrypted to the
@@ -249,8 +320,9 @@ echo "  ok  on dev-1: five Linux users, each home and each session's environment
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }
 echo "  ok  the server's records hold where the secret is kept, not what it is"
+fi
 
-step "the session machine restarts"
+if begin restart "the session machine restarts"; then
 docker restart "$DEV" >/dev/null
 booted
 browser sessions-back
@@ -263,8 +335,9 @@ setpriv --reuid pt-ned --regid pt-ned --init-groups git -C "$(ls -d /home/pt-ned
 test -f /home/pt-oto/pilottree/sessions/*/README.md
 CHECK
 echo "  ok  after the restart four sessions run again; the removed one's files are gone and its branch is kept"
+fi
 
-step "operations: a person, an AI that waits for one, the machine's own limits, the emergency stop"
+if begin operations "operations: a person, an AI that waits for one, the machine's own limits, the emergency stop"; then
 browser operations
 # All of it is on record: who asked, an AI as itself, who approved, how it ended.
 recorded=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'operation.requested') || ' ' || count(*) FILTER (WHERE type = 'operation.approved')
@@ -275,13 +348,15 @@ case "$recorded" in *" 0"*|"0 "*) echo "something that happened is not in the ev
 # The machine kept its own account of what it was asked to do.
 docker exec "$DEV" sh -ec 'journalctl --no-pager -u pilottree-agent | grep -q "an operation was refused" && journalctl --no-pager -u pilottree-agent | grep -q "an operation begins"'
 echo "  ok  the machine's own log says what it did and what it refused"
+fi
 
-step "the machine's own emergency stop"
+if begin local-stop "the machine's own emergency stop"; then
 docker exec "$DEV" pt-agent halt --reason "unplugged by hand" | grep -q "no AI acts on this machine"
 browser operations-local-stop
 docker exec "$DEV" pt-agent resume | grep -q "is lifted"
+fi
 
-step "a service restarted and its log read; a deployment that goes live, and one that is rolled back"
+if begin deploy "a service restarted and its log read; a deployment that goes live, and one that is rolled back"; then
 since=$(docker exec "$DEV" systemctl show -p ExecMainStartTimestampMonotonic --value shop.service)
 browser deploy
 now=$(docker exec "$DEV" systemctl show -p ExecMainStartTimestampMonotonic --value shop.service)
@@ -292,8 +367,9 @@ if docker exec "$DEV" setpriv --reuid pt-agent --regid pt-agent --init-groups sy
 fi
 [ "$(docker exec "$DEV" cat /srv/app/live)" = "1.0" ] || { echo "what is live on dev-1 is not 1.0"; exit 1; }
 echo "  ok  on dev-1 the version that is live is 1.0, after a failed deployment was put back"
+fi
 
-step "the timeline: a record and a commit for every turn, one undone; a delivery checked, approved and merged; a preview; a work item"
+if begin timeline "the timeline: a record and a commit for every turn, one undone; a delivery checked, approved and merged; a preview; a work item"; then
 # The team may push to the repository on dev-1 (one fetched from a forge
 # is pushed to with each person's own access to it).
 docker exec "$DEV" sh -ec 'git -C /srv/git/app.git config core.sharedRepository world && chmod -R a+rwX /srv/git/app.git'
@@ -329,8 +405,9 @@ case "$recorded" in *" 0"*|"0 "*) echo "something that happened is not in the ev
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%what the walk-through found%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "what a turn wrote is in the event log"; exit 1; }
 echo "  ok  the event log says that turns happened, not what was said in them"
+fi
 
-step "the shared memory: written by one session, told to the next, taken back; a manual page; work handed over; the week"
+if begin memory "the shared memory: written by one session, told to the next, taken back; a manual page; work handed over; the week"; then
 main_now=$(docker exec "$DEV" git -C /srv/git/app.git rev-parse main)
 browser memory
 # oto's branch is where the code comes from, under its own name; main is as it was.
@@ -348,8 +425,9 @@ case "$remembered" in *" 0"*|"0 "*) echo "something that happened is not in the 
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%few thousand rows%' OR payload::text LIKE '%not started%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "what an entry or a note says is in the event log"; exit 1; }
 echo "  ok  the event log says that these happened, not what an entry or a note says"
+fi
 
-step "the map: what the machine holds is found, put on the map, and the map says when it differs; an alert opens an incident; a content pack"
+if begin map "the map: what the machine holds is found, put on the map, and the map says when it differs; an alert opens an incident; a content pack"; then
 # What whoever looks after dev-1 runs there besides: a container behind a
 # reverse proxy (a real container runtime — Podman, with nothing pulled
 # from anywhere: its image is made from a program already on the machine).
@@ -405,8 +483,9 @@ case "$found" in *" 0"*|"0 "*) echo "something that happened is not in the event
 edges=$(sql "COPY (SELECT string_agg(type, ' ' ORDER BY type) FROM edge WHERE attrs ->> 'discovered' = 'true') TO STDOUT")
 [ "$edges" = "dns http" ] || { echo "the connections found are: $edges"; exit 1; }
 echo "  ok  the connections on the map that nobody drew: the name to its machine, the site to its container"
+fi
 
-step "people's own browsers: one each and shown to nobody else, stopped when nobody looks, gone with the account"
+if begin browsers "people's own browsers: one each and shown to nobody else, stopped when nobody looks, gone with the account"; then
 # A browser is a container of an image the machine's owner put there. The
 # real one is built from deploy/browser; here it is a stand-in — a page
 # served by a program already on the machine — run by the same runtime in
@@ -453,8 +532,9 @@ kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'browser.started') || ' '
     || ' ' || count(*) FILTER (WHERE type = 'browser.removed' AND payload ->> 'reason' = 'account') FROM event) TO STDOUT")
 echo "  ok  the event log holds the browsers started, stopped for being idle, and removed with the account: $kept"
 case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+fi
 
-step "an extension module someone else wrote: packed, signed, installed, switched on for one machine, used"
+if begin modules "an extension module someone else wrote: packed, signed, installed, switched on for one machine, used"; then
 # Whoever writes a module does this on their own computer (`pt ext` needs
 # no server): here with the server's image, because that is where `pt` is.
 SERVER_IMAGE=$(compose images -q server | head -1)
@@ -497,8 +577,9 @@ kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'extension.installed') ||
     || ' ' || count(*) FILTER (WHERE type = 'operation.finished' AND payload ->> 'capability' = 'ext.bench.flash') FROM event) TO STDOUT")
 echo "  ok  the event log holds the module installed, switched on, and its operation done: $kept"
 case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+fi
 
-step "a second kind of AI runtime: refused where the machine is not set up for it, then its turns in the same timeline"
+if begin codex "a second kind of AI runtime: refused where the machine is not set up for it, then its turns in the same timeline"; then
 # The program itself: a stand-in that does what that runtime's documentation
 # says it does where PilotTree touches it (e2e/codex-standin.py).
 docker cp e2e/codex-standin.py "$DEV":/usr/local/bin/codex >/dev/null
@@ -530,14 +611,24 @@ docker exec "$DEV" sh -ec '
     echo "{}" | runuser -u pt-pam -- env -u PILOTTREE_HOOK_SOCKET pt-agent hook tool codex
 '
 echo "  ok  on dev-1 the second runtime's turn is a commit on its session's branch, in its owner's name; outside a session the machine's hooks stay out of the way"
+fi
 
-step "the same on several nodes; deployments held back; a review and back; a task that runs by itself"
+if begin batch "the same on several nodes: the first alone, the rest when whoever asked says so"; then
 browser batch
 [ "$(docker exec "$DEV" sh -c 'wc -l < /srv/app/batch.log')" = 2 ] || { echo "the batch did not run once on each of its two nodes"; exit 1; }
 echo "  ok  on dev-1 the batch's command ran twice: once for each node"
+fi
+
+if begin windows "deployments held back for a period and outside the hours; nodes deployed together"; then
 browser windows
+fi
+
+if begin review "a review, and back to the session it is of by its owner's word"; then
 echo "  (sessions now: $(sql "COPY (SELECT string_agg(a.username || ':' || s.desired || '/' || s.state, ' ' ORDER BY s.created_at) FROM session s JOIN account a ON a.id = s.owner_id) TO STDOUT"))"
 browser review
+fi
+
+if begin task "a task that runs by itself, as an identity nobody is behind"; then
 browser task
 docker exec "$DEV" sh -ec '
     id pt-nightly >/dev/null
@@ -559,16 +650,18 @@ kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'batch.finished') || ' ' 
     || ' ' || count(*) FILTER (WHERE type = 'automation.finished') FROM event) TO STDOUT")
 echo "  ok  the event log holds the batch, the period, the remark, what was typed for someone, and the task's run: $kept"
 case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+fi
 
-step "a second server: one client goes from one to the other"
+if begin servers "a second server: one client goes from one to the other"; then
 second up -d --wait >/dev/null
 docker network connect --alias server-b "$NETWORK" "${PROJECT_B}-server-1"
 code_b=$(second logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
 [ -n "$code_b" ] || { echo "no setup code in the second server's output"; second logs server; exit 1; }
 browser servers -e BASE_B=http://server-b:8080 -e SETUP_CODE_B="$code_b"
 second down --volumes >/dev/null 2>&1
+fi
 
-step "two machines that only report"
+if begin agents "two machines that only report"; then
 browser agents-add
 docker build -q -f deploy/Dockerfile --target agent -t "$AGENT_IMAGE" . >/dev/null
 # One machine runs the agent as a container ...
@@ -585,14 +678,16 @@ docker exec "$DB" sh -c 'id pt-agent >/dev/null && test -f /etc/systemd/system/p
 docker exec "$DB" sh -c 'touch /var/log/pt-agent.log && chown pt-agent /var/log/pt-agent.log'
 docker exec -d "$DB" runuser -u pt-agent -- sh -c 'exec /opt/pilottree-agent/pt-agent run >>/var/log/pt-agent.log 2>&1' 
 browser agents-online
+fi
 
-step "the server goes away and comes back"
+if begin server-back "the server goes away and comes back"; then
 compose stop server >/dev/null
 sleep 8
-compose up -d --wait server >/dev/null
+server_compose up -d --wait server >/dev/null
 browser agents-back
+fi
 
-step "a newer agent"
+if begin update "a newer agent"; then
 older=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
 newer=0.0.1
 docker build -q -f deploy/Dockerfile --target agents --build-arg PILOTTREE_AGENT_VERSION="$newer" \
@@ -600,14 +695,16 @@ docker build -q -f deploy/Dockerfile --target agents --build-arg PILOTTREE_AGENT
 # The server reads them as its own unprivileged user.
 chmod -R a+rX "$OUT/agents"
 export E2E_AGENTS="$OUT/agents"
+remember E2E_AGENTS newer
 compose_with_agents up -d --wait server >/dev/null
 browser agents-update -e OLDER="$older" -e NEWER="$newer"
 running=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
 [ "$running" = "$newer" ] || { echo "db-1 runs $running, not $newer"; exit 1; }
 docker exec "$DB" test -f /opt/pilottree-agent/pt-agent.previous
 echo "  ok  the program on db-1 is $newer, and the old one is kept beside it"
+fi
 
-step "a newer agent that does not work"
+if begin bad-update "a newer agent that does not work"; then
 broken=0.0.2
 kind=$(ls "$OUT/agents")
 mkdir -p "$OUT/agents-broken/$kind"
@@ -616,13 +713,15 @@ chmod 755 "$OUT/agents-broken/$kind/pt-agent"
 echo "$broken" > "$OUT/agents-broken/$kind/version"
 chmod -R a+rX "$OUT/agents-broken"
 export E2E_AGENTS="$OUT/agents-broken"
+remember E2E_AGENTS
 compose_with_agents up -d --wait server >/dev/null
 browser agents-bad-update -e NEWER="$newer" -e BROKEN="$broken"
 running=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
 [ "$running" = "$newer" ] || { echo "db-1 runs $running after a failed update"; exit 1; }
 echo "  ok  the program on db-1 is still $newer"
+fi
 
-step "a backup, copied to a bucket, and a restore from the bucket on a clean host"
+if begin backup "a backup, copied to a bucket, and a restore from the bucket on a clean host"; then
 s3() { docker exec "$DB" curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_KEY:$S3_SECRET" "$@"; }
 s3 -X PUT "http://s3:7070/$BUCKET" >/dev/null
 browser backup
@@ -639,7 +738,9 @@ compose up -d --wait db >/dev/null
 compose run --rm -T server restore "s3:$name" </dev/null
 compose up -d --wait server >/dev/null
 browser restored
+fi
 
+if [ -n "${E2E_ONLY:-}" ]; then echo; echo "the step called $E2E_ONLY passed"; exit 0; fi
 compose exec -T server pt doctor </dev/null
 echo
 echo "e2e passed"
