@@ -1,12 +1,18 @@
 # Installing PilotTree
 
-**Pre-alpha.** This installs the server (sign-in, the tree, grants, the
+**Before 1.0.** This installs the server (sign-in, the tree, grants, the
 simulation, the audit trail), the agents that report what is on each
 machine, and — on the machines you choose — people's sessions, the
 operations a person or a session's AI may ask for, people's own
 browsers, and extension modules. The schema may still change — a backup
-is made before every change to it.
+is made before every change to it — and so may the API and what servers
+and agents say to each other: [`CHANGELOG.md`](../CHANGELOG.md) says when.
 
+Read [what you are trusting](#what-you-are-trusting) before PilotTree is
+near anything that matters, and [`THREAT-MODEL.md`](THREAT-MODEL.md) for
+the whole of it.
+
+- [To look around first](#to-look-around-first)
 - [The server](#the-server)
 - [Agents](#agents)
 - [Sessions](#sessions)
@@ -23,26 +29,83 @@ is made before every change to it.
 - [Configuration](#configuration)
 - [What you are trusting](#what-you-are-trusting)
 
+## To look around first
+
+A demonstration needs Docker and nothing else: no machine of yours, no AI
+account. From a release's files (below):
+
+    docker compose -f demo/compose.yml up
+
+and open <http://localhost:8080>. It is PilotTree itself — the same server
+— with made-up people, a made-up project, a stand-in machine in a
+container, and a stand-in for the AI that does what it is told (`help` in
+a session's terminal says what). A page lets you choose who to be.
+
+**Anyone who can reach a demonstration is let in as anyone in it**, and
+can run commands in the stand-in machine's container. It listens on the
+computer it runs on (`127.0.0.1:8080`); leave it so. A demonstration is
+decided at its database's first start and for good: a server will not
+become one on a database that people use, nor run as anything else on
+one that is. `docker compose -f demo/compose.yml down -v` ends it and
+forgets everything.
+
 ## The server
 
 ### What you need
 
 - A Linux host with Docker and the compose plugin. (Podman with
   `podman compose` reads the same files; this has not been tested yet.)
-- About 4 GB of memory free while the image builds (Rust), 1 GB to run.
+- About 1 GB of memory to run. (Building it yourself, from a checkout,
+  needs about 4 GB free while it compiles.)
+- OpenSSL 3.0 or later, for the installer to check a release's signature.
 - A reverse proxy with TLS in front, for anything beyond a first look. It
   must pass WebSocket connections through: agents connect that way.
 
 ### Install
 
-    git clone <this repository> pilottree && cd pilottree
+A release is a handful of files, signed. `install.sh` fetches them, checks
+the signature, and unpacks what an installation is made from — it starts
+nothing:
+
+    curl -fsSLO https://github.com/pilottree/pilottree/releases/latest/download/install.sh
+    less install.sh                      # it is short: read it
+    sh install.sh                        # into ./pilottree
+    cd pilottree
+    $EDITOR .env                         # set PILOTTREE_PUBLIC_URL
+    docker compose up -d
+
+The script carries the public half of the key releases are signed with.
+That key is also in the repository (`deploy/release/release-key.pub`) and
+in its `README.md`: compare them if you have reason to doubt where the
+script came from. What it checks, and how to check a release by hand
+instead, is in [`RELEASING.md`](RELEASING.md). The files name PilotTree's
+own images by their digests, so what Docker pulls of them is what was
+signed. (PostgreSQL is named by its tag, `postgres:18`, as its publisher
+updates it; name it by a digest in `compose.yml` to fix that too.)
+
+**What this does not check**: that `install.sh` itself is the project's.
+Whoever could replace a release's files could replace the script, key and
+all. The key in the repository is what to compare with — once, by eye.
+
+Unpacking creates `secrets/` — the database password and **the passphrase
+backups are encrypted with** (`secrets/backup_passphrase`). Copy that
+passphrase somewhere else now: a backup cannot be opened without it.
+
+Everything below is said from that directory: `docker compose …` there
+reads `compose.yml` and `.env` beside it.
+
+**From a checkout instead** — to run what you built yourself:
+
+    git clone https://github.com/pilottree/pilottree && cd pilottree
     sh deploy/init.sh                    # creates deploy/secrets/
-    cp deploy/.env.example deploy/.env   # then edit PILOTTREE_PUBLIC_URL
+    cp deploy/.env.example deploy/.env   # then set PILOTTREE_PUBLIC_URL
     docker compose -f deploy/compose.yml up -d --build
 
-`deploy/init.sh` creates the database password and **the passphrase backups
-are encrypted with** (`deploy/secrets/backup_passphrase`). Copy that
-passphrase somewhere else now: a backup cannot be opened without it.
+The same files are then under `deploy/`: wherever this guide says `docker
+compose`, say `docker compose -f deploy/compose.yml`; its `.env` and
+`secrets/` are `deploy/.env` and `deploy/secrets/`. A server built this
+way says it is version 0.0.0, and the agents it hands out trust that
+server's own key for their updates, there being no release key in them.
 
 `PILOTTREE_PUBLIC_URL` is the address people will open, exactly: sign-in
 cookies and invitation links depend on it, and agents connect to it. With
@@ -58,7 +121,7 @@ and the limit on failed sign-ins counts the right ones.
 
 The server prints a one-time setup code, valid for 30 minutes:
 
-    docker compose -f deploy/compose.yml logs server
+    docker compose logs server
 
 Open the public address, enter the code, and create the first administrator.
 You are asked to set up a second step at once — an authenticator app, or a
@@ -71,16 +134,16 @@ neither implies the other.
 
 If the code expired before you used it:
 
-    docker compose -f deploy/compose.yml exec server pt admin recover
+    docker compose exec server pt admin recover
 
 ### Day to day
 
 | | |
 | --- | --- |
-| Check an installation | `docker compose -f deploy/compose.yml exec server pt doctor` |
+| Check an installation | `docker compose exec server pt doctor` |
 | Nobody can sign in any more | `… exec server pt admin recover` prints a code that creates a new platform administrator. Every administrator is told. |
 | Back up now | `… exec server pt backup`, or Admin → Backups |
-| Logs | `docker compose -f deploy/compose.yml logs -f server` |
+| Logs | `docker compose logs -f server` |
 | Health, for a monitor | `GET /healthz` (process), `GET /readyz` (database), `GET /metrics` |
 | The API | `GET /api/v1/openapi.json` lists every route and who may call it |
 
@@ -129,9 +192,12 @@ the configuration, the user) — `--purge` removes those too.
 
 **Or as a container**, where nothing is to be installed:
 
-    docker build -f deploy/Dockerfile --target agent -t pilottree-agent:local .
     PILOTTREE_AGENT_SERVER=https://pilottree.example.com PILOTTREE_AGENT_CODE=pte1.… \
-        docker compose -f deploy/agent/compose.yml up -d
+        docker compose -f agent/compose.yml up -d
+
+(`agent/compose.yml` from a release's files, which names the agent's image
+by its digest. From a checkout: `make agent-image`, then the same with
+`deploy/agent/compose.yml`.)
 
 It sees the machine through what the compose file mounts read-only: the
 root file system, and the container runtime's socket (Docker's by default;
@@ -156,7 +222,8 @@ not a silent default):
 
     [updates]
     mode = "off"                # "auto": the server may send a signed newer version
-    trusted_keys = []           # public keys trusted to sign one; empty: this server's
+    trusted_keys = []           # public keys trusted to sign one; empty: see below
+    server_key = false          # true: the server's own signature is enough
 
 (and, on a machine that hosts sessions, the `[sessions]` and `[secrets.sops]`
 sections described [below](#sessions); on one that takes operations, the
@@ -166,9 +233,17 @@ runs people's browsers, the `[browser]` section described under
 modules, the `[extensions]` section described under
 [Extension modules](#extension-modules)).
 
-With `trusted_keys` set, a program signed by the server alone is refused:
-that is how a machine stays out of reach of a server that has been taken
-over.
+**Whose signature a newer program must carry.** An agent that came from
+a release carries the public half of the key that release was signed
+with, and takes a newer program only when that key signed it: a server
+that has been taken over cannot have the machine run a program of its own
+making. `trusted_keys` names other keys instead — your own, if you build
+and sign agent programs yourself. `server_key = true` lets the server's
+own signature do as well: for a server that hands out agent programs it
+built, at the price of that protection. An agent built from source
+carries no key and, naming none, takes its server's word — there is
+nobody else's to take. `pt-agent status` says which key the program came
+with and whose signature it takes.
 
 ### Updating agents
 
@@ -550,7 +625,7 @@ opened from the session's page by whoever may look at the session.
 
 It is **shown at an address of its own, never the console's**: a page a
 session serves is code PilotTree did not write. Give the server a second
-name and say so in `deploy/.env`:
+name and say so in `.env`:
 
     PILOTTREE_PREVIEW_URL=https://preview.pilottree.example.com
     PILOTTREE_PREVIEW_LISTEN=0.0.0.0:8081
@@ -558,8 +633,14 @@ name and say so in `deploy/.env`:
 
 and have your reverse proxy send that name to `PILOTTREE_PREVIEW_BIND`,
 with WebSockets passed on. Without the two variables there are no
-previews. A name under another domain than the console's is best; the
-same host on another port also works.
+previews. **Give it a name of its own that is not the console's host and
+not a name below it** — another domain is best. A page a session serves
+can set cookies for the host it is shown at: at the console's own host on
+another port, it could hand the console a session cookie of its choosing
+(the console then refuses to believe either, and whoever looks is signed
+out there until the cookie is cleared). Over https the console's cookie
+is one a name below the console's cannot set; the same host on another
+port still can. On `localhost`, for a first look, it does not matter.
 
 - A session's ports are the ones in `PORT`, `PILOTTREE_PORT_BASE` and
   `PILOTTREE_PORT_COUNT` of its environment; only those can be opened, and
@@ -725,7 +806,10 @@ exists, and can stop or remove it.
    (<https://github.com/m1k1o/neko>) with a control channel that listens
    inside the container only:
 
-       docker build -t pilottree-browser:1 deploy/browser
+       docker build -t pilottree-browser:1 browser/
+
+   (`browser/` is among a release's files; in a checkout it is
+   `deploy/browser`.)
 
    The agent fetches no image itself: what browsers are made from is
    what you put on the machine.
@@ -766,7 +850,7 @@ exists, and can stop or remove it.
 
 4. **Give the server an address to show browsers at** — as for previews,
    never the console's own, and not the previews' either — in
-   `deploy/.env`:
+   `.env`:
 
        PILOTTREE_BROWSER_URL=https://browser.pilottree.example.com
        PILOTTREE_BROWSER_LISTEN=0.0.0.0:8082
@@ -1006,11 +1090,11 @@ Everything PilotTree keeps is in two places: the database, and the data
 directory (which holds the server's keys). A backup is **one encrypted
 file** with both:
 
-    docker compose -f deploy/compose.yml exec server pt backup
+    docker compose exec server pt backup
 
 or Admin → Backups, where a schedule (every so many hours, keeping
 so many) is a setting. Backups are written to the `backups` volume — set
-`PILOTTREE_BACKUP_PATH` in `deploy/.env` to a directory of the host that is
+`PILOTTREE_BACKUP_PATH` in `.env` to a directory of the host that is
 copied elsewhere. **A backup that stays on the machine it backs up protects
 against little.**
 
@@ -1024,7 +1108,7 @@ then needs the matching private key (`--identity-file`).
 ### A second place: a bucket
 
 Name a bucket in S3-compatible storage and every backup is also copied
-there as it is made — encrypted, as it is on disk. In `deploy/.env`:
+there as it is made — encrypted, as it is on disk. In `.env`:
 
     PILOTTREE_BACKUP_S3_BUCKET=my-backups
     PILOTTREE_BACKUP_S3_ENDPOINT=https://s3.eu-central-1.amazonaws.com
@@ -1032,7 +1116,7 @@ there as it is made — encrypted, as it is on disk. In `deploy/.env`:
     PILOTTREE_BACKUP_S3_PREFIX=pilottree
     PILOTTREE_BACKUP_S3_ACCESS_KEY_ID=…
 
-and the secret access key, alone, in `deploy/secrets/backup_s3_secret`.
+and the secret access key, alone, in `secrets/backup_s3_secret`.
 The key needs to put, get, delete and list objects in that bucket and
 nothing else. The schedule keeps as many backups in the bucket as on disk;
 deleting a backup deletes its copy. If a copy does not arrive, the backup
@@ -1042,17 +1126,17 @@ the bucket answers.
 ### Restore
 
 Into an installation that holds nothing — a new host, or this one with its
-volumes removed. With the same `deploy/secrets/` (or at least the backup
+volumes removed. With the same `secrets/` (or at least the backup
 passphrase) in place:
 
-    docker compose -f deploy/compose.yml up -d db
-    docker compose -f deploy/compose.yml run --rm -v /path/to/backups:/restore:ro \
+    docker compose up -d db
+    docker compose run --rm -v /path/to/backups:/restore:ro \
         server restore /restore/pilottree-manual-20260101T000000Z.tar.gz.age
-    docker compose -f deploy/compose.yml up -d
+    docker compose up -d
 
 or, straight from the bucket:
 
-    docker compose -f deploy/compose.yml run --rm server restore s3:pilottree-manual-20260101T000000Z.tar.gz.age
+    docker compose run --rm server restore s3:pilottree-manual-20260101T000000Z.tar.gz.age
 
 Afterwards everyone signs in again (being signed in is not carried over),
 with the password and second step they had. Agents reconnect by themselves:
@@ -1066,12 +1150,22 @@ Restore refuses to run over an installation that holds anything.
 
 ## Upgrading
 
-    git pull
-    sh deploy/init.sh        # creates any secret a newer version needs
-    docker compose -f deploy/compose.yml up -d --build
+Read the section of [`CHANGELOG.md`](../CHANGELOG.md) for the version you
+are going to: before 1.0 it may ask something of you. Then, in the
+installation's directory:
 
-(`init.sh` matters: a newer compose file may name a secret file an older
-installation does not have, and will not start without it.)
+    curl -fsSLO https://github.com/pilottree/pilottree/releases/latest/download/install.sh
+    sh install.sh --dir .    # checks the newer release and unpacks it over this one
+    docker compose up -d
+
+`secrets/` and `.env` are yours and are left as they are; the installer
+creates any secret a newer version needs. Then update the agents (Admin →
+Agents). An agent that came from a release takes a newer program only
+when the release's key signed it — which the ones your server now hands
+out are.
+
+(From a checkout: `git pull`, `sh deploy/init.sh`, `docker compose -f
+deploy/compose.yml up -d --build`.)
 
 The server applies schema changes when it starts, and they only go forward —
 so **it makes a backup first** (`pilottree-pre-migration-…`), and refuses to
@@ -1104,10 +1198,10 @@ stay off until their address is set.
 
 ## What to keep safe
 
-- **The backup passphrase** (`deploy/secrets/backup_passphrase`), somewhere
+- **The backup passphrase** (`secrets/backup_passphrase`), somewhere
   other than this host.
 - **The backups**, somewhere other than this host.
-- `deploy/secrets/` — the database password, and the bucket's secret
+- `secrets/` — the database password, and the bucket's secret
   access key if there is one.
 - On a machine that reads secrets: its age key (`/etc/pilottree/age.key`).
   Without it the encrypted files are noise; with it they are not.

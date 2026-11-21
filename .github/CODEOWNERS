@@ -1,0 +1,26 @@
+# The parts that are changed carefully (CONTRIBUTING.md): a pull request
+# that touches one needs the review of whoever is named here.
+/core/src/authz/                      @frakw
+/proto/                               @frakw
+/agent/src/ops.rs                     @frakw
+/agent/src/extensions.rs              @frakw
+/agent/src/update.rs                  @frakw
+/agent/src/helper.rs                  @frakw
+/agent/src/sessions/workspace.rs      @frakw
+/server/src/demo.rs                   @frakw
+/server/src/http.rs                   @frakw
+# What a release is made with, and what decides what goes into one.
+/deploy/release/                      @frakw
+/deploy/Dockerfile                    @frakw
+/deploy/cross.sh                      @frakw
+/release/                             @frakw
+/Cargo.lock                           @frakw
+/Cargo.toml                           @frakw
+/deny.toml                            @frakw
+/web/package-lock.json                @frakw
+# Where a demonstration is told apart from an installation.
+/deploy/demo/                         @frakw
+/server/src/lib.rs                    @frakw
+/server/src/cli.rs                    @frakw
+/server/src/config.rs                 @frakw
+/.github/                             @frakw

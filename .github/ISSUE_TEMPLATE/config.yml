@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem
+    url: https://github.com/pilottree/pilottree/security/advisories/new
+    about: Reported in private, never in an issue. See SECURITY.md.
