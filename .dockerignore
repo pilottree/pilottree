@@ -5,3 +5,5 @@ web/dist
 deploy/secrets
 deploy/.env
 e2e/out
+# A signing key is never in the repository, nor in what a build is sent.
+*.key

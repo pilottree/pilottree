@@ -1,0 +1,23 @@
+[package]
+name = "pilottree-release"
+description = "What making a release of PilotTree needs: its key, its signatures, and the list of what it is made of"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pt-release"
+path = "src/main.rs"
+
+[dependencies]
+pilottree-proto = { path = "../proto" }
+data-encoding = "2"
+ed25519-dalek = "3"
+getrandom = "0.4"
+serde_json = "1"
+sha2 = "0.11"

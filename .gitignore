@@ -9,3 +9,5 @@ dist/
 /deploy/secrets/
 /e2e/out/
 /e2e/out-real/
+# A signing key is never in the repository, nor in what a build is sent.
+*.key

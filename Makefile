@@ -9,7 +9,7 @@ COMPOSE := docker compose -f deploy/dev/compose.yml
 RUN     := $(COMPOSE) run --rm -T tools
 WEB     := $(COMPOSE) run --rm -T web
 
-.PHONY: help tools check fmt fmt-check clippy deny test shell web-install web-check web-build e2e image agent-image
+.PHONY: help tools check fmt fmt-check clippy deny test shell web-install web-check web-build e2e image agent-image demo-image demo demo-down release release-key
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -55,6 +55,21 @@ image: ## Build the server image (pilottree:local)
 
 agent-image: ## Build the agent's container image (pilottree-agent:local)
 	docker build -f deploy/Dockerfile --target agent -t pilottree-agent:local .
+
+demo-image: ## Build the image of the demonstration's stand-in machine (pilottree-demo:local)
+	docker build -f deploy/Dockerfile --target demo -t pilottree-demo:local .
+
+demo: image demo-image ## Run a demonstration at http://localhost:8080: made-up people, a stand-in machine, no AI account
+	docker compose -f deploy/demo/compose.yml up
+
+demo-down: ## End the demonstration and forget everything in it
+	docker compose -f deploy/demo/compose.yml down --volumes
+
+release-key: ## Make the release key, once (KEY=/a/path/outside/the/repository): docs/RELEASING.md
+	sh deploy/release/key.sh "$(KEY)"
+
+release: ## Make a release (VERSION=0.1.0 KEY=/path/to/the/release/key): docs/RELEASING.md
+	sh deploy/release/build.sh --version "$(VERSION)" --key "$(KEY)"
 
 e2e: ## Install from scratch; walk through the console, five people's sessions, operations and approvals, a deployment, turns and a delivery, agents, an update, a restore
 	sh e2e/run.sh

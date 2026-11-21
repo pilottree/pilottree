@@ -2696,6 +2696,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pilottree-release"
+version = "0.0.0"
+dependencies = [
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "pilottree-proto",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "pilottree-server"
 version = "0.0.0"
 dependencies = [

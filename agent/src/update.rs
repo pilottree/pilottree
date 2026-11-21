@@ -37,9 +37,10 @@ pub fn can_replace(exe: &Path) -> bool {
     writable
 }
 
-/// The key releases are signed with, when this program came from one: the
-/// build puts it in. A program built from source carries none.
-pub const RELEASE_KEY: Option<&str> = match option_env!("PILOTTREE_RELEASE_KEY") {
+/// The key releases are signed with — its public half — when this program
+/// came from one: the build puts it in (`PILOTTREE_RELEASE_SIGNER`). A
+/// program built from source carries none.
+pub const RELEASE_KEY: Option<&str> = match option_env!("PILOTTREE_RELEASE_SIGNER") {
     Some(key) if !key.is_empty() => Some(key),
     _ => None,
 };
