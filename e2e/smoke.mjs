@@ -373,18 +373,103 @@ try {
   } else if (phase === "agents-bad-update") {
     // The server holds a still newer program — one that does not work.
     const { page: owner, secret, save } = await ownerPage(browser);
+    // db-1's row still says how the update before this one ended: that the
+    // server holds another program now is what the server itself says.
+    for (let tries = 0; ; tries += 1) {
+      const held = await (await owner.request.get(`${base}/agent/v1/programs`)).json();
+      if (held.programs.some((program) => program.version === process.env.BROKEN)) break;
+      expect(tries < 60, "the server holds the newer program");
+      await owner.waitForTimeout(1000);
+    }
     let row = await agentRow(owner, "db-1");
-    await row.getByText(`${process.env.BROKEN} available`).waitFor({ timeout: 60000 });
+    await owner.getByRole("button", { name: "Update agents" }).click();
+    await owner.locator("dialog[open]").getByRole("button", { name: "Update agents" }).click();
+    row = owner.locator("tr", { has: owner.getByRole("link", { name: "db-1", exact: true }) });
+    await confirmIfAsked(owner, secret, row.getByText(/updating|failed its own check/).first());
+    await row.getByText("failed its own check").waitFor({ timeout: 180000 });
+    const text = await row.innerText();
+    expect(text.includes("failed its own check"), "the agent says why it did not take the program");
+    expect(text.includes("Online") && text.includes(process.env.NEWER), "and carries on with the version it had");
+    await owner.screenshot({ path: "out/12-update-failed.png", fullPage: true });
+    await save();
+  } else if (phase === "agents-unsigned-update") {
+    // The server holds a newer program that only the server signed: what
+    // whoever took the server over could offer.
+    const { page: owner, secret, save } = await ownerPage(browser);
+    let row = await agentRow(owner, "db-1");
+    await row.getByText(`${process.env.UNSIGNED} available`).waitFor({ timeout: 60000 });
     await owner.getByRole("button", { name: "Update agents" }).click();
     await owner.locator("dialog[open]").getByRole("button", { name: "Update agents" }).click();
     row = owner.locator("tr", { has: owner.getByRole("link", { name: "db-1", exact: true }) });
     await confirmIfAsked(owner, secret, row.locator(".badge", { hasText: /updating|failed/ }).first());
     await row.locator(".badge", { hasText: "failed" }).waitFor({ timeout: 120000 });
     const text = await row.innerText();
-    expect(text.includes("failed its own check"), "the agent says why it did not take the program");
+    expect(text.includes("not signed by a key this machine trusts"), "an agent from a release refuses a program its release's key did not sign, and says so");
     expect(text.includes("Online") && text.includes(process.env.NEWER), "and carries on with the version it had");
-    await owner.screenshot({ path: "out/12-update-failed.png", fullPage: true });
+    await owner.screenshot({ path: "out/12-update-unsigned.png", fullPage: true });
     await save();
+  } else if (phase === "demo") {
+    // A demonstration: no sign-in, made-up people, a stand-in machine.
+    const demo = process.env.BASE_DEMO;
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
+    const page = await context.newPage();
+    await page.goto(demo);
+    await page.getByRole("heading", { name: "A demonstration" }).waitFor({ timeout: 60000 });
+    await page.getByTestId("demo-warning").waitFor();
+    expect(true, "a demonstration says what it is, and that anyone who reaches it can be anyone in it");
+    // No password opens it: nobody was told one.
+    const refused = await page.request.post(`${demo}/api/v1/auth/login`, { data: { username: "ada", password: "a long and unusual phrase" } });
+    expect(refused.status() === 401, "its people cannot be signed in to with a password");
+    // The story is told once the stand-in machine is there: a few minutes at most.
+    await page.getByTestId("demo-progress").getByText("Something waits for a decision").waitFor({ timeout: 300000 });
+    expect((await page.getByTestId("demo-people").locator("li").count()) === 3, "three people to be");
+    await page.screenshot({ path: "out/40-demo-choose.png", fullPage: true });
+
+    // The owner: what waits for a decision is on her home page.
+    await page.getByRole("button", { name: "Be Ada" }).click();
+    await page.getByTestId("demo-banner").getByText("You are Ada Park").waitFor();
+    expect(true, "one click, and the console is the owner's — and says on every page that it is a demonstration");
+    await page.getByRole("link", { name: /^Approvals \(1\)/ }).waitFor({ timeout: 60000 });
+    await page.screenshot({ path: "out/41-demo-home.png" });
+    await page.getByRole("link", { name: /^Approvals/ }).click();
+    const waiting = page.getByTestId("request").first();
+    await waiting.getByRole("button", { name: "Approve once" }).waitFor({ timeout: 30000 });
+    const asked = await waiting.innerText();
+    expect(asked.includes("Why was checkout slow?") && asked.includes("tail"), "the AI's request waits with the session it came from and what it wants to run");
+    await waiting.getByRole("button", { name: "Approve once" }).click();
+    await page.getByRole("link", { name: /^Approvals$/ }).waitFor({ timeout: 60000 });
+    expect(true, "the owner approves what the developer's AI asked for on staging");
+
+    // What an AI may do where is said on a node, as in any installation.
+    await page.goto(`${demo}/tree`);
+    await page.locator(".tree").getByText("shop (staging)").click();
+    await page.getByRole("link", { name: "Permissions" }).click();
+    // (She has only just chosen who to be, which counts as having said so.)
+    await page.getByRole("button", { name: "Read only" }).click();
+    await page.getByText("An AI may read state, files and logs.").waitFor({ timeout: 30000 });
+    expect(true, "what an AI may do on staging is the owner's to change, and she changes it");
+
+    // The developer: his sessions, and a terminal that says what the stand-in understands.
+    await page.getByRole("button", { name: "Be someone else" }).click();
+    await page.getByRole("heading", { name: "A demonstration" }).waitFor();
+    await page.getByRole("button", { name: "Be Ben" }).click();
+    await page.getByTestId("demo-banner").getByText("You are Ben Okafor").waitFor();
+    const mine = await (await page.request.get(`${demo}/api/v1/sessions`)).json();
+    const hours = mine.sessions.find((session) => session.mine && session.name === "Open on Sundays");
+    expect(Boolean(hours), "the developer has the session the story started");
+    await page.goto(`${demo}/session/${hours.id}`);
+    await page.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 60000 });
+    await terminalShows(page, "stand-in runtime");
+    await typeIn(page, "help");
+    await terminalShows(page, "this stands in for an AI");
+    await typeIn(page, "write notes.txt seen by a visitor && run cat notes.txt");
+    await terminalShows(page, "seen by a visitor");
+    expect(true, "the developer's session has a terminal, the stand-in says what it understands, and does it");
+    await page.goto(`${demo}/timeline`);
+    await page.getByText("Open on Sundays").first().waitFor({ timeout: 30000 });
+    await page.screenshot({ path: "out/42-demo-timeline.png", fullPage: true });
+    expect(true, "the turns the story told are on the timeline");
+    await context.close();
   } else if (phase === "sessions-add") {
     // A machine that will host sessions, a repository to work on, what its
     // sessions are given, a secret — and four colleagues.

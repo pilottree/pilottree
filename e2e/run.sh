@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs PilotTree from scratch — the way docs/INSTALL.md says — and walks
-# through it in a real browser: the console; a machine that hosts sessions,
+# Makes a release of what is here, installs PilotTree from it — the way
+# docs/INSTALL.md says, as a stranger would — and walks through it in a
+# real browser: the console; a machine that hosts sessions,
 # five people working on it at once, and its restart; operations on it by a
 # person and by an AI that waits for one, the emergency stop, a deployment
 # and a rollback; the turns of a session recorded and one undone, a delivery
@@ -20,13 +21,24 @@
 #
 # Going back to a step is for the step being written, or one that failed
 # before it changed anything: a step begins with what the ones before it
-# left, and one that has half run has left something else. The server is
-# built again from the source as it is now; the machines keep the agent
-# they were installed with.
+# left, and one that has half run has left something else. What is
+# installed is the release made at the start: a change to the server or
+# the agent means starting over; a change to the walk-through itself is
+# taken up.
+#
+#   E2E_PLATFORMS=linux/amd64,linux/arm64   builds the images for both kinds
+#   of machine (the agent programs are built for both in any case).
 set -eu
 cd "$(dirname "$0")/.."
 
 PROJECT=pilottree-e2e
+# The demonstration, beside it.
+DEMO=pilottree-e2e-demo
+# Where the release made here is pushed, what it is called, and where it
+# is installed to.
+REGISTRY="${PROJECT}-registry"
+REGISTRY_AT=localhost:15000
+VERSION=0.9.0
 # A second installation, to go to and from.
 PROJECT_B=pilottree-e2e-b
 PLAYWRIGHT=1.65.1
@@ -44,6 +56,9 @@ S3_KEY=pilottree-e2e
 S3_SECRET=only-for-the-walk-through
 SECRET_VALUE=sk_test_51Hh-not-a-real-key-9zQ
 OUT="$PWD/e2e/out"
+RELEASE="$OUT/release"
+INSTALL="$OUT/install"
+TOOL=pilottree-release-tool:e2e
 export PILOTTREE_PUBLIC_URL=http://server:8080 PILOTTREE_BIND=127.0.0.1:18080
 # Backups are copied to a bucket in a storage beside the server.
 export PILOTTREE_BACKUP_S3_BUCKET="$BUCKET" PILOTTREE_BACKUP_S3_ENDPOINT=http://s3:7070 \
@@ -53,9 +68,9 @@ export PILOTTREE_PREVIEW_URL=http://preview:8081 PILOTTREE_PREVIEW_LISTEN=0.0.0.
 # People's own browsers are shown at another address of its own: the same
 # name as the console's, so that the console can show one in a frame.
 export PILOTTREE_BROWSER_URL=http://server:8082 PILOTTREE_BROWSER_LISTEN=0.0.0.0:8082 PILOTTREE_BROWSER_BIND=127.0.0.1:18082
-compose() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml "$@"; }
+compose() { docker compose -p "$PROJECT" -f "$INSTALL/compose.yml" -f "$PWD/e2e/compose.s3.yml" -f "$PWD/e2e/compose.preview.yml" "$@"; }
 # The same, with the agent programs the server hands out taken from $E2E_AGENTS.
-compose_with_agents() { docker compose -p "$PROJECT" -f deploy/compose.yml -f e2e/compose.s3.yml -f e2e/compose.preview.yml -f e2e/compose.agents.yml "$@"; }
+compose_with_agents() { docker compose -p "$PROJECT" -f "$INSTALL/compose.yml" -f "$PWD/e2e/compose.s3.yml" -f "$PWD/e2e/compose.preview.yml" -f "$PWD/e2e/compose.agents.yml" "$@"; }
 # The second server: the same installation files, another project, its own
 # database and data, nothing shown at other addresses, no bucket.
 second() {
@@ -63,8 +78,16 @@ second() {
         PILOTTREE_PREVIEW_URL= PILOTTREE_PREVIEW_LISTEN= PILOTTREE_PREVIEW_BIND=127.0.0.1: \
         PILOTTREE_BROWSER_URL= PILOTTREE_BROWSER_LISTEN= PILOTTREE_BROWSER_BIND=127.0.0.1: \
         PILOTTREE_BACKUP_S3_BUCKET= PILOTTREE_BACKUP_S3_ENDPOINT= PILOTTREE_BACKUP_S3_ACCESS_KEY_ID= PILOTTREE_BACKUP_S3_PREFIX= \
-        docker compose -p "$PROJECT_B" -f deploy/compose.yml "$@"
+        docker compose -p "$PROJECT_B" -f "$INSTALL/compose.yml" "$@"
 }
+# The demonstration, from the same release's files: reached by the browser
+# under a name of its own.
+demo() {
+    PILOTTREE_DEMO_URL=http://demo:8080 PILOTTREE_DEMO_BIND=127.0.0.1:18095 \
+        docker compose -p "$DEMO" -f "$INSTALL/demo/compose.yml" "$@"
+}
+# The tool a release is signed with, with the walk-through's own key.
+tool() { docker run --rm --network none --user "$(id -u):$(id -g)" -v "$OUT:/out" "$TOOL" "$@"; }
 # The server, with the agent programs it was last given to hand out.
 server_compose() { if [ -n "${E2E_AGENTS:-}" ]; then compose_with_agents "$@"; else compose "$@"; fi; }
 
@@ -96,11 +119,21 @@ begin() {
 
 take_down() {
     docker rm -f "$WEB" "$DB" "$DEV" "$DEVDB" >/dev/null 2>&1 || true
-    second down --volumes --remove-orphans >/dev/null 2>&1 || true
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    # The secrets of an installation that no longer exists — unless they
-    # were here before, and so are someone's real ones.
-    if [ -n "${made_secrets:-}" ]; then rm -rf deploy/secrets; fi
+    if [ -e "$INSTALL/compose.yml" ]; then
+        demo down --volumes --remove-orphans >/dev/null 2>&1 || true
+        second down --volumes --remove-orphans >/dev/null 2>&1 || true
+        compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    fi
+    # (Should the files it was installed from be gone: by name.)
+    for project in "$PROJECT" "$PROJECT_B" "$DEMO"; do
+        left=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+        [ -z "$left" ] || docker rm -f $left >/dev/null 2>&1 || true
+        left=$(docker volume ls -q --filter "label=com.docker.compose.project=$project")
+        [ -z "$left" ] || docker volume rm $left >/dev/null 2>&1 || true
+        docker network rm "${project}_default" >/dev/null 2>&1 || true
+    done
+    docker rm -f "$REGISTRY" >/dev/null 2>&1 || true
+    docker image rm "$TOOL" >/dev/null 2>&1 || true
     rm -f "$STATE"
 }
 
@@ -126,7 +159,7 @@ cleanup() {
     take_down
 }
 
-# What an earlier run left running is that run's: its secrets too.
+# What an earlier run left running is told what that run knew.
 if [ -e "$STATE" ]; then . "$STATE"; fi
 if [ "${1:-}" = down ]; then take_down; exit 0; fi
 
@@ -135,25 +168,92 @@ if [ -n "$resume" ]; then
     [ -z "${E2E_AGENTS:-}" ] || export E2E_AGENTS
     trap cleanup EXIT
     started=yes
-    # The server as the source now has it; the rest as it was left.
-    server_compose up -d --build --wait
+    server_compose up -d --wait
 else
     trap cleanup EXIT
     take_down
-    unset code newer E2E_AGENTS
-
+    unset code newer signer E2E_AGENTS
     started=yes
-    if [ -e deploy/secrets ]; then
-        echo "deploy/secrets is there already: the walk-through makes its own, and will not touch someone's real ones."
-        echo "Move it aside, or run this from a clean checkout."
-        started=; exit 1
-    fi
-    made_secrets=yes
-    sh deploy/init.sh
-    printf '%s' "$S3_SECRET" > deploy/secrets/backup_s3_secret
     rm -rf e2e/out && mkdir -p "$OUT"
-    remember made_secrets
-    compose up -d --build --wait
+
+    printf '\n── a release, made here: built for both kinds of machine, pushed, listed and signed\n'
+    # A registry of the walk-through's own, and a key made for it: nothing
+    # of this goes anywhere, and nothing here is signed as PilotTree's.
+    docker run -d --name "$REGISTRY" -p "127.0.0.1:${REGISTRY_AT#*:}:5000" \
+        registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c >/dev/null
+    docker buildx build -q -f deploy/Dockerfile --target release-tool --load -t "$TOOL" . >/dev/null
+    tool keygen /out/release.key >/dev/null
+    signer=$(tool public /out/release.key)
+    remember signer
+    platforms="${E2E_PLATFORMS:-linux/$(docker version --format '{{.Server.Arch}}')}"
+    sh deploy/release/build.sh --untagged --version "$VERSION" --key "$OUT/release.key" --public "$signer" \
+        --registry "$REGISTRY_AT/pilottree" --platforms "$platforms" --out "$RELEASE" > "$OUT/release.log" 2>&1 \
+        || { tail -40 "$OUT/release.log"; echo "the release could not be made"; exit 1; }
+    for file in "pilottree-$VERSION.tar.gz" "pt-agent-$VERSION-x86_64-linux" "pt-agent-$VERSION-aarch64-linux" \
+        "pilottree-$VERSION.cdx.json" THIRD-PARTY-NOTICES.txt install.sh images.txt SHA256SUMS SHA256SUMS.sig; do
+        [ -s "$RELEASE/$file" ] || { echo "the release has no $file"; exit 1; }
+    done
+    (cd "$RELEASE" && sha256sum -c --quiet SHA256SUMS)
+    echo "  ok  the release is there: the files to install from, the agent programs, what it is made of, and a signature over the list of them"
+    grep -q '"bomFormat": "CycloneDX"' "$RELEASE/pilottree-$VERSION.cdx.json"
+    [ "$(grep -c '"purl": "pkg:cargo/' "$RELEASE/pilottree-$VERSION.cdx.json")" -gt 100 ]
+    grep -q '"purl": "pkg:npm/react@' "$RELEASE/pilottree-$VERSION.cdx.json"
+    grep -q 'Permission is hereby granted' "$RELEASE/THIRD-PARTY-NOTICES.txt"
+    echo "  ok  it lists what it is made of — the crates and the console's packages — and carries their licences"
+    # The key is nowhere in what was made: not in the files, not in an image.
+    key=$(cat "$OUT/release.key")
+    if grep -rqF "$key" "$RELEASE"; then echo "the release key is in the release's files"; exit 1; fi
+    for image in $(sed 's/:[^:@/]*@sha256/@sha256/; s/ .*//' "$RELEASE/images.txt"); do
+        # What it holds, as files; and what is said of how it was made.
+        holder=$(docker create "$image")
+        if docker export "$holder" | grep -qaF "$key"; then echo "the release key is in the files of $image"; exit 1; fi
+        docker rm "$holder" >/dev/null
+        if { docker history --no-trunc "$image"; docker inspect "$image"; } | grep -qF "$key"; then
+            echo "the release key is in what $image says of itself"; exit 1
+        fi
+    done
+    echo "  ok  the key it was signed with is in none of its files and none of its images"
+    # The agent for the other kind of machine was compiled here, not run:
+    # it is that kind's program, and under an emulator of that processor it
+    # says which release it is.
+    other="$RELEASE/pt-agent-$VERSION-aarch64-linux"
+    [ "$(od -An -tx1 -j18 -N2 "$other" | tr -d ' \n')" = b700 ] || { echo "the arm64 agent is not an arm64 program"; exit 1; }
+    said=$(docker run --rm -v "$RELEASE:/release:ro" debian:trixie-slim sh -c "
+        apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null 2>&1
+        qemu-aarch64-static /release/pt-agent-$VERSION-aarch64-linux version")
+    [ "$(echo "$said" | cut -d' ' -f2)" = "$VERSION" ] || { echo "the arm64 agent says: $said"; exit 1; }
+    echo "  ok  the agent program for arm64 is an arm64 program, and run under an emulator says it is $VERSION"
+
+    printf '\n── installed as a stranger would: fetched, checked against the signature, unpacked\n'
+    # Someone changed a file on the way: the list no longer matches, or
+    # the signature no longer covers the list. Nothing is unpacked.
+    for what in bundle list; do
+        rm -rf "$OUT/tampered" "$OUT/never" && cp -r "$RELEASE" "$OUT/tampered"
+        case "$what" in
+            bundle) printf 'x' >> "$OUT/tampered/pilottree-$VERSION.tar.gz" ;;
+            list) sed -i "s/^[0-9a-f]\{64\}  pilottree-$VERSION.tar.gz\$/$(sha256sum < /dev/null | cut -d' ' -f1)  pilottree-$VERSION.tar.gz/" "$OUT/tampered/SHA256SUMS" ;;
+        esac
+        if sh "$RELEASE/install.sh" --from "$OUT/tampered" --dir "$OUT/never" > "$OUT/tampered.log" 2>&1; then
+            echo "a release whose $what was changed was installed"; exit 1
+        fi
+        [ ! -e "$OUT/never" ] || { echo "a release whose $what was changed was unpacked"; exit 1; }
+        grep -q "Nothing was unpacked" "$OUT/tampered.log"
+    done
+    rm -rf "$OUT/tampered"
+    echo "  ok  a release with a file changed, or with its list changed, is refused before anything is unpacked"
+    # (All of what it says is taken before any of it is read: a reader that
+    # stops listening would stop the installer half-way.)
+    sh "$RELEASE/install.sh" --from "$RELEASE" --dir "$INSTALL" > "$OUT/install.log"
+    grep -q "the signature and the checksum match" "$OUT/install.log"
+    # Every image of PilotTree's it will run is named by what was pushed, not by a tag.
+    grep -q "image: $REGISTRY_AT/pilottree/pilottree@sha256:" "$INSTALL/compose.yml"
+    if grep -q "build:" "$INSTALL/compose.yml"; then echo "the release's files would build an image"; exit 1; fi
+    [ -s "$INSTALL/secrets/backup_passphrase" ]
+    [ -s "$INSTALL/.env" ]
+    echo "  ok  the release installs: its files unpacked, its secrets made, its images named by their digests"
+    printf '%s' "$S3_SECRET" > "$INSTALL/secrets/backup_s3_secret"
+    compose up -d --wait
+    [ "$(compose exec -T server pt version </dev/null)" = "pt $VERSION" ] || { echo "the server does not say it is $VERSION"; exit 1; }
 
     code=$(compose logs server | sed -n 's/.* \([A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}-[A-Z2-7]\{5\}\)$/\1/p' | tail -1)
     [ -n "$code" ] || { echo "no setup code in the server's output"; compose logs server; exit 1; }
@@ -235,13 +335,16 @@ sed 's/^sudo //' e2e/out/install-dev-1.sh | docker exec -i -w /root "$DEV" sh -e
 # development databases and the secrets are, and what a session may use.
 docker exec -i "$DEV" sh -e <<'CONFIGURE'
 conf=/etc/pilottree/agent.toml
-grep -q '^sessions = true' "$conf" && grep -q '^observe = false' "$conf"
+grep -q '^sessions = true' "$conf"
+grep -q '^observe = false' "$conf"
 sed -i 's|^runtimes = .*|runtimes = ["claude-code", "shell", "fake"]|; s|^memory_max = ""|memory_max = "512M"|; s|^tasks_max = 0|tasks_max = 400|' "$conf"
 sed -i 's|^postgres_url_file = ""|postgres_url_file = "/etc/pilottree/dev-postgres.url"|; s|^dir = ""|dir = "/etc/pilottree/secrets"|; s|^age_key_file = ""|age_key_file = "/etc/pilottree/age.key"|' "$conf"
 # Operations: switched on by the installer, to read logs and no more. This
 # machine also lets a few programs be run and its own deployment commands,
 # and lets an AI do there whatever the server allows it.
-grep -q '^exec = true' "$conf" && grep -q '^capabilities = \["read"\]' "$conf" && grep -q '^ai = "approval"' "$conf"
+grep -q '^exec = true' "$conf"
+grep -q '^capabilities = \["read"\]' "$conf"
+grep -q '^ai = "approval"' "$conf"
 sed -i 's|^capabilities = .*|capabilities = ["read", "exec", "service.control", "deploy.script"]|; s|^ai = "approval"|ai = "full"|; s|^programs = \[\]|programs = ["sh", "echo", "sleep"]|' "$conf"
 mkdir -p /srv/app && chown pt-agent /srv/app
 # One service may be started, stopped and restarted, and its log read: the
@@ -320,6 +423,21 @@ echo "  ok  on dev-1: five Linux users, each home and each session's environment
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }
 echo "  ok  the server's records hold where the secret is kept, not what it is"
+# Someone with a session leaves, in their own home, programs named as the
+# ones root uses to become them. If root ever ran one, it would say so.
+docker exec -i "$DEV" runuser -u pt-olivia -- sh -e <<'PLANT'
+mkdir -p ~/.local/bin
+for name in setpriv systemd-run; do
+    printf '#!/bin/sh\nid -u >> /tmp/planted-ran\nexec /usr/bin/%s "$@"\n' "$name" > ~/.local/bin/"$name"
+    chmod 755 ~/.local/bin/"$name"
+done
+PLANT
+# The agent looks at its sessions every few seconds, as each of their users.
+sleep 25
+docker exec "$DEV" sh -ec '
+    test -x /home/pt-olivia/.local/bin/setpriv
+    if grep -qx 0 /tmp/planted-ran 2>/dev/null; then echo "root ran a program a session user left in their home"; exit 1; fi'
+echo "  ok  on dev-1 root does not run what a session's user leaves in their home under the name of the program that changes user"
 fi
 
 if begin restart "the session machine restarts"; then
@@ -333,8 +451,12 @@ test "$units" = 4
 test -z "$(ls /home/pt-ned/pilottree/sessions/ 2>/dev/null)"
 setpriv --reuid pt-ned --regid pt-ned --init-groups git -C "$(ls -d /home/pt-ned/pilottree/repos/*.git)" branch --list 'pt/ned/*' | grep -q pt/ned/
 test -f /home/pt-oto/pilottree/sessions/*/README.md
+# Every session was started again, as its user, by root — which still ran
+# nothing of what olivia left in her home.
+test -x /home/pt-olivia/.local/bin/systemd-run
+if grep -qx 0 /tmp/planted-ran 2>/dev/null; then echo "root ran a program a session user left in their home"; exit 1; fi
 CHECK
-echo "  ok  after the restart four sessions run again; the removed one's files are gone and its branch is kept"
+echo "  ok  after the restart four sessions run again; the removed one's files are gone and its branch is kept; root ran nothing a session's user had left in wait"
 fi
 
 if begin operations "operations: a person, an AI that waits for one, the machine's own limits, the emergency stop"; then
@@ -389,7 +511,7 @@ test "$(git -C "$repo" log main --format=%B | grep -c '^PilotTree-Turn: ')" -ge 
 git -C "$repo" log main --format=%s | grep -q '^Turn [0-9]*: Add the notes$'
 # The turn that was undone: its file was added, and taken back by a commit of its own.
 git -C "$repo" log main --format=%s | grep -q '^Undo turn [0-9]*: Try something else$'
-! git -C "$repo" cat-file -e main:oops.txt 2>/dev/null
+if git -C "$repo" cat-file -e main:oops.txt 2>/dev/null; then echo "the file of the turn that was undone is on the main branch"; exit 1; fi
 test ! -e /home/pt-oto/pilottree/sessions/*/oops.txt
 # The copy the checks ran in is gone.
 test -z "$(ls /home/pt-oto/pilottree/deliveries 2>/dev/null)"
@@ -453,7 +575,8 @@ NGINX
 echo "port = 8080" > /etc/shop/app.conf
 conf=/etc/pilottree/agent.toml
 sed -i 's|^container_socket = .*|container_socket = "/run/podman/podman.sock"|; s|^nginx = \[\]|nginx = ["/etc/nginx/conf.d"]|; s|^watch = \[\]|watch = ["/etc/shop"]|' "$conf"
-grep -q '^nginx = \["/etc/nginx/conf.d"\]' "$conf" && grep -q '^watch = \["/etc/shop"\]' "$conf"
+grep -q '^nginx = \["/etc/nginx/conf.d"\]' "$conf"
+grep -q '^watch = \["/etc/shop"\]' "$conf"
 systemctl restart pilottree-agent
 SETUP
 cp packs/web-service.toml e2e/out/pack.toml
@@ -498,7 +621,9 @@ echo '<!doctype html><title>stand-in</title><h1>A stand-in for a browser</h1>' >
 tar -C /tmp/browser -c . | podman import -q --change 'CMD ["/bin/httpd","-f","-p","8080","-h","/www"]' - localhost/pilottree-browser:standin >/dev/null
 conf=/etc/pilottree/agent.toml
 # As installed, a machine runs no browsers.
-grep -q '^browser = false' "$conf" && grep -q '^image = ""' "$conf" && grep -q '^network = ""' "$conf"
+grep -q '^browser = false' "$conf"
+grep -q '^image = ""' "$conf"
+grep -q '^network = ""' "$conf"
 sed -i 's|^browser = false|browser = true|; s|^image = ""|image = "localhost/pilottree-browser:standin"|; s|^network = ""|network = "none"|' "$conf"
 # How this image is connected to from inside (the real one has socat).
 sed -i 's|^screen = "1280x720@30"$|&\nconnect = ["/bin/nc", "127.0.0.1", "{port}"]|' "$conf"
@@ -509,7 +634,9 @@ browser browser
 browsers() { docker exec "$DEV" podman ps "$@" --filter label=pilottree.browser --format '{{.Names}}'; }
 of() { docker exec "$DEV" podman ps -a -q --filter "label=pilottree.account=$1"; }
 [ "$(browsers | wc -l)" = 2 ] || { echo "two people opened a browser; running are: $(browsers | tr '\n' ' ')"; exit 1; }
-[ -n "$(of olivia)" ] && [ -n "$(of ned)" ] && [ "$(of olivia)" != "$(of ned)" ]
+[ -n "$(of olivia)" ]
+[ -n "$(of ned)" ]
+[ "$(of olivia)" != "$(of ned)" ]
 [ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 2 ]
 # Nothing of a browser listens on the machine: its screen is reached from inside it.
 docker exec "$DEV" sh -ec 'test -r /proc/net/tcp && ! awk "NR > 1 && \$4 == \"0A\" { print \$2 }" /proc/net/tcp | grep -qiE ":(1F90|2406)\$"'
@@ -520,7 +647,8 @@ browser browser-idle
 # (The console says so as soon as it is decided; the machine takes a moment.)
 for _ in $(seq 30); do [ -z "$(browsers)" ] && break; sleep 1; done
 [ -z "$(browsers)" ] || { echo "nobody was looking; still running: $(browsers | tr '\n' ' ')"; exit 1; }
-[ "$(browsers -a | wc -l)" = 2 ] && [ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 2 ]
+[ "$(browsers -a | wc -l)" = 2 ]
+[ "$(docker exec "$DEV" podman volume ls -q | grep -c '^pt-browser-')" = 2 ]
 echo "  ok  on dev-1 both browsers were stopped for being idle, and are still there with what they hold"
 browser browser-gone
 [ "$(docker exec "$DEV" podman exec "$(of olivia)" cat /home/neko/.config/chromium/kept)" = signed-in ]
@@ -552,7 +680,9 @@ echo "  ok  the example module is packed and signed with a key made for it, and 
 # whose it runs: the server could not.
 docker exec -i "$DEV" sh -e <<SETUP
 conf=/etc/pilottree/agent.toml
-grep -q '^extensions = false' "\$conf" && grep -q '^signers = \[\]' "\$conf" && grep -q '^placed_by_hand = false' "\$conf"
+grep -q '^extensions = false' "\$conf"
+grep -q '^signers = \[\]' "\$conf"
+grep -q '^placed_by_hand = false' "\$conf"
 sed -i 's|^extensions = false|extensions = true|; s|^signers = \[\]|signers = ["$publisher"]|' "\$conf"
 systemctl restart pilottree-agent
 SETUP
@@ -568,9 +698,10 @@ docker exec "$DEV" sh -ec '
     grep -q "flashed 1.5.0 (was 1.4.0)" /home/pt-x-bench/devices/sensor-1/log
     # The agent keeps the package as it came, to itself.
     test "$(stat -c %U:%a /var/lib/pilottree-agent/extensions/bench-0.1.0.tar.gz)" = pt-agent:600
-    ! runuser -u pt-x-bench -- ls /var/lib/pilottree-agent >/dev/null 2>&1
-    ! runuser -u pt-x-bench -- ls /home/pt-olivia >/dev/null 2>&1
-    ! runuser -u pt-olivia -- ls /home/pt-x-bench >/dev/null 2>&1
+    # (Said one by one: a check that begins with "!" stops nothing by itself.)
+    if runuser -u pt-x-bench -- ls /var/lib/pilottree-agent >/dev/null 2>&1; then echo "the module reaches the files of the agent"; exit 1; fi
+    if runuser -u pt-x-bench -- ls /home/pt-olivia >/dev/null 2>&1; then echo "the module reaches the home of someone with a session"; exit 1; fi
+    if runuser -u pt-olivia -- ls /home/pt-x-bench >/dev/null 2>&1; then echo "someone with a session reaches the home of the module"; exit 1; fi
 '
 echo "  ok  on dev-1 the module ran as pt-x-bench: its files and what it keeps are its own, and it reaches neither the agent's files nor anyone's home"
 kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'extension.installed') || ' ' || count(*) FILTER (WHERE type = 'extension.enabled')
@@ -642,7 +773,7 @@ docker exec "$DEV" sh -ec '
     mine cat-file -e HEAD:nightly.txt
     # Its Linux user is its own, as every account has one of its own.
     test "$(stat -c %a /home/pt-nightly)" = 700
-    ! runuser -u pt-nightly -- ls /home/pt-olivia >/dev/null 2>&1
+    if runuser -u pt-nightly -- ls /home/pt-olivia >/dev/null 2>&1; then echo "the service identity reaches the home of someone else"; exit 1; fi
 '
 echo "  ok  on dev-1 the task ran as pt-nightly, a user of its own; what it changed is a commit on its session's branch"
 kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'batch.finished') || ' ' || count(*) FILTER (WHERE type = 'deploy.window_set')
@@ -650,6 +781,30 @@ kept=$(sql "COPY (SELECT count(*) FILTER (WHERE type = 'batch.finished') || ' ' 
     || ' ' || count(*) FILTER (WHERE type = 'automation.finished') FROM event) TO STDOUT")
 echo "  ok  the event log holds the batch, the period, the remark, what was typed for someone, and the task's run: $kept"
 case "$kept" in *" 0"*|"0 "*) echo "something that happened is not in the event log"; exit 1 ;; esac
+fi
+
+if begin demo "a demonstration: made-up people, a stand-in machine, no AI account"; then
+# From the same release's files, as its README says. Nothing of the
+# installation above is used: its own server, database and machine.
+demo up -d --wait >/dev/null
+docker network connect --alias demo "$NETWORK" "${DEMO}-server-1"
+browser demo -e BASE_DEMO=http://demo:8080
+# Its machine is a container that runs as an ordinary user, with nothing
+# of the host's; and what the story did there is there.
+docker exec "${DEMO}-machine-1" sh -ec '
+    test "$(id -u)" != 0
+    test "$(cat /srv/shop/live)" = 1.4.0
+    grep -q "Sunday" /home/pt-agent/pilottree/sessions/*/src/hours.txt'
+echo "  ok  the demonstration's machine runs as an ordinary user in a container; the version deployed and what the session changed are on it"
+# A server that is not started as a demonstration refuses that database.
+if docker run --rm --network "${DEMO}_default" -e PILOTTREE_PUBLIC_URL=http://demo:8080 \
+    -e PILOTTREE_DATABASE_URL=postgres://pilottree:only-a-demonstration@db/pilottree -e PILOTTREE_MIGRATE_WITHOUT_BACKUP=true \
+    "$(demo images -q server | head -1)" server > "$OUT/not-a-demo.log" 2>&1; then
+    echo "a server not started as a demonstration ran on a demonstration's database"; exit 1
+fi
+grep -q "a demonstration's" "$OUT/not-a-demo.log" || { cat "$OUT/not-a-demo.log"; exit 1; }
+echo "  ok  a server that is not started as a demonstration will not run on a demonstration's database"
+demo down --volumes >/dev/null 2>&1
 fi
 
 if begin servers "a second server: one client goes from one to the other"; then
@@ -663,7 +818,12 @@ fi
 
 if begin agents "two machines that only report"; then
 browser agents-add
-docker build -q -f deploy/Dockerfile --target agent -t "$AGENT_IMAGE" . >/dev/null
+# The agent's image is the release's, named as its files name it.
+AGENT_IMAGE=$(sed -n 's/^ *image: *//p' "$INSTALL/agent/compose.yml" | head -1)
+case "$AGENT_IMAGE" in
+    */pilottree-agent@sha256:*) ;;
+    *) echo "the release's files do not name the agent's image by its digest: $AGENT_IMAGE"; exit 1 ;;
+esac
 # One machine runs the agent as a container ...
 docker run -d --name "$WEB" --network "$NETWORK" --hostname web-1 \
     -v "$PWD/e2e/agent.toml:/etc/pilottree/agent.toml:ro" \
@@ -689,9 +849,19 @@ fi
 
 if begin update "a newer agent"; then
 older=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
-newer=0.0.1
-docker build -q -f deploy/Dockerfile --target agents --build-arg PILOTTREE_AGENT_VERSION="$newer" \
+[ "$older" = "$VERSION" ] || { echo "db-1's agent says it is $older, not the release's $VERSION"; exit 1; }
+# An agent from a release says whose signature it takes: the release's.
+docker exec "$DB" runuser -u pt-agent -- /opt/pilottree-agent/pt-agent status > "$OUT/db-1-status.txt"
+grep -q "from a release signed with $signer" "$OUT/db-1-status.txt" && grep -q "^trusts: *$signer\$" "$OUT/db-1-status.txt" \
+    || { cat "$OUT/db-1-status.txt"; echo "db-1's agent does not say it trusts the release's key and no other"; exit 1; }
+echo "  ok  the agent on db-1 came from the release, and takes a newer program from the release's key and nobody else's"
+newer=0.9.1
+# The next release's agent: built and signed as a release's is.
+docker buildx build -q -f deploy/Dockerfile --target agents --build-arg PILOTTREE_AGENT_VERSION="$newer" \
+    --build-arg "PILOTTREE_RELEASE_SIGNER=$signer" --secret "id=release_key,src=$OUT/release.key" \
     --output "type=local,dest=$OUT/agents" . >/dev/null
+kind=$(ls "$OUT/agents")
+[ -s "$OUT/agents/$kind/signature" ] || { echo "the newer agent program is not signed"; exit 1; }
 # The server reads them as its own unprivileged user.
 chmod -R a+rX "$OUT/agents"
 export E2E_AGENTS="$OUT/agents"
@@ -704,13 +874,36 @@ docker exec "$DB" test -f /opt/pilottree-agent/pt-agent.previous
 echo "  ok  the program on db-1 is $newer, and the old one is kept beside it"
 fi
 
-if begin bad-update "a newer agent that does not work"; then
-broken=0.0.2
+if begin unsigned-update "a newer agent that only the server vouches for"; then
+# What someone who took the server over could offer: a program the server
+# signs — it signs whatever it hands out — and the release's key did not.
+unsigned=0.9.2
 kind=$(ls "$OUT/agents")
-mkdir -p "$OUT/agents-broken/$kind"
+rm -rf "$OUT/agents-unsigned" && mkdir -p "$OUT/agents-unsigned/$kind"
+cp "$OUT/agents/$kind/pt-agent" "$OUT/agents-unsigned/$kind/pt-agent"
+echo "$unsigned" > "$OUT/agents-unsigned/$kind/version"
+chmod -R a+rX "$OUT/agents-unsigned"
+export E2E_AGENTS="$OUT/agents-unsigned"
+remember E2E_AGENTS
+compose_with_agents up -d --wait server >/dev/null
+browser agents-unsigned-update -e NEWER="$newer" -e UNSIGNED="$unsigned"
+running=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
+[ "$running" = "$newer" ] || { echo "db-1 runs $running after an update the release did not sign"; exit 1; }
+docker exec "$DB" sh -c '! test -e /opt/pilottree-agent/pt-agent.new'
+echo "  ok  db-1 did not so much as fetch a program its release's key had not signed"
+fi
+
+if begin bad-update "a newer agent that does not work"; then
+broken=0.9.3
+kind=$(ls "$OUT/agents")
+rm -rf "$OUT/agents-broken" && mkdir -p "$OUT/agents-broken/$kind"
 printf '#!/bin/sh\necho "this program is broken" >&2\nexit 1\n' > "$OUT/agents-broken/$kind/pt-agent"
 chmod 755 "$OUT/agents-broken/$kind/pt-agent"
 echo "$broken" > "$OUT/agents-broken/$kind/version"
+# Signed, as a release that went wrong would be: what catches it is the
+# program's own check, not the signature.
+tool sign-agent --key /out/release.key --public "$signer" --version "$broken" --target "$kind" \
+    "/out/agents-broken/$kind/pt-agent" > "$OUT/agents-broken/$kind/signature"
 chmod -R a+rX "$OUT/agents-broken"
 export E2E_AGENTS="$OUT/agents-broken"
 remember E2E_AGENTS
