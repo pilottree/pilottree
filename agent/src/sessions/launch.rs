@@ -44,7 +44,8 @@ pub struct Launch {
     pub setup_marker: String,
     pub start: Vec<String>,
     pub resume: Vec<String>,
-    /// Resume instead of starting anew when this file exists.
+    /// Resume instead of starting anew when this file exists. One whole
+    /// part of the path may be `*`: any directory there.
     pub resume_if: String,
     pub shell: Vec<String>,
 }
@@ -131,6 +132,22 @@ fn command(argv: &[String], launch: &Launch) -> Command {
     command
 }
 
+/// Whether a file is there. One whole part of its path may be `*`, which
+/// stands for any one directory: a runtime that keeps a conversation in a
+/// directory named after where it was started names it by rules of its
+/// own, and those are its to change.
+#[must_use]
+pub fn there(pattern: &str) -> bool {
+    let Some((before, after)) = pattern.split_once("/*/") else {
+        return Path::new(pattern).exists();
+    };
+    std::fs::read_dir(before).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join(after).exists())
+    })
+}
+
 /// Runs the session's runtime — or, with `shell`, a shell beside it — with
 /// the session's environment. Returns only if that could not be done.
 #[must_use]
@@ -170,9 +187,8 @@ pub fn launch(dir: &Path, shell: bool) -> String {
         }
     }
 
-    let resume = !launch.resume.is_empty()
-        && !launch.resume_if.is_empty()
-        && Path::new(&launch.resume_if).exists();
+    let resume =
+        !launch.resume.is_empty() && !launch.resume_if.is_empty() && there(&launch.resume_if);
     let argv = if resume {
         &launch.resume
     } else {
@@ -906,6 +922,26 @@ fn fake_use(word: &str, tool: &str, rest: &str) -> (Step, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_is_found_in_whichever_directory_it_was_kept() {
+        let dir = std::env::temp_dir().join(format!("pt-there-{}", uuid::Uuid::new_v4()));
+        let projects = dir.join(".claude/projects");
+        // A name worked out the documented way, and one that was cut and
+        // given a hash because it was too long: found alike.
+        let kept = projects.join("-home-alice-a-very-long-way-down-1f3a9c");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(projects.join("-home-alice-other")).unwrap();
+        std::fs::write(kept.join("one.jsonl"), "{}").unwrap();
+        let pattern = |id: &str| format!("{}/*/{id}.jsonl", projects.display());
+        assert!(there(&pattern("one")));
+        assert!(!there(&pattern("two")));
+        // Nothing kept at all yet; and a path with no `*` is a file.
+        assert!(!there(&format!("{}/nowhere/*/one.jsonl", dir.display())));
+        assert!(there(&kept.join("one.jsonl").to_string_lossy()));
+        assert!(!there(&kept.join("two.jsonl").to_string_lossy()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_launch_file_is_read_back_as_written() {

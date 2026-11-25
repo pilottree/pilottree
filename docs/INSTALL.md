@@ -313,6 +313,13 @@ start a session with the runtime *Shell*, install it (it lands in
 `~/.local/bin`), run it and sign in; from then on their *Claude Code*
 sessions start it. Nobody shares a login.
 
+Claude Code asks, the first time it is started in a folder, whether the
+folder is trusted — and every session has a folder of its own. Until its
+person has answered in the session's terminal, Claude Code runs nothing,
+PilotTree hears nothing from the session and types nothing into it. A
+task, whose session nobody sits at, therefore does not get going with
+Claude Code as things are (decision 0018).
+
 **Codex** is the second kind of runtime (`runtimes = ["claude-code",
 "codex", "shell"]`). Each person installs it and signs in as for the
 first. One thing more is yours, once for the machine, as root:

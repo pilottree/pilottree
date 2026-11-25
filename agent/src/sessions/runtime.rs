@@ -404,6 +404,17 @@ impl Adapter for ClaudeCode {
     /// under `~/.claude/projects/<working directory with every character
     /// that is not a letter or a digit replaced by ->/<id>.jsonl`.
     ///
+    /// Read again 2026-11-25 (sessions, "Where transcripts are stored"):
+    /// a name of more than 200 characters is cut and given a hash the page
+    /// does not describe, nothing is said of a working directory reached
+    /// through a link, and `--resume` finds a conversation by its id
+    /// wherever it was begun. So the conversation is looked for by its id
+    /// under any directory there, not under a name worked out here: with
+    /// the name wrong, a session that comes back would be started as new
+    /// under an id that is taken. What `--session-id` does with a taken id,
+    /// and what `--name` does to a conversation taken up again, the pages
+    /// do not say: a name is given only to a new one.
+    ///
     /// The command run before a tool is used is told to block the tool
     /// when it fails or takes too long: a policy that cannot be asked is
     /// not a permission.
@@ -463,29 +474,22 @@ impl Adapter for ClaudeCode {
                 settings_file.to_string_lossy().into_owned(),
                 "--mcp-config".to_owned(),
                 tools_file.to_string_lossy().into_owned(),
-                "--name".to_owned(),
-                context.name.to_owned(),
             ]);
             argv
         };
-        let project: String = context
-            .cwd
-            .to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
         let transcript = context
             .home
-            .join(".claude/projects")
-            .join(project)
+            .join(".claude/projects/*")
             .join(format!("{}.jsonl", context.conversation));
         let id = context.conversation.to_owned();
+        let mut start = common(vec![
+            "claude".to_owned(),
+            "--session-id".to_owned(),
+            id.clone(),
+        ]);
+        start.extend(["--name".to_owned(), context.name.to_owned()]);
         Plan {
-            start: common(vec![
-                "claude".to_owned(),
-                "--session-id".to_owned(),
-                id.clone(),
-            ]),
+            start,
             resume: common(vec!["claude".to_owned(), "--resume".to_owned(), id]),
             resume_if: Some(transcript),
             files: vec![
@@ -968,13 +972,19 @@ mod tests {
                 "/run/pilottree-sessions/pt-alice/abc/runtime-settings.json"
             );
         }
-        // Where the runtime keeps the conversation, as its documentation says.
+        // Where the runtime keeps the conversation: by its id, under a
+        // directory whose name is the runtime's to choose.
         assert_eq!(
             plan.resume_if.unwrap(),
             PathBuf::from(
-                "/home/pt-alice/.claude/projects/-home-pt-alice-pilottree-sessions-abc-1-2/0b0e7b8e-1111-4222-8333-444455556666.jsonl"
+                "/home/pt-alice/.claude/projects/*/0b0e7b8e-1111-4222-8333-444455556666.jsonl"
             )
         );
+        // A new conversation is given the session's name; one taken up
+        // again keeps whatever it is called by now.
+        let named = plan.start.iter().position(|arg| arg == "--name").unwrap();
+        assert_eq!(plan.start[named + 1], "fix the login page");
+        assert!(!plan.resume.iter().any(|arg| arg == "--name"));
         // The settings are the hooks, and each reports a state.
         let (name, content) = &plan.files[0];
         assert_eq!(name, "runtime-settings.json");

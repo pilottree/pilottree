@@ -233,6 +233,10 @@ struct Live {
 /// How long what shows or records a session's words waits to be told what
 /// they must be cleared of.
 const MASKS_WAIT: Duration = Duration::from_secs(30);
+/// The tmux buffer an instruction is pasted from; it is deleted as it is.
+const TOLD_BUFFER: &str = "pt-told";
+/// How long after an instruction was pasted the key that sends it is pressed.
+const TOLD_PAUSE: Duration = Duration::from_millis(300);
 
 /// The values a session's words are cleared of, once they are known.
 async fn known_masks(live: &Mutex<HashMap<Uuid, Live>>, session: Uuid) -> Option<Vec<String>> {
@@ -654,10 +658,20 @@ impl Inner {
             return Err("the session is not running".to_owned());
         }
         let name = tmux_name(id);
-        // The line as it is, key names in it meaning nothing; then Enter.
-        for keys in [
-            vec!["send-keys", "-t", &name, "-l", "--", &line],
-            vec!["send-keys", "-t", &name, "Enter"],
+        // The line as one paste — marked as such where the runtime asked
+        // for pastes to be marked — then, after a moment, the key that
+        // sends it. Typed key by key and sent at once, a long line comes
+        // faster than anyone types: a runtime may take that for a paste
+        // still arriving, and the key for a line break in it. Nothing the
+        // runtimes document says so; it is how a program that has typed
+        // into the real ones for months does it.
+        for (keys, pause) in [
+            (vec!["set-buffer", "-b", TOLD_BUFFER, "--", &line], false),
+            (
+                vec!["paste-buffer", "-p", "-d", "-b", TOLD_BUFFER, "-t", &name],
+                true,
+            ),
+            (vec!["send-keys", "-t", &name, "Enter"], false),
         ] {
             let out = self
                 .runner
@@ -665,6 +679,9 @@ impl Inner {
                 .await?;
             if !out.ok() {
                 return Err(format!("it could not be typed in: {}", out.reason()));
+            }
+            if pause {
+                tokio::time::sleep(TOLD_PAUSE).await;
             }
         }
         tracing::info!(session = %id, chars = line.chars().count(), "an instruction was typed into a session for its person");
