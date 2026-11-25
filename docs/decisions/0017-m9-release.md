@@ -1,6 +1,6 @@
 # 0017 — M9: a release someone else can install, a demonstration, and what a review found
 
-2026-11-21 · made while building M9 · not yet confirmed by the owner
+2026-11-21 · made while building M9 · confirmed by the owner 2026-11-25
 
 SPEC §13, M9: a demonstration, complete documents, a signed release, a
 threat model, an outside security review. Accepted when a stranger can
