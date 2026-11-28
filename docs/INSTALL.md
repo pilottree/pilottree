@@ -302,6 +302,7 @@ The machine's own configuration decides the rest:
     cpu_max = "200%"
     tasks_max = 0
     postgres_url_file = ""      # see below
+    trust_folders = false       # see below, under Claude Code
 
     [secrets.sops]
     dir = ""                    # see below
@@ -314,11 +315,22 @@ start a session with the runtime *Shell*, install it (it lands in
 sessions start it. Nobody shares a login.
 
 Claude Code asks, the first time it is started in a folder, whether the
-folder is trusted — and every session has a folder of its own. Until its
-person has answered in the session's terminal, Claude Code runs nothing,
-PilotTree hears nothing from the session and types nothing into it. A
-task, whose session nobody sits at, therefore does not get going with
-Claude Code as things are (decision 0018).
+folder is trusted, and keeps the answer by repository: a person is asked
+in their first session on a repository, and in every session that has
+none. Until they have answered in the session's terminal, Claude Code
+runs nothing, PilotTree hears nothing from the session and types nothing
+into it. A task, whose session nobody sits at, does not get going.
+
+`trust_folders = true` has that answered beforehand: before Claude Code
+starts, the session's own user marks the folder as trusted in its
+`~/.claude.json` — the edit Claude Code's documentation gives for doing
+it by hand. Then nobody is asked and a task runs. And then what a
+repository's own `.claude/` settings say — commands Claude Code runs by
+itself among them — takes effect in every session on that repository, as
+the person the session belongs to, without that person having been asked:
+turn it on where whoever can get a commit into those repositories may as
+well run commands as the people with sessions there. A mark stays when
+the setting is turned off again. (Decision 0018.)
 
 **Codex** is the second kind of runtime (`runtimes = ["claude-code",
 "codex", "shell"]`). Each person installs it and signs in as for the

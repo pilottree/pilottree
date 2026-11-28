@@ -1036,6 +1036,10 @@ impl Inner {
             self.config.ports_each.to_string(),
         );
 
+        let repository = spec
+            .repository
+            .as_ref()
+            .map(|repository| workspace::repo_of(&user.home, repository.node));
         let context = runtime::Context {
             conversation: &spec.conversation,
             name: &spec.name,
@@ -1043,8 +1047,12 @@ impl Inner {
             cwd: &dir,
             exe: &self.exe,
             run_dir: &run_dir,
+            env: &env,
+            repository: repository.as_deref(),
         };
         let plan = adapter.plan(&context);
+        // A machine does only what its own file allows.
+        let trust = plan.trust.filter(|_| self.config.trust_folders);
         let launch = Launch {
             cwd: dir.to_string_lossy().into_owned(),
             env,
@@ -1062,6 +1070,7 @@ impl Inner {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             shell: vec!["/bin/bash".to_owned(), "-l".to_owned()],
+            trust,
         };
         let launch = serde_json::to_string(&launch).expect("always serialisable");
         self.write(user, &run_dir, LAUNCH_FILE, launch).await?;

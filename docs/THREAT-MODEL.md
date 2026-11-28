@@ -116,6 +116,13 @@ service that knows them all.
 their Linux user, and can read every secret their sessions were given.
 That is what a session is.
 
+And on a machine that says `trust_folders = true`: whoever can get a
+commit onto a branch that sessions start from can have commands run in
+those sessions, as the people they belong to. Claude Code takes a
+repository's own settings — commands it runs by itself among them — only
+from a folder its person has said they trust; that setting says so for
+them. As installed it is off, and each person is asked.
+
 ### An AI that has read something hostile
 
 This is the attacker that is new. A session's AI reads web pages, logs,
@@ -338,6 +345,7 @@ Said once more, in one place:
 | An AI does less on one machine whatever the server says | `[exec] ai = "read"` or `"off"` in that machine's file |
 | Updates only from releases | install agents from a release; leave `server_key = false`; or name `trusted_keys` |
 | No sessions beside production | host sessions on machines of their own |
+| A repository's own settings for Claude Code take effect only where its person agreed | leave `trust_folders = false` on machines that host sessions (as installed) |
 | A session reaches less | give its `pt-` user nothing beyond its home; put the machine on a network that reaches only what development needs |
 | Conversations are not kept long | the retention settings (Admin → Settings) |
 | Nobody reads a stolen backup | encrypt to public keys (`PILOTTREE_BACKUP_RECIPIENTS`) whose private halves are not on the server |

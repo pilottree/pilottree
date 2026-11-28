@@ -212,6 +212,14 @@ pub struct Sessions {
     /// A file holding the address of a PostgreSQL in which the agent may
     /// create a database for each session. Empty: sessions get none.
     pub postgres_url_file: String,
+    /// Whether a session's working directory is marked as trusted for a
+    /// runtime that asks its person before it does anything in a folder
+    /// (Claude Code). Then nobody is asked, and what the repository's own
+    /// settings for that runtime say — commands it runs by itself among
+    /// them — takes effect in the session. Off: the person is asked at the
+    /// session's terminal, and a task's session, which has nobody at its
+    /// terminal, waits there.
+    pub trust_folders: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -378,6 +386,7 @@ impl Default for Sessions {
             cpu_max: String::new(),
             tasks_max: 0,
             postgres_url_file: String::new(),
+            trust_folders: false,
         }
     }
 }
@@ -868,6 +877,13 @@ tasks_max = 0
 # A file holding the address of a PostgreSQL in which the agent may create
 # a database for each session (postgres://user:password@host/postgres).
 postgres_url_file = ""
+# Claude Code asks its person, in a folder it has not been in, whether the
+# folder is trusted, and runs nothing until it is answered — so a task's
+# session, with nobody at its terminal, does not get going. true: a
+# session's working directory is marked as trusted before Claude Code starts
+# there. Nobody is asked then, and what the repository's own .claude/
+# settings say (commands it runs by itself among them) takes effect.
+trust_folders = false
 
 [secrets.sops]
 # A directory of files encrypted with SOPS that this machine can open, and
@@ -1087,6 +1103,18 @@ mod tests {
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_sessions_folder_is_trusted_for_nobody_unless_the_machine_says_so() {
+        let installed = Config::parse(&template(Mode::Off, None, true, true)).unwrap();
+        assert!(!installed.sessions.trust_folders);
+        assert!(!Config::parse("").unwrap().sessions.trust_folders);
+        let said = Config::parse(
+            "observe = false\n[modules]\nsessions = true\n[sessions]\ntrust_folders = true",
+        )
+        .unwrap();
+        assert!(said.sessions.trust_folders);
     }
 
     #[test]

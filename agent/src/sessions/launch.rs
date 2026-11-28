@@ -48,6 +48,23 @@ pub struct Launch {
     /// part of the path may be `*`: any directory there.
     pub resume_if: String,
     pub shell: Vec<String>,
+    /// Where the runtime keeps that its person trusts the folder it is
+    /// started in, to be marked before it starts. There only where the
+    /// machine's own configuration allows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust: Option<Trust>,
+}
+
+/// Where a runtime keeps that a folder is trusted: in a JSON file of its
+/// own, in the session's home, as `file[under][folder][name] = true`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trust {
+    pub file: String,
+    pub under: String,
+    /// Written as the path it really is, whatever links lead to it.
+    pub folder: String,
+    pub name: String,
 }
 
 /// What a session says to the agent: what its runtime is doing, or a
@@ -148,6 +165,79 @@ pub fn there(pattern: &str) -> bool {
     })
 }
 
+/// Marks a folder as one its person trusts, in the runtime's own file:
+/// what the runtime's question would have written, had the person been
+/// asked and said yes. Run as the session's user.
+///
+/// The file is the runtime's, and it writes it again as it runs. So only
+/// the one value is set; a file that is not what is expected is left as it
+/// is; one that already says so is not written; and the new file takes the
+/// old one's place in one step, readable by whoever could read the old.
+/// What a runtime of the same user writes at that very moment may still be
+/// lost, or this may: then the runtime asks, as it would have.
+///
+/// # Errors
+/// Why the file was left as it was.
+pub fn mark(trust: &Trust) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if [&trust.file, &trust.under, &trust.folder, &trust.name]
+        .iter()
+        .any(|part| part.is_empty())
+    {
+        return Err("nothing says what to mark".to_owned());
+    }
+    let real = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let folder = real(&trust.folder).to_string_lossy().into_owned();
+    // Where the person keeps the file, if what is in its place is a link.
+    let path = real(&trust.file);
+    let (text, mode) = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let mode = std::fs::metadata(&path).map_or(0o600, |kept| kept.permissions().mode());
+            (text, mode & 0o777)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), 0o600),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let unexpected = || format!("{} is not as expected", path.display());
+    let mut whole: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&text).map_err(|_| unexpected())?
+    };
+    let mut at = &mut whole;
+    for key in [&trust.under, &folder] {
+        at = at
+            .as_object_mut()
+            .ok_or_else(unexpected)?
+            .entry(key.as_str())
+            .or_insert_with(|| json!({}));
+    }
+    let at = at.as_object_mut().ok_or_else(unexpected)?;
+    if at.get(&trust.name) == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    at.insert(trust.name.clone(), Value::Bool(true));
+    let mut text = serde_json::to_string_pretty(&whole).expect("always serialisable");
+    text.push('\n');
+
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = path.with_file_name(format!(".{name}.pilottree-{}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&beside)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&beside, &path));
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(&beside);
+        format!("{}: {error}", path.display())
+    })
+}
+
 /// Runs the session's runtime — or, with `shell`, a shell beside it — with
 /// the session's environment. Returns only if that could not be done.
 #[must_use]
@@ -196,6 +286,21 @@ pub fn launch(dir: &Path, shell: bool) -> String {
     };
     if argv.is_empty() {
         return "the session has no runtime to start".to_owned();
+    }
+    if let Some(trust) = &launch.trust {
+        // One at a time among a person's sessions, which may all start at
+        // once: each writes the whole file.
+        let turn = dir
+            .parent()
+            .and_then(|sessions| std::fs::File::create(sessions.join("trust.lock")).ok());
+        let held = turn.as_ref().is_some_and(|turn| turn.lock().is_ok());
+        if let Err(reason) = mark(trust) {
+            // Not in the way of the session: the runtime asks its person.
+            println!("PilotTree: this folder was not marked as trusted: {reason}");
+        }
+        if held && let Some(turn) = &turn {
+            let _ = turn.unlock();
+        }
     }
     let error = command(argv, &launch).exec();
     // The runtime is not installed for this user, most likely. A shell in
@@ -940,6 +1045,107 @@ mod tests {
         assert!(!there(&format!("{}/nowhere/*/one.jsonl", dir.display())));
         assert!(there(&kept.join("one.jsonl").to_string_lossy()));
         assert!(!there(&kept.join("two.jsonl").to_string_lossy()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_marked_as_trusted_and_nothing_else_in_the_file_is_touched() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("pt-trust-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".claude.json");
+        let trust = |folder: &str| Trust {
+            file: file.to_string_lossy().into_owned(),
+            under: "projects".to_owned(),
+            folder: folder.to_owned(),
+            name: "hasTrustDialogAccepted".to_owned(),
+        };
+        let kept = || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+
+        // No file yet: one that says this and nothing else, the user's own.
+        mark(&trust("/home/alice/one")).unwrap();
+        assert_eq!(
+            kept(),
+            json!({ "projects": { "/home/alice/one": { "hasTrustDialogAccepted": true } } })
+        );
+        assert_eq!(mode(), 0o600);
+
+        // A file the runtime has been writing: all of it is still there,
+        // and a folder it knows and was never told to trust is trusted.
+        let before = json!({
+            "numStartups": 41,
+            "oauthAccount": { "emailAddress": "alice@example.com" },
+            "projects": {
+                "/home/alice/one": { "hasTrustDialogAccepted": false, "history": ["a", "b"] },
+                "/home/alice/other": { "hasTrustDialogAccepted": false },
+            },
+        });
+        std::fs::write(&file, serde_json::to_vec(&before).unwrap()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        mark(&trust("/home/alice/one")).unwrap();
+        mark(&trust("/home/alice/two")).unwrap();
+        let mut after = before.clone();
+        after["projects"]["/home/alice/one"]["hasTrustDialogAccepted"] = json!(true);
+        after["projects"]["/home/alice/two"] = json!({ "hasTrustDialogAccepted": true });
+        assert_eq!(kept(), after);
+        assert_eq!(mode(), 0o640);
+        // Nothing is left beside it.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Already said: the file is not written again.
+        let inode = std::fs::metadata(&file).unwrap().ino();
+        mark(&trust("/home/alice/two")).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), inode);
+
+        // Kept elsewhere, with a link in its place: the link stays one.
+        let link = dir.join("linked.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let through = Trust {
+            file: link.to_string_lossy().into_owned(),
+            ..trust("/home/alice/three")
+        };
+        mark(&through).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            kept()["projects"]["/home/alice/three"]["hasTrustDialogAccepted"],
+            true
+        );
+
+        // Not what is expected — not JSON, not an object, or a value where
+        // the folders should be: left exactly as it was, and said.
+        for odd in ["{ half", "[1, 2]", r#"{"projects": "none"}"#] {
+            std::fs::write(&file, odd).unwrap();
+            let error = mark(&trust("/home/alice/one")).unwrap_err();
+            assert!(error.contains("not as expected"), "{error}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), odd);
+        }
+        // An empty one is a new one.
+        std::fs::write(&file, "\n").unwrap();
+        mark(&trust("/home/alice/one")).unwrap();
+        assert_eq!(
+            kept()["projects"]["/home/alice/one"]["hasTrustDialogAccepted"],
+            true
+        );
+        // A folder reached through a link is named as what it really is:
+        // that is the name the runtime looks it up by.
+        let real = std::fs::canonicalize(&dir).unwrap().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("by-link")).unwrap();
+        mark(&trust(&dir.join("by-link").to_string_lossy())).unwrap();
+        let folders = kept()["projects"].as_object().unwrap().clone();
+        assert_eq!(
+            folders[&*real.to_string_lossy()]["hasTrustDialogAccepted"],
+            true
+        );
+        assert_eq!(folders.len(), 2);
+        // Nothing named: nothing done.
+        assert!(mark(&Trust::default()).is_err());
+        let nameless = Trust {
+            name: String::new(),
+            ..trust("/home/alice/one")
+        };
+        assert!(mark(&nameless).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

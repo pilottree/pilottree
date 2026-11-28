@@ -4,12 +4,14 @@
 //! Everything about one product is here and nowhere else. The server knows
 //! a runtime only by the key and the name a machine reports.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pilottree_proto::operation::Gate;
 use pilottree_proto::turn::{Step, clip};
 use serde_json::{Value, json};
 
+use super::launch::Trust;
 use super::turns::Event;
 
 /// What a runtime told one of its hooks, as PilotTree understands it.
@@ -50,6 +52,11 @@ pub struct Context<'a> {
     pub exe: &'a Path,
     /// Where the session's own files for this run are.
     pub run_dir: &'a Path,
+    /// What the runtime is started with in its environment.
+    pub env: &'a BTreeMap<String, String>,
+    /// The person's own copy of the repository the working directory is
+    /// a worktree of, where there is one.
+    pub repository: Option<&'a Path>,
 }
 
 /// How to start a session's runtime.
@@ -62,6 +69,10 @@ pub struct Plan {
     pub resume_if: Option<PathBuf>,
     /// Files to put in the run directory first: name and content.
     pub files: Vec<(String, String)>,
+    /// Where it keeps that its person trusts the folder it is started in,
+    /// if it asks before it does anything in one. Marked only where the
+    /// machine says sessions' folders are to be trusted.
+    pub trust: Option<Trust>,
 }
 
 pub trait Adapter: Sync {
@@ -415,6 +426,21 @@ impl Adapter for ClaudeCode {
     /// and what `--name` does to a conversation taken up again, the pages
     /// do not say: a name is given only to a new one.
     ///
+    /// The folder it asks its person to trust (permissions, "Project allow
+    /// rules and workspace trust", read 2026-11-28): outside a repository
+    /// the folder it is started in; in a repository the repository's root;
+    /// in a worktree "the main checkout's root" — and the copies sessions
+    /// are worktrees of have no checkout, which the page does not cover.
+    /// Version 2.1.311 was asked, with no account and nothing to run, in a
+    /// worktree laid out as a session's is, and named the copy itself
+    /// (`…/repos/<node>.git`), by its real path where a link led there;
+    /// with that set by hand it no longer said the folder was untrusted,
+    /// and with the worktree's own path set it still did. So that is what
+    /// is marked, where the machine says to. The page gives the edit:
+    /// `projects["<path>"].hasTrustDialogAccepted` in `~/.claude.json`,
+    /// which is under `CLAUDE_CONFIG_DIR` when that is set (the page on
+    /// the `.claude` directory).
+    ///
     /// The command run before a tool is used is told to block the tool
     /// when it fails or takes too long: a policy that cannot be asked is
     /// not a permission.
@@ -481,6 +507,11 @@ impl Adapter for ClaudeCode {
             .home
             .join(".claude/projects/*")
             .join(format!("{}.jsonl", context.conversation));
+        let kept = context
+            .env
+            .get("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| context.home.to_path_buf(), PathBuf::from);
         let id = context.conversation.to_owned();
         let mut start = common(vec![
             "claude".to_owned(),
@@ -496,6 +527,16 @@ impl Adapter for ClaudeCode {
                 ("runtime-settings.json".to_owned(), settings.to_string()),
                 ("runtime-tools.json".to_owned(), tools.to_string()),
             ],
+            trust: Some(Trust {
+                file: kept.join(".claude.json").to_string_lossy().into_owned(),
+                under: "projects".to_owned(),
+                folder: context
+                    .repository
+                    .unwrap_or(context.cwd)
+                    .to_string_lossy()
+                    .into_owned(),
+                name: "hasTrustDialogAccepted".to_owned(),
+            }),
         }
     }
 }
@@ -828,6 +869,9 @@ impl Adapter for Codex {
             resume: argv(&["resume", "--last"]),
             resume_if: Some(marker),
             files: Vec::new(),
+            // Its question about a folder decides only whether the folder's
+            // own `.codex/` is read; the machine's hooks run either way.
+            trust: None,
         }
     }
 }
@@ -866,6 +910,12 @@ struct Fake;
 pub fn fake_conversation(home: &Path, conversation: &str) -> PathBuf {
     home.join(".pilottree-fake")
         .join(format!("{conversation}.log"))
+}
+
+/// Where the stand-in is told which folders its person trusts.
+#[must_use]
+pub fn fake_trust(home: &Path) -> PathBuf {
+    home.join(".pilottree-fake.json")
 }
 
 impl Adapter for Fake {
@@ -918,6 +968,18 @@ impl Adapter for Fake {
             resume: argv,
             resume_if: Some(fake_conversation(context.home, context.conversation)),
             files: Vec::new(),
+            // It asks nobody anything; it is marked the way one that does
+            // would be, so that the tests walk the same path.
+            trust: Some(Trust {
+                file: fake_trust(context.home).to_string_lossy().into_owned(),
+                under: "folders".to_owned(),
+                folder: context
+                    .repository
+                    .unwrap_or(context.cwd)
+                    .to_string_lossy()
+                    .into_owned(),
+                name: "trusted".to_owned(),
+            }),
         }
     }
 }
@@ -946,8 +1008,12 @@ mod tests {
             cwd: Path::new("/home/pt-alice/pilottree/sessions/abc_1.2"),
             exe: Path::new("/usr/local/bin/pt-agent"),
             run_dir,
+            env: &NO_ENV,
+            repository: None,
         }
     }
+
+    static NO_ENV: BTreeMap<String, String> = BTreeMap::new();
 
     #[test]
     fn a_conversation_is_started_with_its_id_and_resumed_by_it() {
@@ -1012,6 +1078,46 @@ mod tests {
             settings["hooks"]["Notification"][0]["hooks"][0]["command"],
             "'/usr/local/bin/pt-agent' hook waiting_approval"
         );
+    }
+
+    #[test]
+    fn where_a_runtime_keeps_that_a_folder_is_trusted() {
+        let run_dir = PathBuf::from("/run/pilottree-sessions/pt-alice/abc");
+        let claude = adapter("claude-code").unwrap();
+        // Claude Code, with no repository: its own file in the person's
+        // home, by the folder it is started in.
+        let trust = claude.plan(&context(&run_dir)).trust.unwrap();
+        assert_eq!(
+            trust,
+            Trust {
+                file: "/home/pt-alice/.claude.json".to_owned(),
+                under: "projects".to_owned(),
+                folder: "/home/pt-alice/pilottree/sessions/abc_1.2".to_owned(),
+                name: "hasTrustDialogAccepted".to_owned(),
+            }
+        );
+        // In a worktree: by the repository the worktree is of, which is
+        // what it looks up there — not by the worktree.
+        let copy = Path::new("/home/pt-alice/pilottree/repos/0123.git");
+        let of_a_repository = Context {
+            repository: Some(copy),
+            ..context(&run_dir)
+        };
+        let trust = claude.plan(&of_a_repository).trust.unwrap();
+        assert_eq!(trust.folder, "/home/pt-alice/pilottree/repos/0123.git");
+        // Told to keep what is its own elsewhere, it keeps that file there.
+        let env: BTreeMap<String, String> =
+            [("CLAUDE_CONFIG_DIR".to_owned(), "/srv/claude".to_owned())].into();
+        let elsewhere = Context {
+            env: &env,
+            ..context(&run_dir)
+        };
+        let trust = claude.plan(&elsewhere).trust.unwrap();
+        assert_eq!(trust.file, "/srv/claude/.claude.json");
+        // The others ask nothing that keeps PilotTree from hearing them.
+        for key in ["codex", "shell"] {
+            assert_eq!(adapter(key).unwrap().plan(&context(&run_dir)).trust, None);
+        }
     }
 
     #[test]

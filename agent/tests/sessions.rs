@@ -512,6 +512,94 @@ async fn a_session_works_in_a_worktree_of_its_own_on_a_branch_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_sessions_folder_is_marked_as_trusted_only_where_the_machine_says_so() {
+    // The stand-in keeps which folders are trusted the way a runtime that
+    // asks does: in a file of its own, in the session's home.
+    let trusted = |machine: &Machine| {
+        let file = pilottree_agent::sessions::runtime::fake_trust(&machine.home());
+        std::fs::read(file)
+            .ok()
+            .map(|text| serde_json::from_slice::<serde_json::Value>(&text).unwrap())
+    };
+    let real = |path: std::path::PathBuf| {
+        std::fs::canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    // As installed: nothing is marked for anyone.
+    let mut machine = Machine::new();
+    assert!(!machine.config.sessions.trust_folders);
+    machine.connect().await;
+    let spec = machine.spec("gwen");
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec])).await;
+    machine.in_state(id, "idle").await;
+    let term = machine.open(id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+    assert_eq!(trusted(&machine), None);
+    drop(machine);
+
+    // The machine's own file says so.
+    let mut machine = Machine::new();
+    machine.halt();
+    machine.config.sessions.trust_folders = true;
+    machine.boot();
+    let origin = machine.dir.join("origin.git");
+    sh(
+        &machine.dir,
+        "git init -q --bare -b main origin.git && git clone -q origin.git seed 2>/dev/null && cd seed \
+         && echo hello > README.md && git add README.md \
+         && git -c user.name=t -c user.email=t@example.invalid commit -q -m first && git push -q origin HEAD:main",
+    );
+    machine.connect().await;
+    // Without a repository: the session's own folder, by the time its
+    // runtime is there.
+    let alone = machine.spec("gwen");
+    let alone_id = alone.id;
+    machine.tell(Command::Sessions(vec![alone.clone()])).await;
+    machine.in_state(alone_id, "idle").await;
+    let term = machine.open(alone_id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+    let folder = real(machine.workdir(alone_id));
+    let mut marked = serde_json::json!({ "folders": { folder: { "trusted": true } } });
+    assert_eq!(trusted(&machine).unwrap(), marked);
+
+    // On a repository: the person's copy of it, which the runtime takes a
+    // worktree to belong to — and not the worktree. A second session on
+    // it, started at the same moment, adds nothing.
+    let node = Uuid::new_v4();
+    let on = |machine: &Machine, branch: &str| {
+        let mut spec = machine.spec("gwen");
+        spec.repository = Some(Repository {
+            node,
+            url: format!("file://{}", origin.display()),
+            ..Repository::default()
+        });
+        spec.branch = branch.to_owned();
+        spec
+    };
+    let one = on(&machine, "pt/gwen/one");
+    let two = on(&machine, "pt/gwen/two");
+    let (one_id, two_id) = (one.id, two.id);
+    machine.tell(Command::Sessions(vec![alone, one, two])).await;
+    for id in [one_id, two_id] {
+        machine.in_state(id, "idle").await;
+        let term = machine.open(id, true).await;
+        machine.shows(term, "stand-in runtime").await;
+    }
+    let copy = real(
+        machine
+            .home()
+            .join("pilottree/repos")
+            .join(format!("{}.git", node.simple())),
+    );
+    marked["folders"][copy] = serde_json::json!({ "trusted": true });
+    assert_eq!(trusted(&machine).unwrap(), marked);
+}
+
+#[tokio::test]
 async fn what_cannot_be_started_says_why_and_a_secret_is_only_read_when_asked() {
     let mut machine = Machine::new();
     machine.connect().await;

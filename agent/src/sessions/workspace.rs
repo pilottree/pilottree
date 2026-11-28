@@ -30,7 +30,10 @@ pub fn dir_of(home: &Path, id: Uuid) -> PathBuf {
         .join(id.simple().to_string())
 }
 
-fn repo_of(home: &Path, node: Uuid) -> PathBuf {
+/// The person's own copy of a repository, which their sessions on it are
+/// worktrees of.
+#[must_use]
+pub fn repo_of(home: &Path, node: Uuid) -> PathBuf {
     home.join("pilottree/repos")
         .join(format!("{}.git", node.simple()))
 }

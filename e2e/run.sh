@@ -343,6 +343,10 @@ grep -q '^sessions = true' "$conf"
 grep -q '^observe = false' "$conf"
 sed -i 's|^runtimes = .*|runtimes = ["claude-code", "shell", "fake"]|; s|^memory_max = ""|memory_max = "512M"|; s|^tasks_max = 0|tasks_max = 400|' "$conf"
 sed -i 's|^postgres_url_file = ""|postgres_url_file = "/etc/pilottree/dev-postgres.url"|; s|^dir = ""|dir = "/etc/pilottree/secrets"|; s|^age_key_file = ""|age_key_file = "/etc/pilottree/age.key"|' "$conf"
+# And that a session's folder is trusted without its person being asked,
+# which is off as installed.
+grep -q '^trust_folders = false' "$conf"
+sed -i 's|^trust_folders = false|trust_folders = true|' "$conf"
 # Operations: switched on by the installer, to read logs and no more. This
 # machine also lets a few programs be run and its own deployment commands,
 # and lets an AI do there whatever the server allows it.
@@ -398,6 +402,19 @@ for user in \$users; do
     test -f "/home/\$user/pilottree/sessions/"*/README.md
     test "\$(cat /home/\$user/pilottree/sessions/*/.prepared)" = ready
 done
+# The machine says sessions' folders are trusted: each user marked that for
+# itself, where only it can read — its copy of the repository, which is
+# what a runtime that asks keeps the answer by, and not a session's folder.
+marked=0
+for user in \$users; do
+    file="/home/\$user/.pilottree-fake.json"
+    [ -f "\$file" ] || continue
+    test "\$(stat -c %U:%a "\$file")" = "\$user:600"
+    grep -q "\"/home/\$user/pilottree/repos/[0-9a-f]*\.git\"" "\$file"
+    if grep -q "pilottree/sessions/" "\$file"; then echo "a session's folder was marked for \$user"; exit 1; fi
+    marked=\$((marked + 1))
+done
+test "\$marked" -ge 1
 as_olivia() { setpriv --reuid pt-olivia --regid pt-olivia --init-groups "\$@" >/dev/null 2>&1; }
 for other in pt-ned pt-oto; do
     if as_olivia ls "/home/\$other"; then echo "pt-olivia can read /home/\$other"; exit 1; fi
@@ -422,7 +439,7 @@ if ps -eo args | grep -v grep | grep -q "$SECRET_VALUE"; then echo "the secret i
 grep -qs "$SECRET_VALUE" /run/pilottree-sessions/pt-ned/*/launch.json
 test "\$(stat -c %U:%a /run/pilottree-sessions/pt-ned/*/launch.json)" = pt-ned:600
 CHECK
-echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; five services with the machine's memory limit; the secret only where its session can read it"
+echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; each marked its own copy of the repository as trusted, as the machine says; five services with the machine's memory limit; the secret only where its session can read it"
 # Nor did it reach the server.
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }
