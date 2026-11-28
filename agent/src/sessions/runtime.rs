@@ -92,6 +92,12 @@ pub trait Adapter: Sync {
     fn tool_asked(&self, _input: &str) -> Option<String> {
         None
     }
+    /// What the tool is about to be used on, and the runtime's own name
+    /// for this use, from what it hands the command it runs before one.
+    /// Nothing: it does not say, or this is not the moment before a use.
+    fn tool_about(&self, _input: &str) -> Option<(Step, String)> {
+        None
+    }
     /// What that command prints for a decision, as the runtime expects it.
     /// Nothing: the runtime goes on as it would have.
     fn tool_answer(&self, _gate: Gate, _reason: &str) -> String {
@@ -309,6 +315,25 @@ impl Adapter for ClaudeCode {
         input["tool_name"].as_str().map(str::to_owned)
     }
 
+    /// The hooks reference, "PreToolUse" (read 2026-11-28): the command
+    /// is handed `tool_name`, `tool_input` and `tool_use_id`, and the
+    /// commands run after the tool are handed the same `tool_use_id`.
+    fn tool_about(&self, input: &str) -> Option<(Step, String)> {
+        let said: Value = serde_json::from_str(input).ok()?;
+        if said["hook_event_name"] != "PreToolUse" {
+            return None;
+        }
+        let step = Step {
+            ok: None,
+            exit: None,
+            millis: None,
+            output: String::new(),
+            ..claude_step(&said, true)
+        };
+        let id = said["tool_use_id"].as_str().unwrap_or_default().to_owned();
+        Some((step, id))
+    }
+
     /// The hooks reference, "PreToolUse decision control": `ask` has the
     /// person at the terminal asked, `deny` stops the tool and tells the
     /// model why, and no output leaves the runtime's own permissions to
@@ -377,11 +402,13 @@ impl Adapter for ClaudeCode {
             }
             "PostToolUse" => {
                 let step = claude_step(&said, true);
-                (Event::Step { step }, Some("running"), false)
+                let id = text("tool_use_id");
+                (Event::Step { step, id }, Some("running"), false)
             }
             "PostToolUseFailure" => {
                 let step = claude_step(&said, false);
-                (Event::Step { step }, Some("running"), false)
+                let id = text("tool_use_id");
+                (Event::Step { step, id }, Some("running"), false)
             }
             "Stop" => {
                 let event = Event::Stop {
@@ -647,6 +674,26 @@ impl Adapter for Codex {
         input["tool_name"].as_str().map(str::to_owned)
     }
 
+    /// The hooks page (read 2026-11-28): `PreToolUse` and `PostToolUse`
+    /// are both handed `tool_use_id`, the "tool-call id for this
+    /// invocation". The question it asks a second time, when it is about
+    /// to ask its person, is the same use and is not kept twice.
+    fn tool_about(&self, input: &str) -> Option<(Step, String)> {
+        let said: Value = serde_json::from_str(input).ok()?;
+        if said["hook_event_name"] != "PreToolUse" {
+            return None;
+        }
+        let step = Step {
+            ok: None,
+            exit: None,
+            millis: None,
+            output: String::new(),
+            ..codex_step(&said)
+        };
+        let id = said["tool_use_id"].as_str().unwrap_or_default().to_owned();
+        Some((step, id))
+    }
+
     /// Before a tool is used (`PreToolUse`) a hook can stop it and
     /// nothing more: `"ask"` is "parsed but not supported yet", and the
     /// tool goes ahead. So where the project has a person asked, nothing
@@ -727,7 +774,8 @@ impl Adapter for Codex {
             }
             "PostToolUse" => {
                 let step = codex_step(&said);
-                (Event::Step { step }, Some("running"), false)
+                let id = text("tool_use_id");
+                (Event::Step { step, id }, Some("running"), false)
             }
             "Stop" => {
                 let event = Event::Stop {
@@ -1140,6 +1188,34 @@ mod tests {
             "hook_event_name":"PreToolUse","tool_name":"Bash",
             "tool_input":{"command":"npm test","description":"Run test suite"},"tool_use_id":"toolu_01"}"#;
         assert_eq!(adapter.tool_asked(input).as_deref(), Some("Bash"));
+        // What it is about to be used on, and the name of this one use:
+        // nothing yet of how it went.
+        let (about, id) = adapter.tool_about(input).unwrap();
+        assert_eq!(id, "toolu_01");
+        assert_eq!(
+            about,
+            Step {
+                kind: "command".to_owned(),
+                tool: "Bash".to_owned(),
+                target: "npm test".to_owned(),
+                ..Step::default()
+            }
+        );
+        let writing = r#"{"cwd":"/home/pt-alice/x","hook_event_name":"PreToolUse","tool_name":"Write",
+            "tool_input":{"file_path":"/home/pt-alice/x/src/a.rs","content":"fn a() {}"},"tool_use_id":"toolu_02"}"#;
+        let (about, _) = adapter.tool_about(writing).unwrap();
+        assert_eq!(
+            (about.kind.as_str(), about.target.as_str()),
+            ("edit", "src/a.rs")
+        );
+        // After the tool, the same name comes with how it went.
+        let after = r#"{"cwd":"/home/pt-alice/x","hook_event_name":"PostToolUse","tool_name":"Bash",
+            "tool_input":{"command":"npm test"},"tool_response":{"stdout":"ok","stderr":""},"tool_use_id":"toolu_01"}"#;
+        assert_eq!(adapter.tool_about(after), None);
+        let Event::Step { id, .. } = adapter.heard(after).unwrap().event else {
+            panic!("a step")
+        };
+        assert_eq!(id, "toolu_01");
         assert_eq!(adapter.tool_asked("not json"), None);
         assert_eq!(adapter.tool_asked("{}"), None);
 
@@ -1225,7 +1301,7 @@ mod tests {
                "tool_use_id":"toolu_01","duration_ms":4200"#,
         )
         .unwrap();
-        let Event::Step { step } = ran.event else {
+        let Event::Step { step, .. } = ran.event else {
             panic!("a step")
         };
         assert_eq!(
@@ -1244,7 +1320,7 @@ mod tests {
                "tool_use_id":"toolu_01b","duration_ms":10"#,
         )
         .unwrap();
-        let Event::Step { step: warned } = warned.event else {
+        let Event::Step { step: warned, .. } = warned.event else {
             panic!("a step")
         };
         assert_eq!(warned.output, "12 passed\nnpm warn deprecated\n");
@@ -1254,7 +1330,10 @@ mod tests {
                "tool_use_id":"toolu_01c","duration_ms":10"#,
         )
         .unwrap();
-        let Event::Step { step: only_errors } = only_errors.event else {
+        let Event::Step {
+            step: only_errors, ..
+        } = only_errors.event
+        else {
             panic!("a step")
         };
         assert_eq!(only_errors.output, "npm warn deprecated\n");
@@ -1264,7 +1343,7 @@ mod tests {
                "tool_use_id":"toolu_02","error":"Exit code 1\nError: Cannot find module 'express'""#,
         )
         .unwrap();
-        let Event::Step { step } = failed.event else {
+        let Event::Step { step, .. } = failed.event else {
             panic!("a step")
         };
         assert_eq!((step.ok, step.exit), (Some(false), Some(1)));
@@ -1276,7 +1355,7 @@ mod tests {
                "tool_response":{"filePath":"/home/pt-alice/work/src/login.ts","type":"create"},"duration_ms":12"#,
         )
         .unwrap();
-        let Event::Step { step } = wrote.event else {
+        let Event::Step { step, .. } = wrote.event else {
             panic!("a step")
         };
         // As the repository knows the file; and what was written is in
@@ -1327,7 +1406,7 @@ mod tests {
                 r#""hook_event_name":"PostToolUse","tool_name":"{tool}","tool_input":{input},"tool_response":{{}}"#
             ))
             .unwrap();
-            let Event::Step { step } = said.event else {
+            let Event::Step { step, .. } = said.event else {
                 panic!("a step")
             };
             assert_eq!(
@@ -1523,6 +1602,19 @@ mod tests {
         assert_eq!(codex.tool_asked(&before).as_deref(), Some("Bash"));
         assert_eq!(codex.tool_asked(&asking).as_deref(), Some("apply_patch"));
         assert_eq!(codex.tool_asked("not json"), None);
+        // What it is about to do is kept once: when it is about to use
+        // the tool, not again when it is about to ask its person.
+        let named = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_input": { "command": "ls -la" }, "tool_use_id": "call_7" })
+        .to_string();
+        let (about, id) = codex.tool_about(&named).unwrap();
+        assert_eq!(
+            (about.kind.as_str(), about.target.as_str(), id.as_str()),
+            ("command", "ls -la", "call_7")
+        );
+        assert_eq!((about.ok, about.output.as_str()), (None, ""));
+        assert_eq!(codex.tool_about(&asking), None);
+        assert_eq!(codex.tool_about("not json"), None);
 
         // Before a tool: stopped where it is not allowed. Never "ask" —
         // the runtime would go ahead — and never "allow".
@@ -1605,7 +1697,7 @@ mod tests {
         assert_eq!((prompt.state, prompt.wait), (Some("running"), true));
 
         let step = |more: Value| match heard(with("PostToolUse", more)).unwrap().event {
-            Event::Step { step } => step,
+            Event::Step { step, .. } => step,
             other => panic!("{other:?}"),
         };
         let ran = step(

@@ -118,7 +118,21 @@ pub struct Step {
     /// What it printed or answered: the end of it, when it was long.
     pub output: String,
     pub truncated: bool,
+    /// What the machine answered when the runtime asked, before the tool
+    /// ran, whether it may be used: one of [`ASKED`]. Empty: the machine
+    /// was not asked, or did not keep that it was.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The machine heard that the tool was about to be used, and nothing
+    /// of it after: it was refused, or its person said no, or it never
+    /// said it was done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
+
+/// What a machine answers a runtime that asks whether a tool may be used:
+/// yes, its person decides, no.
+pub const ASKED: [&str; 3] = ["allow", "ask", "deny"];
 
 impl Step {
     pub fn bound(&mut self) {
@@ -126,6 +140,12 @@ impl Step {
         if !STEP_KINDS.contains(&self.kind.as_str()) {
             "other".clone_into(&mut self.kind);
         }
+        if !ASKED.contains(&self.asked.as_str()) {
+            self.asked.clear();
+        }
+        // Only a step the machine was asked about can be one it heard
+        // nothing of afterwards.
+        self.unfinished &= !self.asked.is_empty();
         bound(&mut self.tool, 128);
         bound(&mut self.target, MAX_TARGET);
         self.truncated |= bound_tail(&mut self.output, MAX_OUTPUT);
@@ -554,6 +574,37 @@ mod tests {
         assert!(changes.patch_truncated && changes.patch.len() == MAX_PATCH);
         // It cannot end before it began.
         assert_eq!(record.ended_at, record.started_at);
+    }
+
+    #[test]
+    fn what_a_machine_answered_about_a_step_is_one_of_three_words_or_nothing() {
+        let step = |asked: &str, unfinished: bool| {
+            let mut step = Step {
+                kind: "command".to_owned(),
+                asked: asked.to_owned(),
+                unfinished,
+                ..Step::default()
+            };
+            step.bound();
+            (step.asked, step.unfinished)
+        };
+        for word in ASKED {
+            assert_eq!(step(word, true), (word.to_owned(), true));
+            assert_eq!(step(word, false), (word.to_owned(), false));
+        }
+        // Anything else is nothing; and a step nobody was asked about
+        // cannot be one that was asked about and not heard of again.
+        assert_eq!(step("maybe", true), (String::new(), false));
+        assert_eq!(step("", true), (String::new(), false));
+        // A step from a machine that says neither is written without them,
+        // and read back the same.
+        let plain = Step {
+            kind: "command".to_owned(),
+            ..Step::default()
+        };
+        let written = serde_json::to_value(&plain).unwrap();
+        assert!(written.get("asked").is_none() && written.get("unfinished").is_none());
+        assert_eq!(serde_json::from_value::<Step>(written).unwrap(), plain);
     }
 
     #[test]

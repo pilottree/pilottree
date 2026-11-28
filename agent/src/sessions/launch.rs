@@ -79,6 +79,14 @@ pub struct Report {
     /// The runtime is about to use this tool of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// With `tool`: what it is about to be used on, for the record of the
+    /// turn — kept by the agent before the tool runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<Step>,
+    /// The runtime's own name for this use of the tool, by which what it
+    /// says after is known to be about the same one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub use_id: String,
     /// The runtime calls PilotTree's tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<ToolCall>,
@@ -428,9 +436,12 @@ fn answer<T: serde::de::DeserializeOwned>(stream: UnixStream) -> Result<T, Strin
 
 /// Asks the agent whether the session's AI may use a tool of its
 /// runtime's own. An error is not a permission.
-pub fn ask_gate(tool: &str) -> Result<GateReply, String> {
+pub fn ask_gate(tool: &str, about: Option<(Step, String)>) -> Result<GateReply, String> {
+    let (about, use_id) = about.map_or((None, String::new()), |(step, id)| (Some(step), id));
     let question = Report {
         tool: Some(tool.to_owned()),
+        about,
+        use_id,
         ..Report::default()
     };
     answer(ask(question, GATE_TIMEOUT)?)
@@ -459,7 +470,7 @@ pub fn hook_tool(adapter: &str, input: &str) -> u8 {
         eprintln!("PilotTree: the runtime did not say which tool it is about to use");
         return 2;
     };
-    match ask_gate(&tool) {
+    match ask_gate(&tool, adapter.tool_about(input)) {
         Ok(reply) => {
             let said = adapter.tool_answer_to(input, reply.gate, &reply.reason);
             if !said.is_empty() {
@@ -869,13 +880,32 @@ fn fake_command(
         }
         // A tool of its own: asked about first, exactly as a real
         // runtime asks, and used only as the answer says.
-        "tool" | "write" | "run" => {
+        "tool" | "write" | "run" | "vanish" => {
             let tool = match word {
                 "write" => "Write",
-                "run" => "Bash",
+                "run" | "vanish" => "Bash",
                 _ => rest,
             };
-            let allowed = match ask_gate(tool) {
+            // What it is about to do, said before it does it, under a
+            // name of its own for this one use.
+            let use_id = uuid::Uuid::new_v4().to_string();
+            let about = Step {
+                kind: match word {
+                    "write" => "edit",
+                    "run" | "vanish" => "command",
+                    _ => "other",
+                }
+                .to_owned(),
+                tool: tool.to_owned(),
+                target: match word {
+                    "write" => rest.split(' ').next().unwrap_or_default(),
+                    "tool" => "",
+                    _ => rest,
+                }
+                .to_owned(),
+                ..Step::default()
+            };
+            let allowed = match ask_gate(tool, Some((about, use_id.clone()))) {
                 Ok(GateReply {
                     gate: Gate::Allow, ..
                 }) => Ok(""),
@@ -901,9 +931,13 @@ fn fake_command(
             };
             match allowed {
                 Err(refused) => refused,
+                // A tool that is used and never says it is done: what a
+                // command that ends its own runtime leaves behind.
+                Ok(_) if word == "vanish" => "started it, and says no more of it".to_owned(),
                 Ok(how) => {
                     let (step, said) = fake_use(word, tool, rest);
-                    tell(Event::Step { step }, Some("running"), false);
+                    let event = Event::Step { step, id: use_id };
+                    tell(event, Some("running"), false);
                     format!("{said}{how}")
                 }
             }
@@ -922,7 +956,11 @@ fn fake_command(
                     output: said.clone(),
                     ..Step::default()
                 };
-                tell(Event::Step { step }, Some("running"), false);
+                let event = Event::Step {
+                    step,
+                    id: String::new(),
+                };
+                tell(event, Some("running"), false);
             }
             said
         }
@@ -942,6 +980,7 @@ fn fake_command(
         "help" => "this stands in for an AI: it does what a line says, and tells PilotTree of it as a real one would\n  \
                    write PATH TEXT            change a file in the working directory\n  \
                    run COMMAND                run a command there\n  \
+                   vanish COMMAND             begin one, and never say it is done\n  \
                    mcp list                   name PilotTree's tools; mcp TOOL JSON uses one\n  \
                    describe CATEGORY TITLE    say what this turn was for\n\
                    several on one line: write notes.txt hello && run cat notes.txt"
@@ -1215,7 +1254,7 @@ mod tests {
     #[test]
     fn a_tool_is_not_used_when_nobody_can_be_asked() {
         // No session in the environment, and so no agent to ask.
-        assert!(ask_gate("Bash").is_err());
+        assert!(ask_gate("Bash", None).is_err());
         assert_eq!(hook_tool("claude-code", r#"{"tool_name":"Bash"}"#), 2);
         assert_eq!(hook_tool("claude-code", "not what a runtime sends"), 2);
         assert_eq!(hook_tool("no-such-runtime", r#"{"tool_name":"Bash"}"#), 2);

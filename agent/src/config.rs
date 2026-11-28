@@ -212,6 +212,7 @@ pub struct Sessions {
     /// A file holding the address of a PostgreSQL in which the agent may
     /// create a database for each session. Empty: sessions get none.
     pub postgres_url_file: String,
+    pub network: Network,
     /// Whether a session's working directory is marked as trusted for a
     /// runtime that asks its person before it does anything in a folder
     /// (Claude Code). Then nobody is asked, and what the repository's own
@@ -220,6 +221,46 @@ pub struct Sessions {
     /// session's terminal, and a task's session, which has nobody at its
     /// terminal, waits there.
     pub trust_folders: bool,
+}
+
+/// How far sessions reach on the network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    /// Whatever the machine reaches.
+    #[default]
+    Open,
+    /// Only what the machine's file lists.
+    Limited,
+}
+
+/// What sessions may reach on the network. In force only with
+/// `isolation = "users"`: it is by a session's Linux user that the kernel
+/// tells its packets from anyone else's.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    pub mode: Reach,
+    /// Port 443, anywhere: what an AI runtime needs to reach its provider,
+    /// and `git` a forge. With it, a session reaches every web server.
+    pub https: bool,
+    /// The resolvers sessions may ask. Empty: those `/etc/resolv.conf`
+    /// names.
+    pub dns: Vec<String>,
+    /// What else: an address, a network or a name, with a port or
+    /// without — `10.0.0.5:5432`, `10.9.0.0/16`, `git.example.com:22`.
+    pub allow: Vec<String>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self {
+            mode: Reach::Open,
+            https: true,
+            dns: Vec::new(),
+            allow: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -386,6 +427,7 @@ impl Default for Sessions {
             cpu_max: String::new(),
             tasks_max: 0,
             postgres_url_file: String::new(),
+            network: Network::default(),
             trust_folders: false,
         }
     }
@@ -461,6 +503,26 @@ impl Config {
         }
         if sessions.ports_each == 0 {
             return Err("sessions.ports_each: a session needs at least one port".to_owned());
+        }
+        let network = &sessions.network;
+        for entry in &network.allow {
+            crate::network::parse(entry)
+                .map_err(|error| format!("sessions.network.allow: {error}"))?;
+        }
+        for entry in &network.dns {
+            let address = crate::network::parse(entry)
+                .map_err(|error| format!("sessions.network.dns: {error}"))?;
+            if address.port.is_some() || entry.parse::<std::net::IpAddr>().is_err() {
+                return Err(format!(
+                    "sessions.network.dns: `{entry}` is not the address of a resolver"
+                ));
+            }
+        }
+        if network.mode == Reach::Limited && sessions.isolation == Isolation::None {
+            return Err(
+                "sessions.network: with isolation = \"none\" every session is the agent's own user, and what a session reaches cannot be told from what the agent reaches"
+                    .to_owned(),
+            );
         }
         for key in &sessions.runtimes {
             if crate::sessions::runtime::adapter(key).is_none() {
@@ -885,6 +947,22 @@ postgres_url_file = ""
 # settings say (commands it runs by itself among them) takes effect.
 trust_folders = false
 
+[sessions.network]
+# "open": a session reaches whatever this machine reaches. "limited": only
+# this machine itself, its resolvers, the PostgreSQL named above, and what
+# is listed here; everything else is refused. For sessions' Linux users
+# only (isolation = "users"), by nftables, which must be installed. The
+# helper reads this when it starts and whenever a session is started.
+mode = "open"
+# Port 443, anywhere: an AI runtime's provider, a forge over https. With it
+# a session reaches every web server there is.
+https = true
+# The resolvers sessions may ask. Empty: those /etc/resolv.conf names.
+dns = []
+# What else: an address, a network or a name (looked up when the rules are
+# written), with a port or without. ["10.0.0.5:5432", "git.example.com:22"]
+allow = []
+
 [secrets.sops]
 # A directory of files encrypted with SOPS that this machine can open, and
 # the age key that opens them. Empty: sessions here get no secrets.
@@ -1103,6 +1181,58 @@ mod tests {
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_sessions_reach_is_open_unless_the_machine_says_otherwise() {
+        let installed = Config::parse(&template(Mode::Off, None, true, true)).unwrap();
+        assert_eq!(installed.sessions.network, Network::default());
+        assert_eq!(installed.sessions.network.mode, Reach::Open);
+        assert!(installed.sessions.network.https);
+
+        let limited = Config::parse(
+            "[sessions.network]\nmode = \"limited\"\nhttps = false\ndns = [\"10.0.0.2\", \"fd00::53\"]\n\
+             allow = [\"10.0.0.5:5432\", \"git.example.com:22\", \"10.9.0.0/16\", \"[fd00::7]:22\"]",
+        )
+        .unwrap()
+        .sessions
+        .network;
+        assert_eq!(limited.mode, Reach::Limited);
+        assert!(!limited.https);
+        assert_eq!((limited.dns.len(), limited.allow.len()), (2, 4));
+
+        for (wrong, about) in [
+            // An entry that names nothing, where it is.
+            (
+                "[sessions.network]\nallow = [\"not an address\"]",
+                "sessions.network.allow",
+            ),
+            // A resolver is an address: not a name, a network, or a port.
+            (
+                "[sessions.network]\ndns = [\"resolver.example.com\"]",
+                "sessions.network.dns",
+            ),
+            (
+                "[sessions.network]\ndns = [\"10.0.0.2:53\"]",
+                "sessions.network.dns",
+            ),
+            (
+                "[sessions.network]\ndns = [\"10.0.0.0/8\"]",
+                "sessions.network.dns",
+            ),
+            // Without a user of its own, a session's packets are the agent's.
+            (
+                "[sessions]\nisolation = \"none\"\n[sessions.network]\nmode = \"limited\"",
+                "isolation",
+            ),
+            ("[sessions.network]\nmode = \"closed\"", "mode"),
+            ("[sessions.network]\nports = [22]", "ports"),
+        ] {
+            let error = Config::parse(wrong).unwrap_err();
+            assert!(error.contains(about), "{wrong}: {error}");
+        }
+        // A machine one person uses, open as installed: nothing to refuse.
+        assert!(Config::parse("[sessions]\nisolation = \"none\"").is_ok());
     }
 
     #[test]

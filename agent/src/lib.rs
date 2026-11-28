@@ -17,6 +17,7 @@ pub mod identity;
 pub mod install;
 pub mod inventory;
 pub mod link;
+pub mod network;
 pub mod ops;
 pub mod pty;
 pub mod secrets;

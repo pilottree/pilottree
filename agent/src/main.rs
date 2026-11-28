@@ -242,6 +242,10 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
                     .unwrap_or_else(|| install::USER.to_owned()),
                 runtime_dir: option(args, "--runtime-dir")
                     .map_or(defaults.runtime_dir, PathBuf::from),
+                // The machine's own file, read by the helper itself.
+                network: std::sync::Arc::new(pilottree_agent::network::Keeper::new(
+                    &option(args, "--config").map_or_else(|| paths.config.clone(), PathBuf::from),
+                )),
             };
             helper::serve(options).await?;
             Ok(ExitCode::SUCCESS)

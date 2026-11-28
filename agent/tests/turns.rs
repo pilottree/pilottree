@@ -545,7 +545,25 @@ async fn a_second_kind_of_runtime_is_recorded_as_the_same_turns_and_held_to_the_
     machine
         .type_in(term, &hook_line("event", &event("Interrupt", json!({}))))
         .await;
-    let interrupted = machine.turn(2).await;
+    // The command it was stopped before is in the record all the same, as
+    // refused — once, though the runtime asked twice about it — and the
+    // file it was let change without ever saying so is not.
+    let refused = machine.turn(2).await;
+    assert_eq!(refused.prompt, "");
+    let attempts: Vec<_> = refused
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.kind.as_str(),
+                step.target.as_str(),
+                step.asked.as_str(),
+                step.unfinished,
+            )
+        })
+        .collect();
+    assert_eq!(attempts, [("command", "rm -rf build", "deny", true)]);
+    let interrupted = machine.turn(3).await;
     assert_eq!(interrupted.outcome, "interrupted");
     assert_eq!(interrupted.prompt, "and a farewell");
     assert_eq!(interrupted.changes.unwrap().files[0].path, "farewell.txt");

@@ -33,6 +33,9 @@ reviewed by anyone outside (`docs/THREAT-MODEL.md` says what that means).
 - **People's own browsers**, and one client for several servers.
 - **Extension modules**, a second kind of AI runtime, batches, tasks that
   run by themselves.
+- **Kept closer**: a machine can limit what its sessions reach on the
+  network; an approval points at what in a command deserves a second look;
+  what an AI is about to do is recorded before it does it, refused or not.
 - **Releases are signed**; agents from a release take a newer program only
   from the release key. **A demonstration** runs without machines or an AI
   account.

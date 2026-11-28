@@ -493,7 +493,7 @@ pub async fn get(
     // What was verified is part of what happened; what the commands
     // printed is part of what was said.
     let steps = sqlx::query(
-        "SELECT n, kind, tool, target, ok, exit_code, at, millis, output, truncated, verifies
+        "SELECT n, kind, tool, target, ok, exit_code, at, millis, output, truncated, verifies, asked, unfinished
          FROM turn_step WHERE turn_id = $1 ORDER BY n",
     )
     .bind(id)
@@ -531,6 +531,8 @@ pub async fn get(
                     "output": step.get::<String, _>("output"),
                     "truncated": step.get::<bool, _>("truncated"),
                     "verifies": step.get::<Option<String>, _>("verifies"),
+                    "asked": step.get::<String, _>("asked"),
+                    "unfinished": step.get::<bool, _>("unfinished"),
                 })
             })
             .collect();

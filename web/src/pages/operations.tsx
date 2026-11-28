@@ -45,6 +45,9 @@ export interface Operation {
     lines?: number;
     secrets?: string[];
     timeout_seconds?: number;
+    stdin?: string;
+    env?: Record<string, string>;
+    params?: Record<string, unknown>;
   };
   by: { ai: boolean; account_id: string; name: string; session_id: string | null; session_name: string | null };
   mine: boolean;
@@ -90,12 +93,15 @@ export function OpState({ op }: { op: Pick<Operation, "state" | "exit_code"> }) 
   );
 }
 
+/** The tags that say more may happen than the first line shows. */
+const LOOK_TWICE = ["production", "shell", "stdin", "downloads", "obscured"];
+
 function Risk({ tags }: { tags: string[] }) {
   const { t } = useI18n();
   return (
     <>
       {tags.map((tag) => (
-        <span key={tag} className={`badge ${tag === "production" || tag === "shell" ? "production" : ""}`}>
+        <span key={tag} className={`badge ${LOOK_TWICE.includes(tag) ? "production" : ""}`}>
           {label(t, "risk", tag)}
         </span>
       ))}
@@ -137,6 +143,24 @@ function What({ op }: { op: Operation }) {
           {action.cwd ? t("op.inDirectory", { cwd: action.cwd }) : ""} {t("op.givenSeconds", { seconds: action.timeout_seconds ?? 0 })}
           {action.secrets && action.secrets.length > 0 ? ` ${t("op.withSecrets", { names: action.secrets.join(", ") })}` : ""}
         </p>
+        {action.env && Object.keys(action.env).length > 0 && (
+          <>
+            <p className="hint">{t("op.withEnv")}</p>
+            <pre className="output" data-testid="op-env">
+              {Object.entries(action.env)
+                .map(([name, value]) => `${name}=${value}`)
+                .join("\n")}
+            </pre>
+          </>
+        )}
+        {action.stdin ? (
+          <>
+            <p className="hint">{t("op.withStdin")}</p>
+            <pre className="output" data-testid="op-stdin">
+              {action.stdin}
+            </pre>
+          </>
+        ) : null}
       </>
     );
   }
@@ -151,9 +175,19 @@ function What({ op }: { op: Operation }) {
     );
   }
   return (
-    <p>
-      <code>{op.summary}</code>
-    </p>
+    <>
+      <p>
+        <code>{op.summary}</code>
+      </p>
+      {action.kind === "extension" && action.params && Object.keys(action.params).length > 0 && (
+        <>
+          <p className="hint">{t("op.withParams")}</p>
+          <pre className="output" data-testid="op-params">
+            {JSON.stringify(action.params, null, 2)}
+          </pre>
+        </>
+      )}
+    </>
   );
 }
 

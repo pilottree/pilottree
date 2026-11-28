@@ -51,6 +51,8 @@ interface Step {
   output: string;
   truncated: boolean;
   verifies: string | null;
+  asked: string;
+  unfinished: boolean;
 }
 
 interface Turn extends TurnRow {
@@ -93,7 +95,7 @@ export function RiskTags({ tags }: { tags: string[] }) {
   return (
     <>
       {tags.map((tag) => (
-        <span key={tag} className={`badge ${tag === "production" || tag === "secrets" || tag === "permissions" ? "production" : "risk"}`}>
+        <span key={tag} className={`badge ${tag === "production" || tag === "secrets" || tag === "permissions" || tag === "unreported" ? "production" : "risk"}`}>
           {label(t, "risk", tag)}
         </span>
       ))}
@@ -207,7 +209,7 @@ function together(first: Item[], older: Item[]): Item[] {
 
 const STATES = ["", "done", "failed", "interrupted", "reverted"];
 const VERIFIED = ["", "passed", "failed", "none"];
-const RISKS = ["", "production", "schema", "dependencies", "config", "permissions", "secrets"];
+const RISKS = ["", "production", "schema", "dependencies", "config", "permissions", "secrets", "unreported"];
 
 interface Filters {
   changed: boolean;
@@ -515,6 +517,8 @@ export function Patch({ text, truncated }: { text: string; truncated?: boolean }
 
 function StepMark({ step }: { step: Step }) {
   const { t } = useI18n();
+  // Heard of before it ran, and not after.
+  if (step.unfinished) return <span className={`badge ${step.asked === "allow" ? "turn-failed" : ""}`}>{label(t, "turn.unfinished", step.asked)}</span>;
   if (step.ok === false) return <span className="badge turn-failed">{step.exit_code !== null ? t("turn.exit", { code: step.exit_code }) : t("turn.stepFailed")}</span>;
   if (step.verifies) return <span className="badge verified-passed">{label(t, "turn.verifies", step.verifies)}</span>;
   return null;
@@ -694,6 +698,11 @@ export function TurnPage({ id }: { id: string }) {
                 )}
               </p>
               <pre className="output">{step.target}</pre>
+              {step.asked && (
+                <p className="hint" data-testid="step-asked">
+                  {label(t, "turn.asked", step.asked)} {step.unfinished ? label(t, "turn.unfinishedHint", step.asked) : ""}
+                </p>
+              )}
               {step.output ? (
                 <>
                   <h3>{t("turn.output")}</h3>

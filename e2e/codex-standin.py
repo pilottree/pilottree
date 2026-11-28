@@ -109,7 +109,9 @@ class Session:
 
     def may(self, tool, tool_input):
         """Whether a tool goes ahead: stopped by a hook, or — for what changes something — asked about."""
-        asked = {"tool_name": tool, "tool_use_id": str(uuid.uuid4()), "tool_input": tool_input}
+        # One name for this use of the tool, said before it and after it.
+        self.use = str(uuid.uuid4())
+        asked = {"tool_name": tool, "tool_use_id": self.use, "tool_input": tool_input}
         for code, answer, errors in self.hook("PreToolUse", asked, tool):
             specific = answer.get("hookSpecificOutput", {})
             if specific.get("permissionDecision") == "deny":
@@ -135,7 +137,7 @@ class Session:
         return sys.stdin.readline().strip().lower().startswith("y")
 
     def done(self, tool, tool_input, response):
-        self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": str(uuid.uuid4()), "tool_input": tool_input, "tool_response": response}, tool)
+        self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": self.use, "tool_input": tool_input, "tool_response": response}, tool)
 
     def tool(self, name, arguments):
         """Calls a tool of the MCP server named `pilottree`, with only the variables it is to be handed."""

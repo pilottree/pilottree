@@ -13,6 +13,12 @@
 //! sessions on that machine — it could already type into their terminals —
 //! but not as the machine.
 //!
+//! One more thing needs root, and is the helper's for the same reason:
+//! where the machine's file limits what sessions reach on the network, the
+//! helper keeps the rules ([`crate::network`]). It takes them from the
+//! file, which it reads itself, never from the agent; and where they are
+//! not in place for a user, nothing is started as that user.
+//!
 //! One request a connection: a line of JSON, answered by a line of JSON.
 //! After a `pty` request is accepted the connection carries the terminal:
 //! what the program prints comes back as it is; what goes in is framed
@@ -20,6 +26,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -29,6 +36,7 @@ use tokio::sync::mpsc;
 use crate::exec::{
     self, As, Cmd, Output, SESSIONS_GROUP, UserInfo, find_user, in_group, valid_user,
 };
+use crate::network::Keeper;
 use crate::pty::{self, TermIn, Terminal};
 
 /// The version of the conversation between agent and helper.
@@ -80,6 +88,10 @@ pub struct Reply {
     pub output: Option<Output>,
     /// Whether limits can be enforced here.
     pub systemd: bool,
+    /// What sessions reach on the network, as this helper keeps it:
+    /// `open`, `limited`, or `failed`. Empty from a helper that keeps
+    /// nothing of the kind.
+    pub network: String,
 }
 
 impl Reply {
@@ -156,6 +168,8 @@ pub struct Options {
     pub agent_user: String,
     /// Where each user gets a directory for what its running sessions need.
     pub runtime_dir: PathBuf,
+    /// What sessions may reach on the network, from the machine's file.
+    pub network: Arc<Keeper>,
 }
 
 fn read(path: &str) -> String {
@@ -244,6 +258,10 @@ async fn ensure_user(options: &Options, name: &str) -> Result<UserInfo, String> 
         Some(rustix::fs::Gid::from_raw(user.gid)),
     )
     .map_err(|error| format!("{}: {error}", dir.display()))?;
+    // Before anything runs as it: where sessions are limited in what they
+    // reach, the rules are about this user too, or it is not started.
+    options.network.apply().await?;
+    options.network.covers(user.uid)?;
     Ok(user)
 }
 
@@ -330,7 +348,10 @@ async fn handle(options: &Options, stream: UnixStream) -> std::io::Result<()> {
         }
     };
     let reply = match request {
-        Request::Hello => Reply::ok(),
+        Request::Hello => Reply {
+            network: options.network.word().to_owned(),
+            ..Reply::ok()
+        },
         Request::EnsureUser { user } => match ensure_user(options, &user).await {
             Ok(user) => Reply {
                 user: Some(user),
@@ -343,7 +364,10 @@ async fn handle(options: &Options, stream: UnixStream) -> std::io::Result<()> {
             Err(error) => Reply::refused(error),
         },
         Request::Run { user, cmd } => {
-            match session_user(&user).and_then(|user| check_cmd(&cmd).map(|()| user)) {
+            match session_user(&user)
+                .and_then(|user| check_cmd(&cmd).map(|()| user))
+                .and_then(|user| options.network.covers(user.uid).map(|()| user))
+            {
                 Ok(user) => match exec::run(As::User(&user), &cmd).await {
                     Ok(output) => Reply {
                         output: Some(output),
@@ -374,6 +398,7 @@ async fn handle(options: &Options, stream: UnixStream) -> std::io::Result<()> {
         } => {
             let started = session_user(&user)
                 .and_then(|user| check_cmd(&cmd).map(|()| user))
+                .and_then(|user| options.network.covers(user.uid).map(|()| user))
                 .and_then(|user| {
                     pty::spawn(As::User(&user), &cmd, cols, rows)
                         .map_err(|error| format!("{}: {error}", cmd.argv[0]))
@@ -419,7 +444,14 @@ pub async fn serve(options: Options) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     std::fs::set_permissions(&options.socket, std::fs::Permissions::from_mode(0o660))
         .map_err(|error| error.to_string())?;
-    tracing::info!(socket = %options.socket.display(), "the helper is listening");
+    // Before anyone is answered. Should the rules not go in, the helper
+    // still listens — and starts nothing as anyone until they do.
+    let _ = options.network.apply().await;
+    tracing::info!(
+        socket = %options.socket.display(),
+        network = options.network.word(),
+        "the helper is listening"
+    );
 
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| error.to_string())?;
@@ -498,6 +530,27 @@ async fn ask(socket: &Path, request: &Request) -> Result<(Reply, BufReader<UnixS
 }
 
 impl Runner {
+    /// Whether what sessions reach on the network is limited, and kept
+    /// so, by whoever starts them.
+    ///
+    /// # Errors
+    /// Why it is not: nothing limits it here, the rules are not in place,
+    /// or the helper is an older copy of the program that knows nothing
+    /// of them.
+    pub async fn limits_network(&self) -> Result<(), String> {
+        let found = match self {
+            Runner::Direct { .. } => "open".to_owned(),
+            Runner::Helper { socket } => ask(socket, &Request::Hello).await?.0.network,
+        };
+        match found.as_str() {
+            "limited" => Ok(()),
+            "" => Err("this machine's file limits what sessions reach on the network, and its helper is an older one that does not: run the installer again to update it".to_owned()),
+            other => Err(format!(
+                "this machine's file limits what sessions reach on the network, and the helper says that is `{other}`: restart it, and look at what it logged"
+            )),
+        }
+    }
+
     /// Whether limits on a session can be enforced through this runner.
     pub async fn can_limit(&self) -> bool {
         match self {
@@ -806,6 +859,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_helper_that_says_so_limits_what_sessions_reach() {
+        // Without a helper every session is the agent's own user: nothing
+        // is limited, and nothing claims to be.
+        let direct = Runner::Direct {
+            runtime_dir: std::env::temp_dir(),
+            home: None,
+        };
+        let why = direct.limits_network().await.unwrap_err();
+        assert!(why.contains("`open`"), "{why}");
+        // A helper that cannot be reached says nothing at all.
+        let absent = Runner::Helper {
+            socket: std::env::temp_dir().join("pt-no-such-helper.sock"),
+        };
+        assert!(absent.limits_network().await.is_err());
+    }
+
+    #[tokio::test]
     async fn the_helper_refuses_to_be_anything_but_root() {
         if rustix::process::getuid().is_root() {
             return;
@@ -814,6 +884,7 @@ mod tests {
             socket: std::env::temp_dir().join("pt-helper-test.sock"),
             agent_user: "root".to_owned(),
             runtime_dir: std::env::temp_dir(),
+            network: Arc::new(Keeper::new(Path::new("/nonexistent/agent.toml"))),
         };
         assert!(serve(options).await.unwrap_err().contains("must be root"));
     }

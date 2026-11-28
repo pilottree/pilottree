@@ -304,6 +304,12 @@ The machine's own configuration decides the rest:
     postgres_url_file = ""      # see below
     trust_folders = false       # see below, under Claude Code
 
+    [sessions.network]
+    mode = "open"               # "limited": see "What sessions reach on the network"
+    https = true
+    dns = []
+    allow = []
+
     [secrets.sops]
     dir = ""                    # see below
     age_key_file = ""
@@ -413,6 +419,48 @@ After an upgrade from a version without secrets, nobody holds
 `secret.use`, `secret.view` or `secret.manage` yet — not the project owner
 either. The owner grants them like any other capability.
 
+### What sessions reach on the network
+
+As installed, a session reaches whatever its machine reaches. The
+machine's file can limit that:
+
+    [sessions.network]
+    mode = "limited"
+    https = true                          # port 443, anywhere
+    dns = []                              # empty: the resolvers /etc/resolv.conf names
+    allow = ["10.0.0.5:5432", "git.example.com:22", "10.9.0.0/16"]
+
+Then a session reaches the machine itself, the resolvers, port 443
+anywhere if `https` says so, the PostgreSQL of `postgres_url_file`, and
+what `allow` lists — an address, a network or a name, with a port or
+without. Everything else is refused at once: a connection is reset, not
+left to time out.
+
+- **It needs `nftables`** on the machine (`apt install nftables`), and
+  `isolation = "users"`: it is by a session's Linux user that the kernel
+  tells its packets from anyone else's. Root, the agent and everyone else
+  on the machine are not touched; extension modules' users are limited
+  like sessions'.
+- **The helper keeps the rules**, from this file, which it reads itself
+  when it starts and whenever a session starts — nothing the server or the
+  agent says changes them. After changing the file, `systemctl restart
+  pilottree-agent-helper` puts it in force at once, for connections that
+  are open too. On a machine set up before this existed, run the installer
+  again first: the helper is its own copy of the program.
+- **Where the rules cannot be put in place** — `nftables` is missing, the
+  file cannot be read — nothing is started as a session user, and a
+  session that is asked for says why.
+- **A name is looked up when the rules are written**, and the rules are by
+  address: one that moves is not followed until the helper restarts or
+  the next session starts. A name that cannot be looked up is left out.
+- **What it does not do.** With `https = true` a session reaches every
+  web server there is, and with it anywhere something can be sent; set it
+  to `false` and list what the sessions need — the AI runtime's provider,
+  the forge — if that matters more than convenience. It is one list for
+  the machine, not one for each session or node. And what a session needs
+  that is not on the list simply fails: `git` over ssh to a forge, a
+  package registry on another port.
+
 ### Limits
 
 Admin → Settings: how many sessions an account may run at once
@@ -496,8 +544,12 @@ installed is *ask first*, on the whole project.
 **Approvals** (in the menu, with the number waiting; it fits a phone)
 shows each request with who asks, on which node, exactly what — every
 argument, the file's content — what it is for, what to look at twice
-(production, a shell, an AI), why it waits, and what the same session did
-just before. Approve once, approve the rest in this session, or deny with
+(production, a shell, an AI — and what its text has in it: something
+downloaded and run, text decoded or evaluated, files removed, a disk
+written, SSH keys, sudo's rules, passwords, scheduled commands, users),
+why it waits, and what the same session did just before. Those are
+pointers found by a few well-known shapes: a request without one is not
+thereby harmless, and nothing is refused for one. Approve once, approve the rest in this session, or deny with
 a word. Approving takes `approval.decide` on the node. Nobody approves
 their own request; the owner of an AI approves their AI's requests only
 where they need not ask themselves. A request nobody decides lapses after
@@ -591,6 +643,13 @@ done to it.
 - What a turn was for — a title, and whether it was a feature, a fix and so
   on — the AI says itself, with a tool PilotTree offers it. Everything else
   is worked out from what was done.
+- **What the AI is about to do is kept before it does it.** Its runtime
+  asks the machine before it uses a tool; the agent keeps what the tool is
+  about to be used on, and what it answered, before it answers. So a step
+  the AI policy refused is in the record as refused; one left to the
+  session's person and not heard of again says so; and one that was
+  allowed and never said to be done — a command that ended its own
+  runtime, or is still running — marks the turn *not reported done*.
 - **Risks and verification are rules**, two settings under Admin:
   which changed files mean "database schema", "dependencies",
   "configuration", "permissions" or "secrets", and which commands count as

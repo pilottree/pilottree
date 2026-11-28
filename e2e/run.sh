@@ -347,6 +347,11 @@ sed -i 's|^postgres_url_file = ""|postgres_url_file = "/etc/pilottree/dev-postgr
 # which is off as installed.
 grep -q '^trust_folders = false' "$conf"
 sed -i 's|^trust_folders = false|trust_folders = true|' "$conf"
+# And what sessions reach on the network: as installed, whatever the
+# machine reaches; here, only what the machine's file lists — which is
+# nothing beyond what a session is given anyway.
+grep -q '^mode = "open"' "$conf"
+sed -i 's|^mode = "open"|mode = "limited"|' "$conf"
 # Operations: switched on by the installer, to read logs and no more. This
 # machine also lets a few programs be run and its own deployment commands,
 # and lets an AI do there whatever the server allows it.
@@ -371,7 +376,7 @@ usermod -aG systemd-journal pt-agent
 # Readable by the agent's user and nobody else but root.
 chown -R root:pt-agent /etc/pilottree/secrets /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
 chmod 750 /etc/pilottree/secrets && chmod 640 /etc/pilottree/secrets/* /etc/pilottree/age.key /etc/pilottree/dev-postgres.url
-systemctl restart pilottree-agent
+systemctl restart pilottree-agent-helper pilottree-agent
 CONFIGURE
 docker exec "$DEV" sh -ec '
     systemctl is-active --quiet pilottree-agent pilottree-agent-helper
@@ -415,6 +420,20 @@ for user in \$users; do
     marked=\$((marked + 1))
 done
 test "\$marked" -ge 1
+# The machine's file limits what sessions reach on the network. The server
+# is there for the machine, and for its agent; for a session it is not,
+# and the refusal comes at once. What the machine gives its sessions — the
+# PostgreSQL their databases are in — they reach.
+reaches() { setpriv --reuid "\$1" --regid "\$1" --init-groups nc -z -w 5 "\$2" "\$3" >/dev/null 2>&1; }
+nft list table inet pilottree_sessions | grep -q "jump sessions"
+nc -z -w 5 server 8080
+reaches pt-agent server 8080
+began=\$(date +%s)
+for user in \$users; do
+    if reaches "\$user" server 8080; then echo "\$user reaches what the machine's file does not list"; exit 1; fi
+done
+test "\$(( \$(date +%s) - began ))" -lt 5
+reaches pt-olivia $DEVDB 5432
 as_olivia() { setpriv --reuid pt-olivia --regid pt-olivia --init-groups "\$@" >/dev/null 2>&1; }
 for other in pt-ned pt-oto; do
     if as_olivia ls "/home/\$other"; then echo "pt-olivia can read /home/\$other"; exit 1; fi
@@ -439,7 +458,7 @@ if ps -eo args | grep -v grep | grep -q "$SECRET_VALUE"; then echo "the secret i
 grep -qs "$SECRET_VALUE" /run/pilottree-sessions/pt-ned/*/launch.json
 test "\$(stat -c %U:%a /run/pilottree-sessions/pt-ned/*/launch.json)" = pt-ned:600
 CHECK
-echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; each marked its own copy of the repository as trusted, as the machine says; five services with the machine's memory limit; the secret only where its session can read it"
+echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; each marked its own copy of the repository as trusted, as the machine says; none reaches on the network what the machine's file does not list; five services with the machine's memory limit; the secret only where its session can read it"
 # Nor did it reach the server.
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }

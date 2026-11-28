@@ -166,13 +166,21 @@ what an AI can do whether or not it has been turned:
   session's Linux user — including a command the AI was allowed to run —
   can do what that user can do. **The boundary of a session is its Linux
   user and what that user can reach on the machine**, not the policy.
+  What the runtime asks about is kept by the agent before it answers: a
+  tool that was refused, and one that began and was never heard of
+  again, are in the turn's record. What a permitted command goes on to
+  do by itself is not; and a process of the session's can tell the agent
+  of steps that never happened — it cannot take back one that was told.
 - With the policy at *full*, nothing stands between a turned AI and
   everything its owner may do there.
 - A person who approves without reading approves what the AI was told to
   ask for.
 - What the AI reads, it can send to its provider and, if the machine
-  reaches the network, anywhere else. PilotTree does not filter a
-  session's network.
+  reaches the network, anywhere else. A machine's file can limit what
+  its sessions reach, by address and port (`[sessions.network]`); as
+  installed it does not, and with port 443 left open — which an AI
+  runtime needs for its provider — a session still reaches every web
+  server there is.
 
 ### Whoever controls the server
 
@@ -301,7 +309,9 @@ Said once more, in one place:
   approvals, the machine's own limits and the Linux user — or not, where
   those are set wide.
 - **A session's policy does not bind a process**, only a runtime that asks.
-- **A session's network is not filtered.**
+- **A session's network is open unless its machine's file limits it** —
+  and where it does, it is a list of addresses and ports, usually with
+  port 443 anywhere on it: not a filter of what is sent, nor of names.
 - **Sessions on a production machine** run beside what is live, kept apart
   by Linux users and whatever limits (`memory_max`, `cpu_max`,
   `tasks_max`) you set — no container, no sandbox.
@@ -346,7 +356,7 @@ Said once more, in one place:
 | Updates only from releases | install agents from a release; leave `server_key = false`; or name `trusted_keys` |
 | No sessions beside production | host sessions on machines of their own |
 | A repository's own settings for Claude Code take effect only where its person agreed | leave `trust_folders = false` on machines that host sessions (as installed) |
-| A session reaches less | give its `pt-` user nothing beyond its home; put the machine on a network that reaches only what development needs |
+| A session reaches less | give its `pt-` user nothing beyond its home; `[sessions.network] mode = "limited"` with a short `allow`, and `https = false` where what sessions need can be listed; or put the machine on a network that reaches only what development needs |
 | Conversations are not kept long | the retention settings (Admin → Settings) |
 | Nobody reads a stolen backup | encrypt to public keys (`PILOTTREE_BACKUP_RECIPIENTS`) whose private halves are not on the server |
 | A second control on the main branch | protect it at the forge: a delivery is pushed with the session user's own access |

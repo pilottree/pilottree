@@ -28,6 +28,15 @@ const REVERT_WAIT: Duration = Duration::minutes(5);
 pub const REDACTED: &str = "[redacted]";
 /// The risk a turn carries for where it happened, not for what it changed.
 pub const RISK_PRODUCTION: &str = "production";
+/// A tool the machine let the AI use, of which nothing was heard after.
+pub const RISK_UNREPORTED: &str = "unreported";
+
+/// Whether, as far as is known, a step did not happen: the machine was
+/// asked about it and said no, or left it to the session's person, and
+/// nothing was heard of it after.
+fn not_done(step: &pilottree_proto::turn::Step) -> bool {
+    step.unfinished && step.asked != "allow"
+}
 
 /// The rules as an administrator writes them: one a line, `name: a, b, c`.
 /// A line that is empty or starts with `#` says nothing.
@@ -167,12 +176,20 @@ pub async fn recorded(state: &AppState, agent: Uuid, mut record: TurnRecord) -> 
     .fetch_one(&mut *tx)
     .await?;
     let changed_anything = !changes.files.is_empty()
-        || record
-            .steps
-            .iter()
-            .any(|step| matches!(step.kind.as_str(), "command" | "edit" | "remote"));
+        || record.steps.iter().any(|step| {
+            matches!(step.kind.as_str(), "command" | "edit" | "remote") && !not_done(step)
+        });
     if (session.get::<bool, _>("production") && changed_anything) || elsewhere {
         risk.insert(RISK_PRODUCTION.to_owned());
+    }
+    // Allowed, begun, and never said to be done: what a command that ends
+    // its own runtime, or one that is still running, leaves behind.
+    if record
+        .steps
+        .iter()
+        .any(|step| step.unfinished && step.asked == "allow")
+    {
+        risk.insert(RISK_UNREPORTED.to_owned());
     }
     let risk: Vec<String> = risk.into_iter().collect();
 
@@ -181,7 +198,8 @@ pub async fn recorded(state: &AppState, agent: Uuid, mut record: TurnRecord) -> 
         .steps
         .iter()
         .map(|step| {
-            (step.kind == "command")
+            // A test that was refused is not a test that failed.
+            (step.kind == "command" && !not_done(step))
                 .then(|| verification(&verify_rules, &step.target))
                 .flatten()
         })
@@ -263,8 +281,9 @@ pub async fn recorded(state: &AppState, agent: Uuid, mut record: TurnRecord) -> 
     .await?;
     for (n, (step, verifies)) in record.steps.iter().zip(&verifies).enumerate() {
         sqlx::query(
-            "INSERT INTO turn_step (turn_id, n, kind, tool, target, ok, exit_code, at, millis, output, truncated, verifies)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            "INSERT INTO turn_step (turn_id, n, kind, tool, target, ok, exit_code, at, millis, output, truncated, verifies,
+                 asked, unfinished)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(record.id)
         .bind(count(n))
@@ -278,6 +297,8 @@ pub async fn recorded(state: &AppState, agent: Uuid, mut record: TurnRecord) -> 
         .bind(&step.output)
         .bind(step.truncated)
         .bind(*verifies)
+        .bind(&step.asked)
+        .bind(step.unfinished)
         .execute(&mut *tx)
         .await?;
     }

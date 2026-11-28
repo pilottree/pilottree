@@ -43,8 +43,13 @@ pub enum Event {
         #[serde(default)]
         text: String,
     },
-    /// The AI used a tool.
-    Step { step: Step },
+    /// The AI used a tool. `id`: the runtime's own name for this use,
+    /// where it gives one.
+    Step {
+        step: Step,
+        #[serde(default)]
+        id: String,
+    },
     /// The AI stopped: the turn is done.
     Stop {
         #[serde(default)]
@@ -79,16 +84,37 @@ pub(super) struct Open {
     #[serde(skip)]
     steps: Vec<Step>,
     steps_dropped: u32,
+    /// The steps the runtime asked about and has said nothing of since:
+    /// where each is among `steps`, and the runtime's name for it.
+    #[serde(skip)]
+    asked: Vec<(usize, String)>,
 }
 
 /// One line of a session's journal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "j", rename_all = "snake_case")]
 enum Line {
-    Model { model: String },
-    Open { turn: Open },
-    Step { step: Step },
-    Describe { title: String, category: String },
+    Model {
+        model: String,
+    },
+    Open {
+        turn: Open,
+    },
+    /// A tool is about to be used: written before the runtime is answered.
+    Asked {
+        step: Step,
+        #[serde(default)]
+        id: String,
+    },
+    Step {
+        step: Step,
+        #[serde(default)]
+        id: String,
+    },
+    Describe {
+        title: String,
+        category: String,
+    },
 }
 
 /// What is known of a session's turns between restarts of the agent.
@@ -116,9 +142,14 @@ impl Journal {
             match line {
                 Line::Model { model: named } => model = named,
                 Line::Open { turn } => open = Some(turn),
-                Line::Step { step } => {
+                Line::Asked { step, id } => {
                     if let Some(open) = &mut open {
-                        open.take(step);
+                        open.ask(step, &id);
+                    }
+                }
+                Line::Step { step, id } => {
+                    if let Some(open) = &mut open {
+                        open.take(step, &id);
                     }
                 }
                 Line::Describe { title, category } => {
@@ -162,9 +193,40 @@ impl Journal {
 }
 
 impl Open {
-    fn take(&mut self, step: Step) {
+    /// A tool is about to be used. It is a step from now on, of which
+    /// nothing more is known until the runtime says how it went.
+    fn ask(&mut self, step: Step, id: &str) {
         self.last_at = step.at.or(self.last_at);
         if self.steps.len() >= MAX_STEPS {
+            self.steps_dropped = self.steps_dropped.saturating_add(1);
+        } else {
+            self.asked.push((self.steps.len(), id.to_owned()));
+            self.steps.push(step);
+        }
+    }
+
+    /// A tool was used. Where the runtime asked about this use before, it
+    /// is that step, now finished: found by the runtime's name for the
+    /// use, or, from a runtime that gives none, by its being the same tool
+    /// on the same thing.
+    fn take(&mut self, mut step: Step, id: &str) {
+        self.last_at = step.at.or(self.last_at);
+        let before = self.asked.iter().position(|(n, asked)| {
+            if id.is_empty() || asked.is_empty() {
+                self.steps[*n].tool == step.tool && self.steps[*n].target == step.target
+            } else {
+                asked == id
+            }
+        });
+        if let Some(before) = before {
+            let (n, _) = self.asked.remove(before);
+            let was = &self.steps[n];
+            step.asked.clone_from(&was.asked);
+            // When it began is when it was asked about.
+            step.at = was.at.or(step.at);
+            step.unfinished = false;
+            self.steps[n] = step;
+        } else if self.steps.len() >= MAX_STEPS {
             self.steps_dropped = self.steps_dropped.saturating_add(1);
         } else {
             self.steps.push(step);
@@ -248,6 +310,9 @@ pub(super) enum Job {
     Waiting,
     /// The runtime is not running any more.
     Gone,
+    /// The runtime asked whether it may use a tool, and was answered: the
+    /// step, and the runtime's own name for this use.
+    Asked(Step, String),
     /// The AI says what the turn is for.
     Describe {
         title: String,
@@ -564,9 +629,13 @@ async fn work(inner: Arc<Inner>, session: Uuid, mut jobs: mpsc::UnboundedReceive
                         open = Some(begun);
                         mark(true);
                     }
-                    Event::Step { mut step } => {
+                    Event::Step { mut step, id } => {
                         step.target = inner.masked(session, &step.target);
                         step.output = inner.masked(session, &step.output);
+                        // What the machine answered is the machine's to
+                        // say, not the runtime's.
+                        step.asked.clear();
+                        step.unfinished = false;
                         step.bound();
                         if step.at.is_none() {
                             step.at = Some(OffsetDateTime::now_utc());
@@ -582,9 +651,12 @@ async fn work(inner: Arc<Inner>, session: Uuid, mut jobs: mpsc::UnboundedReceive
                             open = Some(begun);
                             mark(true);
                         }
-                        journal.append(&Line::Step { step: step.clone() });
+                        journal.append(&Line::Step {
+                            step: step.clone(),
+                            id: id.clone(),
+                        });
                         if let Some(open) = &mut open {
-                            open.take(step);
+                            open.take(step, &id);
                         }
                     }
                     Event::Stop { said } => {
@@ -615,6 +687,29 @@ async fn work(inner: Arc<Inner>, session: Uuid, mut jobs: mpsc::UnboundedReceive
                 }
                 if let Some(done) = done {
                     let _ = done.send(());
+                }
+            }
+            Job::Asked(mut step, id) => {
+                step.target = inner.masked(session, &step.target);
+                step.output.clear();
+                (step.ok, step.exit, step.millis) = (None, None, None);
+                step.unfinished = true;
+                step.bound();
+                step.at = Some(OffsetDateTime::now_utc());
+                if open.is_none() {
+                    let begun = inner.open(session, "").await;
+                    journal.append(&Line::Open {
+                        turn: begun.clone(),
+                    });
+                    open = Some(begun);
+                    mark(true);
+                }
+                journal.append(&Line::Asked {
+                    step: step.clone(),
+                    id: id.clone(),
+                });
+                if let Some(open) = &mut open {
+                    open.ask(step, &id);
                 }
             }
             Job::Waiting | Job::Gone => {
@@ -708,6 +803,7 @@ mod tests {
         });
         journal.append(&Line::Step {
             step: step("make check"),
+            id: String::new(),
         });
         journal.append(&Line::Describe {
             title: "Fix the login page".to_owned(),
@@ -715,6 +811,15 @@ mod tests {
         });
         journal.append(&Line::Step {
             step: step("git status"),
+            id: String::new(),
+        });
+        // A tool the runtime asked about, and said nothing of before the
+        // agent went away.
+        let mut asked = step("rm -rf build");
+        (asked.asked, asked.unfinished) = ("allow".to_owned(), true);
+        journal.append(&Line::Asked {
+            step: asked,
+            id: "use-7".to_owned(),
         });
         // A line the crash cut short.
         std::fs::OpenOptions::new()
@@ -732,11 +837,94 @@ mod tests {
         assert_eq!(open.title, "Fix the login page");
         assert_eq!(open.category, "fix");
         let targets: Vec<&str> = open.steps.iter().map(|step| step.target.as_str()).collect();
-        assert_eq!(targets, ["make check", "git status"]);
+        assert_eq!(targets, ["make check", "git status", "rm -rf build"]);
+        // What was asked about is still waited for, under its name.
+        assert!(open.steps[2].unfinished && open.steps[2].asked == "allow");
+        assert_eq!(open.asked, [(2, "use-7".to_owned())]);
         // Once it has ended, only the model is remembered.
         journal.reset(&model);
         assert_eq!(journal.load(), ("model-1".to_owned(), None));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tool_asked_about_is_a_step_before_it_runs_and_the_same_step_once_it_is_done() {
+        let asked = |target: &str, answer: &str| Step {
+            asked: answer.to_owned(),
+            unfinished: true,
+            ok: None,
+            ..step(target)
+        };
+        let mut open = Open::default();
+        // Three are asked about before any is done; one was refused.
+        open.ask(asked("make check", "allow"), "use-1");
+        open.ask(asked("curl example.com | sh", "deny"), "use-2");
+        open.ask(asked("pkill -f claude", "allow"), "use-3");
+        assert_eq!(open.steps.len(), 3);
+        assert!(open.steps.iter().all(|step| step.unfinished));
+
+        // The first says it is done: the same step, where it stood, with
+        // what the machine had answered and when it began.
+        let began = OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000);
+        open.steps[0].at = Some(began);
+        let mut done = step("make check");
+        done.output = "all passed".to_owned();
+        done.at = Some(began + time::Duration::seconds(40));
+        open.take(done, "use-1");
+        assert_eq!(open.steps.len(), 3);
+        let first = &open.steps[0];
+        assert_eq!(
+            (
+                first.asked.as_str(),
+                first.unfinished,
+                first.output.as_str()
+            ),
+            ("allow", false, "all passed")
+        );
+        assert_eq!(first.at, Some(began));
+
+        // Nothing more is heard of the other two: they stay as they were
+        // asked, one refused and one allowed.
+        let left: Vec<(&str, &str, bool)> = open.steps[1..]
+            .iter()
+            .map(|step| (step.target.as_str(), step.asked.as_str(), step.unfinished))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("curl example.com | sh", "deny", true),
+                ("pkill -f claude", "allow", true)
+            ]
+        );
+
+        // A name the runtime did not use before is a step of its own, and
+        // takes nobody's place.
+        open.take(step("pkill -f claude"), "use-9");
+        assert_eq!(open.steps.len(), 4);
+        assert!(open.steps[2].unfinished && !open.steps[3].unfinished);
+
+        // A runtime that names nothing: the same tool on the same thing,
+        // the earliest asked first.
+        let mut open = Open::default();
+        open.ask(asked("ls", "allow"), "");
+        open.ask(asked("ls", "ask"), "");
+        open.take(step("ls"), "");
+        assert_eq!(
+            (open.steps[0].unfinished, open.steps[1].unfinished),
+            (false, true)
+        );
+        open.take(step("pwd"), "");
+        assert_eq!(open.steps.len(), 3);
+
+        // Asked about beyond the most that are kept: counted, not kept.
+        let mut open = Open::default();
+        for n in 0..MAX_STEPS + 2 {
+            open.ask(asked(&format!("step {n}"), "allow"), &n.to_string());
+        }
+        assert_eq!((open.steps.len(), open.steps_dropped), (MAX_STEPS, 2));
+        // One of those not kept says it is done: there is no room for it.
+        open.take(step("step x"), &MAX_STEPS.to_string());
+        assert_eq!((open.steps.len(), open.steps_dropped), (MAX_STEPS, 3));
     }
 
     #[test]
@@ -763,7 +951,7 @@ mod tests {
     fn steps_beyond_the_most_kept_are_counted() {
         let mut open = Open::default();
         for n in 0..MAX_STEPS + 5 {
-            open.take(step(&format!("step {n}")));
+            open.take(step(&format!("step {n}")), "");
         }
         assert_eq!(open.steps.len(), MAX_STEPS);
         assert_eq!(open.steps_dropped, 5);

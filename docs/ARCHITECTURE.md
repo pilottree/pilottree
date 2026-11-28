@@ -76,7 +76,7 @@ and plans within it; the agent checks again whatever arrives.
 | `inventory/` | what is on the machine: load, disks, ports, containers, services, what a reverse proxy passes where, fingerprints of watched files |
 | `ops.rs`, `exec.rs` | operations: every check a ticket must pass, then doing it |
 | `sessions/` | sessions: starting a runtime in tmux as its person's Linux user (`launch.rs`), the adapters (`runtime.rs`), turns and their commits (`turns.rs`, `workspace.rs`), deliveries, tunnels to what a session serves |
-| `helper.rs` | the one part that runs as root: makes session users and runs programs as them, for the agent's user and nobody else |
+| `helper.rs`, `network.rs` | the one part that runs as root: makes session users and runs programs as them, for the agent's user and nobody else; and, where the machine's file limits what sessions reach on the network, keeps the rules, from the file and never from the agent |
 | `browser/` | people's own browsers, as containers |
 | `extensions.rs` | extension modules: checking a package's signature against the machine's own list, unpacking it as its own user, running it per request |
 | `update.rs` | taking a newer program: whose signature, only forward, on probation |

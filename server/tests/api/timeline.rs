@@ -138,6 +138,100 @@ async fn outsider<'a>(
     app.join(owner, name, &[]).await
 }
 
+async fn policy(owner: &mut Client<'_>, app: &TestApp, node: Uuid, policy: &str) {
+    owner
+        .put(
+            &format!("/api/v1/nodes/{node}/ai-policy"),
+            json!({ "policy": policy }),
+        )
+        .await
+        .ok();
+    // What the server does by itself every few seconds.
+    pilottree_server::sessions::policies(&app.state)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn what_an_ai_is_about_to_do_is_kept_before_it_does_it() {
+    let app = TestApp::new().await;
+    let mut shop = shop(&app).await;
+    let (mut dev, _dee, session, mut screen) = working(&app, &mut shop, "dee").await;
+    let said = |step: &Value| {
+        (
+            step["target"].as_str().unwrap().to_owned(),
+            step["asked"].as_str().unwrap().to_owned(),
+            step["unfinished"].as_bool().unwrap(),
+            step["ok"].as_bool(),
+        )
+    };
+    let step = |target: &str, asked: &str, unfinished: bool, ok: Option<bool>| {
+        (target.to_owned(), asked.to_owned(), unfinished, ok)
+    };
+
+    // One command says how it went. The next is allowed, begins, and is
+    // never heard of again — as one that ended its own runtime would be.
+    screen
+        .type_in("run echo built && vanish pkill -f the-runtime\n")
+        .await;
+    let first = turns(&mut dev, session, 1).await[0].clone();
+    assert_eq!(first["risk"], json!(["unreported"]));
+    let whole = turn(&mut dev, &first).await;
+    let steps = whole["step_list"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(
+        said(&steps[0]),
+        step("echo built", "allow", false, Some(true))
+    );
+    assert_eq!(steps[0]["output"], "built\n");
+    assert_eq!(
+        said(&steps[1]),
+        step("pkill -f the-runtime", "allow", true, None)
+    );
+    assert_eq!(steps[1]["output"], "");
+
+    // Where an AI runs nothing: what it tried is in the record as refused,
+    // and a test that was refused is not a test that failed.
+    policy(&mut shop.owner, &app, shop.machine.node, "read").await;
+    screen.type_in("run make test\n").await;
+    screen.shows("DENIED: PilotTree").await;
+    let second = turns(&mut dev, session, 2).await[1].clone();
+    assert_eq!(second["risk"], json!([]));
+    assert_eq!(second["verified"], "none");
+    let whole = turn(&mut dev, &second).await;
+    let steps = whole["step_list"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(said(&steps[0]), step("make test", "deny", true, None));
+
+    // Where its person is asked, and says no: asked, and no more.
+    policy(&mut shop.owner, &app, shop.machine.node, "approval").await;
+    screen.type_in("run make test\n").await;
+    screen.shows("ASK: PilotTree").await;
+    screen.type_in("n\n").await;
+    screen.shows("did not use Bash").await;
+    let third = turns(&mut dev, session, 3).await[2].clone();
+    assert_eq!(
+        (third["risk"].clone(), third["verified"].clone()),
+        (json!([]), json!("none"))
+    );
+    let whole = turn(&mut dev, &third).await;
+    let steps = whole["step_list"].as_array().unwrap();
+    assert_eq!(said(&steps[0]), step("make test", "ask", true, None));
+
+    // And says yes: the same step, done, and it counts.
+    let passing = "make() { echo all passed; }; make test";
+    screen.type_in(&format!("run {passing}\n")).await;
+    screen.shows("ASK: PilotTree").await;
+    screen.type_in("y\n").await;
+    screen.shows("you allowed it").await;
+    let fourth = turns(&mut dev, session, 4).await[3].clone();
+    assert_eq!(fourth["verified"], "passed");
+    let whole = turn(&mut dev, &fourth).await;
+    let steps = whole["step_list"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(said(&steps[0]), step(passing, "ask", false, Some(true)));
+}
+
 #[tokio::test]
 async fn a_turn_is_kept_with_what_it_touched_and_read_only_by_those_who_may() {
     let app = TestApp::new().await;

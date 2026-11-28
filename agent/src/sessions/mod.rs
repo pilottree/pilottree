@@ -948,6 +948,11 @@ impl Inner {
         // what its sessions need is not.
         let ensured = self.runner.ensure_user(&spec.user).await?;
         let user = &ensured;
+        // What sessions reach is the helper's to keep. One that does not
+        // say it keeps it starts nothing here.
+        if self.config.network.mode == crate::config::Reach::Limited {
+            self.runner.limits_network().await?;
+        }
         if *user != *entry.user.as_ref().unwrap_or(user) || entry.user.is_none() {
             self.edit(id, |entry| entry.user = Some(ensured.clone()));
         }
@@ -1292,6 +1297,18 @@ impl Inner {
                     };
                     let reply = if let Some(tool) = &said.tool {
                         let (gate, reason) = inner.gate(id, tool);
+                        // Kept before the runtime is answered, and so
+                        // before the tool can run: what it does once it
+                        // runs cannot make this unsaid.
+                        if let Some(mut step) = said.about.clone() {
+                            step.asked = match gate {
+                                Gate::Allow => "allow",
+                                Gate::Ask => "ask",
+                                Gate::Deny => "deny",
+                            }
+                            .to_owned();
+                            inner.record(id, turns::Job::Asked(step, said.use_id.clone()));
+                        }
                         serde_json::to_vec(&GateReply { gate, reason })
                     } else if let Some(call) = said.call {
                         // The session hanging up means its runtime no

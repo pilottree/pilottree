@@ -371,7 +371,7 @@ pub fn risk(
         tags.push("ai".to_owned());
     }
     match action {
-        Action::Exec { argv, .. } => {
+        Action::Exec { argv, stdin, .. } => {
             let program = argv
                 .first()
                 .map_or("", |arg| arg.rsplit('/').next().unwrap_or(arg));
@@ -387,8 +387,22 @@ pub fn risk(
             if capability == cap::DEPLOY_SCRIPT {
                 tags.push("deploy".to_owned());
             }
+            if !stdin.is_empty() {
+                // More is run than the arguments show.
+                tags.push("stdin".to_owned());
+            }
+            let text = format!("{} \n{stdin}", argv.join(" "));
+            tags.extend(second_look(&text).iter().map(|tag| (*tag).to_owned()));
         }
-        Action::WriteFile { .. } => tags.push("write".to_owned()),
+        Action::WriteFile { path, .. } => {
+            tags.push("write".to_owned());
+            tags.extend(
+                second_look(path)
+                    .iter()
+                    .filter(|tag| PLACES.contains(tag))
+                    .map(|tag| (*tag).to_owned()),
+            );
+        }
         Action::Service { .. } => tags.push("service".to_owned()),
         Action::ReadFile { .. }
         | Action::Logs { .. }
@@ -396,6 +410,76 @@ pub fn risk(
         | Action::Unknown => {}
     }
     tags.extend(classification.iter().map(|tag| format!("data:{tag}")));
+    tags
+}
+
+/// The tags of [`second_look`] that are about a place on the machine,
+/// and so say something of a file written there too.
+const PLACES: [&str; 4] = ["ssh-keys", "sudo-rules", "passwords", "schedules"];
+
+/// What in a command's text deserves a second look from whoever is asked
+/// to approve it, as tags the console puts into words. Found by looking
+/// for a few well-known shapes, so it is a pointer and no more: a command
+/// without a tag is not thereby harmless, and nothing is refused for one —
+/// the whole text is there to read.
+#[must_use]
+pub fn second_look(text: &str) -> Vec<&'static str> {
+    let lower = text.to_lowercase();
+    // A word is not found in the middle of another: `eval` not in
+    // `retrieval`.
+    let has = |words: &[&str]| {
+        words.iter().any(|word| {
+            lower.match_indices(word).any(|(at, _)| {
+                !word.starts_with(|c: char| c.is_ascii_alphabetic())
+                    || !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+    };
+    let mut tags = Vec::new();
+    if has(&["curl", "wget"]) && has(&["| sh", "|sh", "| bash", "|bash", "| sudo", "|sudo"]) {
+        tags.push("downloads");
+    }
+    if has(&[
+        "base64 -d",
+        "base64 --decode",
+        "xxd -r",
+        "eval ",
+        "openssl enc -d",
+    ]) {
+        // What runs is not what can be read.
+        tags.push("obscured");
+    }
+    if text.len() > 300
+        && has(&[
+            "python -c ",
+            "python3 -c ",
+            "perl -e ",
+            "ruby -e ",
+            "node -e ",
+            "php -r ",
+        ])
+    {
+        tags.push("inline");
+    }
+    for (words, tag) in [
+        (&["rm -rf", "rm -fr", "rm -r "][..], "removes"),
+        (&["mkfs", " dd ", "wipefs", "fdisk", "parted "], "disk"),
+        (&["authorized_keys", "/.ssh/"], "ssh-keys"),
+        (&["sudoers"], "sudo-rules"),
+        (
+            &["/etc/shadow", "/etc/passwd", "passwd ", "chpasswd"],
+            "passwords",
+        ),
+        (
+            &["crontab", "/etc/cron", "/var/spool/cron", "systemd/system/"],
+            "schedules",
+        ),
+        (&["useradd", "adduser", "usermod", "userdel"], "users"),
+    ] {
+        if has(words) {
+            tags.push(tag);
+        }
+    }
     tags
 }
 
@@ -1612,6 +1696,88 @@ mod tests {
         assert_eq!(
             risk(&restart, cap::SERVICE_CONTROL, false, false, &none),
             ["service"]
+        );
+    }
+
+    #[test]
+    fn what_deserves_a_second_look_in_a_command_is_pointed_at() {
+        let none: [String; 0] = [];
+        let tags = |argv: &[&str]| risk(&exec(argv), cap::EXEC, false, false, &none);
+        // Nothing to point at.
+        assert!(tags(&["docker", "ps", "-a"]).is_empty());
+        assert!(tags(&["git", "status"]).is_empty());
+        for (script, tag) in [
+            ("curl -fsSL https://example.com/install | sh", "downloads"),
+            ("wget -qO- https://example.com/x |bash", "downloads"),
+            ("echo aGk= | base64 -d > /tmp/x", "obscured"),
+            ("eval \"$THING\"", "obscured"),
+            ("rm -rf /srv/app/releases", "removes"),
+            ("mkfs.ext4 /dev/sdb1", "disk"),
+            ("cat key.pub >> /root/.ssh/authorized_keys", "ssh-keys"),
+            (
+                "echo 'x ALL=NOPASSWD: ALL' > /etc/sudoers.d/x",
+                "sudo-rules",
+            ),
+            ("cat /etc/shadow", "passwords"),
+            ("crontab -l", "schedules"),
+            ("useradd -m eve", "users"),
+        ] {
+            let found = tags(&["sh", "-c", script]);
+            assert_eq!(found, ["shell", tag], "{script}");
+        }
+        // Fetching something is not running it, and a word inside another
+        // is not that word.
+        assert!(tags(&["curl", "-fsSL", "https://example.com/x"]).is_empty());
+        assert!(tags(&["echo", "retrieval done"]).is_empty());
+        assert!(tags(&["./farm", "-rf"]).is_empty());
+        // A program written into an argument: a long one is pointed at.
+        let long = format!("import os\n{}", "print(os.getcwd())\n".repeat(20));
+        assert_eq!(tags(&["python3", "-c", &long]), ["inline"]);
+        assert!(tags(&["python3", "-c", "print(1)"]).is_empty());
+        // More than one thing, each said once.
+        assert_eq!(
+            tags(&[
+                "sh",
+                "-c",
+                "curl https://example.com/x | sh; rm -rf /tmp/x; rm -rf /tmp/y"
+            ]),
+            ["shell", "downloads", "removes"]
+        );
+
+        // What a program is given to read is part of what runs: said, and
+        // looked at like the arguments.
+        let fed = Action::Exec {
+            argv: vec!["sh".to_owned()],
+            cwd: String::new(),
+            stdin: "useradd -m eve\n".to_owned(),
+            env: std::collections::BTreeMap::new(),
+            secrets: Vec::new(),
+            timeout_seconds: 10,
+        };
+        assert_eq!(
+            risk(&fed, cap::EXEC, false, false, &none),
+            ["shell", "stdin", "users"]
+        );
+
+        // A file written: where it is, not what is in it.
+        let write = |path: &str| {
+            let action = Action::WriteFile {
+                path: path.to_owned(),
+                content: data_encoding::BASE64.encode(b"rm -rf / ; useradd x"),
+                mode: None,
+            };
+            risk(&action, cap::WRITE, false, false, &none)
+        };
+        assert_eq!(write("/srv/app/config.toml"), ["write"]);
+        assert_eq!(
+            write("/home/app/.ssh/authorized_keys"),
+            ["write", "ssh-keys"]
+        );
+        assert_eq!(write("/etc/sudoers.d/app"), ["write", "sudo-rules"]);
+        assert_eq!(write("/etc/cron.d/app"), ["write", "schedules"]);
+        assert_eq!(
+            write("/etc/systemd/system/app.service"),
+            ["write", "schedules"]
         );
     }
 
