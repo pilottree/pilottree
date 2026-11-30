@@ -434,6 +434,43 @@ for user in \$users; do
 done
 test "\$(( \$(date +%s) - began ))" -lt 5
 reaches pt-olivia $DEVDB 5432
+# The further ids a session's user may take, in a user namespace of its
+# own making, are in the rules with it.
+# (What the program that hands those ids out does is done here by hand:
+# the process leaves for a namespace of its own, and is given the ids.)
+further=\$(awk -F: '\$1 == "pt-olivia" { print \$2 }' /etc/subuid)
+test -n "\$further"
+cat > /tmp/as-further.py <<'PY'
+import os, socket, sys, time
+os.unshare(os.CLONE_NEWUSER)
+open("/tmp/as-further.pid", "w").write(str(os.getpid()))
+while not os.path.exists("/tmp/as-further.mapped"):
+    time.sleep(0.1)
+os.setgid(0)
+os.setuid(0)
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 5).close()
+except ConnectionRefusedError:
+    sys.exit(7)
+PY
+chmod 644 /tmp/as-further.py && rm -f /tmp/as-further.pid /tmp/as-further.mapped
+setpriv --reuid pt-olivia --regid pt-olivia --init-groups python3 /tmp/as-further.py server 8080 &
+until test -s /tmp/as-further.pid; do sleep 0.1; done
+echo "0 \$further 1000" > "/proc/\$(cat /tmp/as-further.pid)/uid_map"
+echo "0 \$further 1000" > "/proc/\$(cat /tmp/as-further.pid)/gid_map"
+touch /tmp/as-further.mapped
+refused=0; wait \$! || refused=\$?
+if [ "\$refused" != 7 ]; then echo "pt-olivia, under a further id it may take, was not refused the server (\$refused)"; exit 1; fi
+# Something else on the machine takes the rules away — a firewall of its
+# own, loaded again. The helper notices, and they are back.
+nft delete table inet pilottree_sessions
+waited=0
+until nft list table inet pilottree_sessions 2>/dev/null | grep -q "jump sessions"; do
+    waited=\$((waited + 1))
+    test "\$waited" -le 45
+    sleep 1
+done
+if reaches pt-olivia server 8080; then echo "pt-olivia reaches the server once the rules are back"; exit 1; fi
 as_olivia() { setpriv --reuid pt-olivia --regid pt-olivia --init-groups "\$@" >/dev/null 2>&1; }
 for other in pt-ned pt-oto; do
     if as_olivia ls "/home/\$other"; then echo "pt-olivia can read /home/\$other"; exit 1; fi
@@ -458,7 +495,7 @@ if ps -eo args | grep -v grep | grep -q "$SECRET_VALUE"; then echo "the secret i
 grep -qs "$SECRET_VALUE" /run/pilottree-sessions/pt-ned/*/launch.json
 test "\$(stat -c %U:%a /run/pilottree-sessions/pt-ned/*/launch.json)" = pt-ned:600
 CHECK
-echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; each marked its own copy of the repository as trusted, as the machine says; none reaches on the network what the machine's file does not list; five services with the machine's memory limit; the secret only where its session can read it"
+echo "  ok  on dev-1: five Linux users, each home and each session's environment closed to the others; each marked its own copy of the repository as trusted, as the machine says; none reaches on the network what the machine's file does not list, under the further ids it may take either, and rules taken away are put back; five services with the machine's memory limit; the secret only where its session can read it"
 # Nor did it reach the server.
 leaked=$(sql "COPY (SELECT count(*) FROM event WHERE payload::text LIKE '%$SECRET_VALUE%') TO STDOUT")
 [ "$leaked" = 0 ] || { echo "the secret's value is in the server's event log"; exit 1; }

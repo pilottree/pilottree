@@ -451,6 +451,14 @@ pub fn uninstall(purge: bool, root: Option<&Path>) -> Result<Vec<String>, String
             session_users.join(", ")
         ));
     }
+    // Rules the helper put into the kernel outlive it. Said, not undone:
+    // the session users they are about are still on the machine.
+    let table = crate::network::TABLE;
+    if root.is_none() && succeeds("nft", &["list", "table", "inet", table]) {
+        done.push(format!(
+            "what limits the session users on the network stays in the kernel until the machine restarts (`nft delete table inet {table}` takes it away)"
+        ));
+    }
     Ok(done)
 }
 

@@ -783,13 +783,14 @@ try {
     expect(true, "the AI in oto's session asks oto before it runs a command on a machine where an AI asks first");
 
     console.log("the AI's command stops and waits for a person");
-    await typeIn(oto, call(["sh", "-c", "echo said by the AI in the session"], "show the queue"));
+    await typeIn(oto, call(["sh", "-c", "echo said by the AI in the session; rm -rf /tmp/pt-walk-through-nothing"], "show the queue"));
     await owner.getByRole("link", { name: "Approvals (1)" }).click({ timeout: 60000 });
     const request = owner.getByTestId("request").first();
     await request.getByText("show the queue").waitFor();
     const asked = await request.innerText();
     expect(asked.includes("oto's AI") && asked.includes("echo said by the AI in the session") && asked.includes("runs a shell") && asked.includes("an AI asks a person first"),
       "the request says who asks, exactly what, what for, what to look at twice, and why it waits");
+    expect(asked.includes("removes files") && !asked.includes("runs what it downloads"), "and points at what in the command's own text deserves a second look: it removes files");
     expect(!(await terminalText(oto)).includes("exit code"), "nothing has run while it waits");
     await owner.screenshot({ path: "out/24-approval.png", fullPage: true });
     // The same queue on a phone: approving is what a phone is for.
@@ -1029,6 +1030,22 @@ try {
     await oto.locator("dialog[open]").getByRole("button", { name: "Undo this turn" }).click();
     await oto.getByText("Undone by oto").waitFor({ timeout: 60000 });
     expect(true, "the turn was undone on the session's branch, and says by whom");
+
+    console.log("a command that was allowed and never said it was done");
+    await oto.goto(session);
+    await terminalShows(oto, "wrote oops.txt");
+    await typeIn(oto, "vanish pkill -f no-such-runtime && describe operations Stop something");
+    await terminalShows(oto, "says no more of it");
+    const fourth = oto.getByTestId("turn-row").filter({ hasText: "Stop something" });
+    await fourth.waitFor({ timeout: 60000 });
+    expect((await fourth.innerText()).includes("not reported done"), "a turn in which a command was allowed and then never heard of again is marked as that");
+    await fourth.getByRole("link", { name: "Stop something" }).click();
+    const vanished = oto.getByTestId("turn-step").filter({ hasText: "pkill -f no-such-runtime" });
+    await vanished.waitFor({ timeout: 30000 });
+    expect((await vanished.innerText()).includes("never said done"), "its page shows the command it was about to run, kept before it ran");
+    await vanished.click();
+    await oto.getByTestId("step-asked").filter({ hasText: "the AI policy allowed it" }).waitFor();
+    await oto.screenshot({ path: "out/30-unreported.png", fullPage: true });
 
     console.log("a delivery: submitted, checked on the machine, approved by someone else, merged");
     await oto.goto(session);

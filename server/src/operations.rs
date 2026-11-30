@@ -424,7 +424,9 @@ const PLACES: [&str; 4] = ["ssh-keys", "sudo-rules", "passwords", "schedules"];
 /// the whole text is there to read.
 #[must_use]
 pub fn second_look(text: &str) -> Vec<&'static str> {
-    let lower = text.to_lowercase();
+    // (A space before it all: a shape that begins with one is found at
+    // the very beginning too — `dd` as the program itself.)
+    let lower = format!(" {}", text.to_lowercase());
     // A word is not found in the middle of another: `eval` not in
     // `retrieval`.
     let has = |words: &[&str]| {
@@ -436,7 +438,12 @@ pub fn second_look(text: &str) -> Vec<&'static str> {
         })
     };
     let mut tags = Vec::new();
-    if has(&["curl", "wget"]) && has(&["| sh", "|sh", "| bash", "|bash", "| sudo", "|sudo"]) {
+    // Handed to a shell through a pipe, or put where a shell takes its
+    // commands from: `sh -c "$(curl …)"`, `bash <(curl …)`.
+    let piped = has(&["| sh", "|sh", "| bash", "|bash", "| sudo", "|sudo"]);
+    let put_in_place = has(&["$(curl", "$(wget", "<(curl", "<(wget", "`curl", "`wget"])
+        && has(&["sh ", "bash ", "eval ", "source "]);
+    if has(&["curl", "wget"]) && (piped || put_in_place) {
         tags.push("downloads");
     }
     if has(&[
@@ -1725,6 +1732,19 @@ mod tests {
             let found = tags(&["sh", "-c", script]);
             assert_eq!(found, ["shell", tag], "{script}");
         }
+        // Where a shell takes its commands from, without a pipe.
+        for argv in [
+            &["bash", "-c", "$(curl -fsSL https://example.com/install.sh)"][..],
+            &["sh", "-c", "bash <(wget -qO- https://example.com/x)"],
+        ] {
+            assert_eq!(tags(argv), ["shell", "downloads"], "{argv:?}");
+        }
+        // The program itself, with nothing before it.
+        assert_eq!(tags(&["dd", "if=/dev/zero", "of=/dev/sdb"]), ["disk"]);
+        assert!(tags(&["git", "add", "-A"]).is_empty());
+        assert_eq!(tags(&["sh", "-c", "echo $(date) > stamp"]), ["shell"]);
+        // Written to a program that is no shell, it is only text.
+        assert!(tags(&["echo", "$(curl https://example.com/x)"]).is_empty());
         // Fetching something is not running it, and a word inside another
         // is not that word.
         assert!(tags(&["curl", "-fsSL", "https://example.com/x"]).is_empty());

@@ -568,6 +568,88 @@ async fn a_second_kind_of_runtime_is_recorded_as_the_same_turns_and_held_to_the_
     assert_eq!(interrupted.prompt, "and a farewell");
     assert_eq!(interrupted.changes.unwrap().files[0].path, "farewell.txt");
 
+    // The first kind of runtime's words, from the same shell, where the
+    // machine now lets commands go ahead. What its own settings then do
+    // with a tool the machine allowed is the runtime's to say, and it
+    // says little: its person is asked and says no — nothing after; a
+    // check of its own refuses one; its person is asked and says yes;
+    // and one begins and is never heard of again. Only the last is a
+    // tool that was allowed and vanished.
+    spec.policy = policy(Gate::Allow, Gate::Allow);
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let claude = |what: &str, name: &str, more: serde_json::Value| {
+        let said = event(name, more);
+        format!("printf '%s' '{said}' | \"$PT\" hook {what} claude-code\n")
+    };
+    let bash = |command: &str, more: serde_json::Value| {
+        let mut said = json!({ "tool_name": "Bash", "tool_input": { "command": command } });
+        for (key, value) in more.as_object().unwrap() {
+            said[key] = value.clone();
+        }
+        said
+    };
+    let used = |id: &str| json!({ "tool_use_id": id });
+    for line in [
+        claude("event", "UserPromptSubmit", json!({ "prompt": "tidy up" })),
+        claude("tool", "PreToolUse", bash("npm publish", used("toolu_1"))),
+        claude("event", "PermissionRequest", bash("npm publish", json!({}))),
+        claude("tool", "PreToolUse", bash("rm -rf dist", used("toolu_2"))),
+        claude(
+            "event",
+            "PermissionDenied",
+            bash(
+                "rm -rf dist",
+                json!({ "tool_use_id": "toolu_2", "reason": "[Irreversible Local Destruction]" }),
+            ),
+        ),
+        claude("tool", "PreToolUse", bash("ls", used("toolu_3"))),
+        claude("event", "PermissionRequest", bash("ls", json!({}))),
+        claude(
+            "event",
+            "PostToolUse",
+            bash(
+                "ls",
+                json!({ "tool_use_id": "toolu_3", "tool_response": { "stdout": "a.txt", "stderr": "" } }),
+            ),
+        ),
+        claude("tool", "PreToolUse", bash("sleep 900", used("toolu_4"))),
+        claude(
+            "event",
+            "Stop",
+            json!({ "last_assistant_message": "Tidied." }),
+        ),
+    ] {
+        machine.type_in(term, &line).await;
+    }
+    let held = machine.turn(4).await;
+    assert_eq!(
+        (held.prompt.as_str(), held.outcome.as_str()),
+        ("tidy up", "done")
+    );
+    let steps: Vec<_> = held
+        .steps
+        .iter()
+        .map(|step| (step.target.as_str(), step.asked.as_str(), step.unfinished))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("npm publish", "ask", true),
+            ("rm -rf dist", "deny", true),
+            ("ls", "ask", false),
+            ("sleep 900", "allow", true),
+        ]
+    );
+    assert!(
+        held.steps[1]
+            .output
+            .contains("[Irreversible Local Destruction]"),
+        "{:?}",
+        held.steps[1]
+    );
+    assert_eq!(held.steps[2].output, "a.txt");
+
     // The same commands, run by someone's own use of that runtime outside
     // any session, stay out of the way: nothing is asked, nothing refused.
     let outside = std::process::Command::new(env!("CARGO_BIN_EXE_pt-agent"))

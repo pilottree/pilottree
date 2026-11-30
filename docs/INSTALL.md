@@ -440,7 +440,8 @@ left to time out.
   `isolation = "users"`: it is by a session's Linux user that the kernel
   tells its packets from anyone else's. Root, the agent and everyone else
   on the machine are not touched; extension modules' users are limited
-  like sessions'.
+  like sessions'. So are the ids a session's user may take in a user
+  namespace of its own (`/etc/subuid`).
 - **The helper keeps the rules**, from this file, which it reads itself
   when it starts and whenever a session starts — nothing the server or the
   agent says changes them. After changing the file, `systemctl restart
@@ -450,6 +451,14 @@ left to time out.
 - **Where the rules cannot be put in place** — `nftables` is missing, the
   file cannot be read — nothing is started as a session user, and a
   session that is asked for says why.
+- **The rules are the kernel's, not a file's.** They are there from when
+  the helper starts. A machine's own firewall loaded again with `flush
+  ruleset` takes them away with everything else: the helper looks every
+  half minute and puts them back, and until it has, sessions reach
+  everything — have such a file flush its own tables instead. After the
+  machine restarts they are in place once the helper runs; what a
+  session's user left to start by itself (a `crontab` entry) does not
+  wait for that.
 - **A name is looked up when the rules are written**, and the rules are by
   address: one that moves is not followed until the helper restarts or
   the next session starts. A name that cannot be looked up is left out.
@@ -459,7 +468,12 @@ left to time out.
   the forge — if that matters more than convenience. It is one list for
   the machine, not one for each session or node. And what a session needs
   that is not on the list simply fails: `git` over ssh to a forge, a
-  package registry on another port.
+  package registry on another port, plain `http` on port 80 (the port
+  443 that is open is TCP's). A connection from another machine straight
+  to a port a session listens on fails too — the answer would be the
+  session's packet; what a session serves is reached through PilotTree,
+  which asks on the machine itself. And it is by Linux user: a program
+  that is root's as it starts (anything setuid) sends as root.
 
 ### Limits
 
@@ -650,6 +664,11 @@ done to it.
   session's person and not heard of again says so; and one that was
   allowed and never said to be done — a command that ended its own
   runtime, or is still running — marks the turn *not reported done*.
+  That mark is a pointer, not a finding. Claude Code says when its own
+  settings have its person asked about a tool, and when auto mode
+  refuses one, and those are recorded as that; it says nothing when a
+  tool is cancelled while it runs or refused by a `deny` rule of the
+  person's own, and such a step looks the same as one that vanished.
 - **Risks and verification are rules**, two settings under Admin:
   which changed files mean "database schema", "dependencies",
   "configuration", "permissions" or "secrets", and which commands count as

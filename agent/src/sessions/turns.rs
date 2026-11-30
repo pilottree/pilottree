@@ -50,6 +50,19 @@ pub enum Event {
         #[serde(default)]
         id: String,
     },
+    /// After the machine let a tool be used, the runtime itself came
+    /// between the tool and its running: it is having its person asked
+    /// (`how` is `ask`), or a check of its own refused it (`deny`, and
+    /// `why`). Without this, a tool its person said no to would look like
+    /// one that was allowed and never heard of again.
+    Held {
+        step: Step,
+        #[serde(default)]
+        id: String,
+        how: String,
+        #[serde(default)]
+        why: String,
+    },
     /// The AI stopped: the turn is done.
     Stop {
         #[serde(default)]
@@ -111,6 +124,15 @@ enum Line {
         #[serde(default)]
         id: String,
     },
+    /// The runtime itself came between a tool and its running.
+    Held {
+        step: Step,
+        #[serde(default)]
+        id: String,
+        how: String,
+        #[serde(default)]
+        why: String,
+    },
     Describe {
         title: String,
         category: String,
@@ -150,6 +172,11 @@ impl Journal {
                 Line::Step { step, id } => {
                     if let Some(open) = &mut open {
                         open.take(step, &id);
+                    }
+                }
+                Line::Held { step, id, how, why } => {
+                    if let Some(open) = &mut open {
+                        open.hold(&step, &id, &how, &why);
                     }
                 }
                 Line::Describe { title, category } => {
@@ -213,7 +240,9 @@ impl Open {
         self.last_at = step.at.or(self.last_at);
         let before = self.asked.iter().position(|(n, asked)| {
             if id.is_empty() || asked.is_empty() {
-                self.steps[*n].tool == step.tool && self.steps[*n].target == step.target
+                let was = &self.steps[*n];
+                // One that was refused did not run: this is not it.
+                was.asked != "deny" && was.tool == step.tool && was.target == step.target
             } else {
                 asked == id
             }
@@ -231,6 +260,35 @@ impl Open {
         } else {
             self.steps.push(step);
         }
+    }
+
+    /// The runtime itself came between a tool the machine let it use and
+    /// its running: its person is being asked, or a check of its own
+    /// refused it. The step says so from now on, and is still waited for
+    /// — its person may say yes. Found as a tool that is done is found;
+    /// only a step the machine allowed can be one, and whether there was.
+    fn hold(&mut self, step: &Step, id: &str, how: &str, why: &str) -> bool {
+        if how != "ask" && how != "deny" {
+            return false;
+        }
+        let held = self.asked.iter().find(|(n, asked)| {
+            let was = &self.steps[*n];
+            was.asked == "allow"
+                && if id.is_empty() || asked.is_empty() {
+                    was.tool == step.tool && was.target == step.target
+                } else {
+                    asked == id
+                }
+        });
+        let Some(&(n, _)) = held else {
+            return false;
+        };
+        how.clone_into(&mut self.steps[n].asked);
+        if !why.is_empty() {
+            why.clone_into(&mut self.steps[n].output);
+        }
+        self.steps[n].bound();
+        true
     }
 }
 
@@ -659,6 +717,23 @@ async fn work(inner: Arc<Inner>, session: Uuid, mut jobs: mpsc::UnboundedReceive
                             open.take(step, &id);
                         }
                     }
+                    Event::Held {
+                        mut step,
+                        id,
+                        how,
+                        why,
+                    } => {
+                        // As the step was kept when it was asked about:
+                        // it is by that it is found.
+                        step.target = inner.masked(session, &step.target);
+                        step.bound();
+                        let why = inner.masked(session, &why);
+                        if let Some(open) = &mut open
+                            && open.hold(&step, &id, &how, &why)
+                        {
+                            journal.append(&Line::Held { step, id, how, why });
+                        }
+                    }
                     Event::Stop { said } => {
                         if let Some(ended) = open.take() {
                             inner.close(session, ended, "done", "", &said, &model).await;
@@ -821,6 +896,19 @@ mod tests {
             step: asked,
             id: "use-7".to_owned(),
         });
+        // And one its person was then asked about by the runtime itself.
+        let mut allowed = step("npm publish");
+        (allowed.asked, allowed.unfinished) = ("allow".to_owned(), true);
+        journal.append(&Line::Asked {
+            step: allowed,
+            id: "use-8".to_owned(),
+        });
+        journal.append(&Line::Held {
+            step: step("npm publish"),
+            id: String::new(),
+            how: "ask".to_owned(),
+            why: String::new(),
+        });
         // A line the crash cut short.
         std::fs::OpenOptions::new()
             .append(true)
@@ -837,10 +925,17 @@ mod tests {
         assert_eq!(open.title, "Fix the login page");
         assert_eq!(open.category, "fix");
         let targets: Vec<&str> = open.steps.iter().map(|step| step.target.as_str()).collect();
-        assert_eq!(targets, ["make check", "git status", "rm -rf build"]);
+        assert_eq!(
+            targets,
+            ["make check", "git status", "rm -rf build", "npm publish"]
+        );
         // What was asked about is still waited for, under its name.
         assert!(open.steps[2].unfinished && open.steps[2].asked == "allow");
-        assert_eq!(open.asked, [(2, "use-7".to_owned())]);
+        assert!(open.steps[3].unfinished && open.steps[3].asked == "ask");
+        assert_eq!(
+            open.asked,
+            [(2, "use-7".to_owned()), (3, "use-8".to_owned())]
+        );
         // Once it has ended, only the model is remembered.
         journal.reset(&model);
         assert_eq!(journal.load(), ("model-1".to_owned(), None));
@@ -916,6 +1011,17 @@ mod tests {
         open.take(step("pwd"), "");
         assert_eq!(open.steps.len(), 3);
 
+        // A tool that was refused and is then used after all — asked about
+        // again, and allowed: what is done is the one that was allowed.
+        let mut open = Open::default();
+        open.ask(asked("make test", "deny"), "");
+        open.ask(asked("make test", "allow"), "");
+        open.take(step("make test"), "");
+        assert_eq!(
+            (open.steps[0].unfinished, open.steps[1].unfinished),
+            (true, false)
+        );
+
         // Asked about beyond the most that are kept: counted, not kept.
         let mut open = Open::default();
         for n in 0..MAX_STEPS + 2 {
@@ -925,6 +1031,67 @@ mod tests {
         // One of those not kept says it is done: there is no room for it.
         open.take(step("step x"), &MAX_STEPS.to_string());
         assert_eq!((open.steps.len(), open.steps_dropped), (MAX_STEPS, 3));
+    }
+
+    #[test]
+    fn a_tool_the_runtime_itself_held_back_is_not_one_that_was_allowed_and_vanished() {
+        let asked = |target: &str, answer: &str| Step {
+            asked: answer.to_owned(),
+            unfinished: true,
+            ok: None,
+            ..step(target)
+        };
+        let mut open = Open::default();
+        open.ask(asked("npm test", "allow"), "use-1");
+        open.ask(asked("rm -rf dist", "allow"), "use-2");
+        open.ask(asked("ls", "allow"), "use-3");
+        open.ask(asked("sleep 900", "allow"), "use-4");
+        open.ask(asked("make test", "deny"), "use-5");
+
+        // Its person is asked — by the runtime, which names no use: found
+        // by the tool and what it is used on. And says no: nothing more.
+        assert!(open.hold(&step("npm test"), "", "ask", ""));
+        // A check of the runtime's own refuses one, and says why.
+        assert!(open.hold(
+            &step("anything"),
+            "use-2",
+            "deny",
+            "the runtime's own check"
+        ));
+        // Asked, and its person says yes: the same step, done.
+        assert!(open.hold(&step("ls"), "", "ask", ""));
+        open.take(step("ls"), "use-3");
+        let now: Vec<(&str, &str, bool)> = open
+            .steps
+            .iter()
+            .map(|step| (step.target.as_str(), step.asked.as_str(), step.unfinished))
+            .collect();
+        assert_eq!(
+            now,
+            [
+                ("npm test", "ask", true),
+                ("rm -rf dist", "deny", true),
+                ("ls", "ask", false),
+                // Nothing came between this one and its running, and
+                // nothing was heard of it: that still shows.
+                ("sleep 900", "allow", true),
+                ("make test", "deny", true),
+            ]
+        );
+        assert_eq!(open.steps[1].output, "the runtime's own check");
+        assert_eq!(open.steps.len(), 5);
+
+        // Only a step the machine allowed, and only one there is: what
+        // the machine refused is not made into something milder, a step
+        // nobody asked about is not made up, and no other word is taken.
+        assert!(!open.hold(&step("make test"), "use-5", "ask", ""));
+        assert!(!open.hold(&step("make test"), "", "ask", ""));
+        assert!(!open.hold(&step("curl example.com"), "", "ask", ""));
+        assert!(!open.hold(&step("sleep 900"), "use-4", "allow", ""));
+        assert!(!open.hold(&step("sleep 900"), "use-4", "", ""));
+        assert_eq!(open.steps[4].asked, "deny");
+        assert_eq!(open.steps[3].asked, "allow");
+        assert_eq!(open.steps.len(), 5);
     }
 
     #[test]

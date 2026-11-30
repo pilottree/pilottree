@@ -180,7 +180,11 @@ what an AI can do whether or not it has been turned:
   its sessions reach, by address and port (`[sessions.network]`); as
   installed it does not, and with port 443 left open — which an AI
   runtime needs for its provider — a session still reaches every web
-  server there is.
+  server there is. The limit is by the session's Linux user and the ids
+  that user may take (`/etc/subuid`): a program that is root's as it
+  starts sends as root. And the rules are kept in the kernel by the
+  helper, which puts them back within half a minute if something else on
+  the machine takes them away — not before.
 
 ### Whoever controls the server
 

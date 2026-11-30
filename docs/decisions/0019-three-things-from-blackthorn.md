@@ -61,7 +61,16 @@ What it is not, and the documents say so:
   sessions reach. Not done.
 - **By user, so not what leaves as someone else**: a program that changes
   user as it starts sends as the user it becomes, and a container started
-  through a socket the session's user can open is not that user's.
+  through a socket the session's user can open is not that user's. The
+  ids a user may take in a namespace of its own are in the rules (see
+  "Found on a second look").
+- **In the kernel, from when the helper starts.** Something else on the
+  machine can take the rules away (`nft flush ruleset`); the helper looks
+  every half minute and puts them back. After a restart of the machine
+  they are there once the helper runs.
+- **Outward only by what is listed, and nothing inward from elsewhere**:
+  an answer to another machine is the session's packet too. What a
+  session serves is reached through the agent, on the machine itself.
 
 Why **Review**: the one part that runs as root now also reads the
 machine's file, runs `nft`, and looks names up. It does these with nothing
@@ -150,26 +159,84 @@ What it is not:
   have users of their own, the agent's files are already out of their
   reach.
 
+## Found on a second look (2026-11-30)
+
+The owner asked for what was left undone and what was wrong. Read again,
+and tried:
+
+- **A session left the list through the ids its user may take.** Most
+  machines give every user they make a range of further ids
+  (`/etc/subuid`), and with `newuidmap` — there wherever containers are
+  run without root — a process becomes one of them in a user namespace
+  of its own making. A socket made there is not the session user's by
+  number, and the rules were by number. Tried in a container: the
+  session's user refused at once, the same user under one of its further
+  ids through. The rules now name those ranges as well, and the same
+  attempt is refused. *(The root helper: it reads `/etc/subuid` too.)*
+- **One name slow to look up took everything else off the list** — the
+  addresses, the sessions' PostgreSQL — until the rules were next
+  written, and each session's start waited for it. What is written as an
+  address is now in the rules whatever becomes of the names, and so is
+  every name found in time.
+- **Rules taken away by something else were not noticed**: sessions
+  reached everything, and the helper went on saying they were limited.
+  It now looks every half minute and puts them back.
+- **With Claude Code, saying no to a tool looked like a tool that
+  vanished.** PilotTree answers nothing where it allows, so Claude
+  Code's own settings may still have its person asked; and of a tool its
+  person says no to, Claude Code says nothing afterwards (its hooks
+  reference, read again: "Permission denials fire PreToolUse but not"
+  the event after a failure). Such a step stood as *allowed · never said
+  done*, and marked the turn. Now its `PermissionRequest` and
+  `PermissionDenied` are listened to — answered with nothing, which
+  decides nothing — and the step says its person was asked, or that the
+  runtime's own check refused it. Two cases it gives no word of at all
+  still look like a tool that vanished: one cancelled while it ran, and
+  one refused by a `deny` rule of the person's own settings. The
+  console's words say so.
+- **A tool refused and then used after all** — asked about again, and
+  allowed — was completed in the refused step's place, where the runtime
+  names no use. No longer.
+- **Pointers that pointed past the plainest cases**: `dd` as the program
+  itself, and something downloaded and handed to a shell without a pipe
+  (`sh -c "$(curl …)"`, `bash <(curl …)`).
+- **The walk-through never showed the new parts of the console.** It now
+  reads a pointer on a waiting approval, and a step that was allowed and
+  never said done on a turn's page; and takes the rules away on its
+  machine and waits for them to be back.
+
 ## Verified, and not
 
-- `make check` passes (118 tests of the API, 138 of the agent's own).
-- `make e2e` passes, 292 checks. Its machine now limits what sessions
-  reach, from the start, and everything it walked through before works
-  under that; on it, the server is reachable for root and for the agent's
-  user, refused at once for each of five session users, and the
-  sessions' PostgreSQL is reachable for them.
+As it stands after the second look:
+
+- `make check` passes (118 tests of the API, 140 of the agent's own).
+- `make e2e` passes, 295 checks. Its machine limits what sessions reach,
+  from the start, and everything it walked through before works under
+  that. On it: the server is reachable for root and for the agent's
+  user, refused at once for each of five session users, and refused for
+  one of them under a further id it may take; the sessions' PostgreSQL is
+  reachable for them; and the rules, taken away, are back within the
+  time the helper looks. In the console: a pointer on a waiting approval,
+  and a step that was allowed and never said done on a turn's page.
 - By hand, in a container made for it: the rules as the helper writes
   them load into a real kernel twice over; the limited user reaches the
   listed port and port 443 and is refused another at once; another user
-  and root are not touched; taking the table away opens it again.
-- 36 of the new rules were broken on purpose, one at a time; a test
-  failed for each. (One did not at first: a test had been lost on the
-  way, and was put back.)
+  and root are not touched; taking the table away opens it again. And
+  the way out through a further id, before the rules named them, and
+  closed after.
+- 62 of the rules were broken on purpose, one at a time — the 36 of the
+  first round again, against the code as it is now, and 26 of the second
+  look; a test failed for each, and none by failing to compile. (In the
+  first round one did not at first: a test had been lost on the way, and
+  was put back.)
 - Not verified: IPv6, beyond the rules loading; a machine without
   containers around it; `nftables` beside a firewall of the machine's own
-  (the table is PilotTree's own and touches no other, but the two were
-  not run together); the real Claude Code and Codex, as ever — that their
-  `tool_use_id` is the same before and after a tool rests on their
+  (the table is PilotTree's own and touches no other; that it is put
+  back when taken away was seen, the two together were not run); that
+  the helper reads `/etc/subuid` and looks for its rules, other than in
+  the walk-through; the real Claude Code and Codex, as ever — that their
+  `tool_use_id` is the same before and after a tool, and what Claude
+  Code says when its person is asked or auto mode refuses, rest on their
   documentation.
 
 ## For an existing installation

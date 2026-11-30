@@ -455,6 +455,10 @@ pub async fn serve(options: Options) -> Result<(), String> {
 
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| error.to_string())?;
+    // The rules are the kernel's, and something else on the machine can
+    // take them away: looked at now and then, and put back.
+    let mut look = tokio::time::interval(crate::network::LOOK_AGAIN);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -464,6 +468,11 @@ pub async fn serve(options: Options) -> Result<(), String> {
                     continue;
                 }
             },
+            _ = look.tick() => {
+                let network = Arc::clone(&options.network);
+                tokio::spawn(async move { network.keep().await });
+                continue;
+            }
             _ = terminate.recv() => return Ok(()),
         };
         let caller = stream.peer_cred().map(|cred| cred.uid()).ok();

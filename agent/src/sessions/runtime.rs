@@ -167,6 +167,18 @@ fn hook(exe: &Path, state: &str) -> String {
 
 struct ClaudeCode;
 
+/// What a tool is about to be used on, from what the runtime hands a
+/// command it runs before the tool: nothing yet of how it went.
+fn claude_about(said: &Value) -> Step {
+    Step {
+        ok: None,
+        exit: None,
+        millis: None,
+        output: String::new(),
+        ..claude_step(said, true)
+    }
+}
+
 /// One use of a tool, from what the runtime hands the command it runs
 /// after one (the hooks reference, "PostToolUse" and "PostToolUseFailure",
 /// read 2026-11-18). Only fields that page documents are relied on: a
@@ -323,15 +335,8 @@ impl Adapter for ClaudeCode {
         if said["hook_event_name"] != "PreToolUse" {
             return None;
         }
-        let step = Step {
-            ok: None,
-            exit: None,
-            millis: None,
-            output: String::new(),
-            ..claude_step(&said, true)
-        };
         let id = said["tool_use_id"].as_str().unwrap_or_default().to_owned();
-        Some((step, id))
+        Some((claude_about(&said), id))
     }
 
     /// The hooks reference, "PreToolUse decision control": `ask` has the
@@ -380,6 +385,20 @@ impl Adapter for ClaudeCode {
     /// a turn is closed when the next instruction comes, or when the
     /// runtime says it waits for input. Only `SessionStart` may name the
     /// model.
+    ///
+    /// Read again 2026-11-30, for a tool PilotTree let it use and that
+    /// did not run all the same. "Permission denials fire `PreToolUse`
+    /// but not" `PostToolUseFailure`, and `PermissionDenied` "doesn't run
+    /// when you deny a permission dialog": of a tool its person says no
+    /// to, nothing is heard after. So `PermissionRequest` — "when Claude
+    /// Code is about to ask you for permission to use a tool", handed
+    /// `tool_name` and `tool_input` "but without `tool_use_id`" — is
+    /// listened to, and answered with nothing, which decides nothing: the
+    /// person is asked as they would have been. And `PermissionDenied`,
+    /// when auto mode's own check refuses a tool, with its `reason`.
+    /// "Cancelling a running tool does not fire" anything either, nor
+    /// does a `deny` rule of the person's own settings: those still look
+    /// like a tool that began and never said it was done.
     fn heard(&self, input: &str) -> Option<Heard> {
         let said: Value = serde_json::from_str(input).ok()?;
         let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
@@ -409,6 +428,27 @@ impl Adapter for ClaudeCode {
                 let step = claude_step(&said, false);
                 let id = text("tool_use_id");
                 (Event::Step { step, id }, Some("running"), false)
+            }
+            "PermissionRequest" => {
+                let event = Event::Held {
+                    step: claude_about(&said),
+                    id: String::new(),
+                    how: "ask".to_owned(),
+                    why: String::new(),
+                };
+                (event, None, false)
+            }
+            "PermissionDenied" => {
+                let event = Event::Held {
+                    step: claude_about(&said),
+                    id: text("tool_use_id"),
+                    how: "deny".to_owned(),
+                    why: format!(
+                        "Refused by the runtime's own check (auto mode): {}",
+                        text("reason")
+                    ),
+                };
+                (event, None, false)
             }
             "Stop" => {
                 let event = Event::Stop {
@@ -493,6 +533,10 @@ impl Adapter for ClaudeCode {
                 "PreToolUse": [{ "matcher": "*", "hooks": [before_tool] }],
                 "PostToolUse": told,
                 "PostToolUseFailure": told,
+                // Listened to, and answered with nothing: what came
+                // between a tool PilotTree allowed and its running.
+                "PermissionRequest": told,
+                "PermissionDenied": told,
                 "Stop": told,
                 "StopFailure": told,
                 "SessionEnd": told,
@@ -1108,6 +1152,8 @@ mod tests {
             "UserPromptSubmit",
             "PostToolUse",
             "PostToolUseFailure",
+            "PermissionRequest",
+            "PermissionDenied",
             "Stop",
             "StopFailure",
             "SessionEnd",
@@ -1216,6 +1262,37 @@ mod tests {
             panic!("a step")
         };
         assert_eq!(id, "toolu_01");
+        // Its own settings have its person asked about a tool PilotTree
+        // let it use: said, with no name for the use, and nothing of how
+        // the session is doing — the runtime says that itself.
+        let npm_test = Step {
+            kind: "command".to_owned(),
+            tool: "Bash".to_owned(),
+            target: "npm test".to_owned(),
+            ..Step::default()
+        };
+        let asking = r#"{"cwd":"/home/pt-alice/x","hook_event_name":"PermissionRequest","tool_name":"Bash",
+            "tool_input":{"command":"npm test","description":"Run test suite"},"permission_suggestions":[]}"#;
+        assert_eq!(adapter.tool_about(asking), None);
+        let heard = adapter.heard(asking).unwrap();
+        assert_eq!((heard.state, heard.wait), (None, false));
+        let Event::Held { step, id, how, why } = heard.event else {
+            panic!("held")
+        };
+        assert_eq!(step, npm_test);
+        assert_eq!((id.as_str(), how.as_str(), why.as_str()), ("", "ask", ""));
+        // A check of its own refuses one: which, and why.
+        let refused = r#"{"cwd":"/home/pt-alice/x","hook_event_name":"PermissionDenied","tool_name":"Bash",
+            "tool_input":{"command":"npm test"},"tool_use_id":"toolu_01","reason":"[Irreversible Local Destruction]"}"#;
+        let Event::Held { step, id, how, why } = adapter.heard(refused).unwrap().event else {
+            panic!("held")
+        };
+        assert_eq!(step, npm_test);
+        assert_eq!((id.as_str(), how.as_str()), ("toolu_01", "deny"));
+        assert!(
+            why.ends_with("(auto mode): [Irreversible Local Destruction]"),
+            "{why}"
+        );
         assert_eq!(adapter.tool_asked("not json"), None);
         assert_eq!(adapter.tool_asked("{}"), None);
 
