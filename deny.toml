@@ -16,6 +16,14 @@ ignore = [
     # age's newer kinds of recipient; backups here are encrypted to a
     # passphrase (scrypt) or to X25519 keys, which do not touch it.
     { id = "RUSTSEC-2026-0387", reason = "P-256 code of age that backups never call (scrypt and X25519 recipients only)" },
+    # `curve25519-dalek`: wrong results from its AVX-512 code. The copy that
+    # checks signatures (through `ed25519-dalek`) is at 5.1.0, which has the
+    # fix. The other is 4.1.3, through `snow` (the channel between an agent
+    # and its server) and `age` (backups): cargo finds no 4.x with the fix;
+    # that version has the AVX-512 code only when built with a nightly
+    # compiler, which nothing here is; and both use it for X25519 alone,
+    # which the advisory says is not affected.
+    { id = "RUSTSEC-2026-0620", reason = "what remains is the 4.1.3 copy (snow, age): no AVX-512 code on a stable compiler, and X25519 only" },
 ]
 
 [licenses]
