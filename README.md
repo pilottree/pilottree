@@ -79,8 +79,12 @@ agent on each machine — which starts by only reporting, and does more
 only where that machine's own configuration says so.
 
 Releases are signed. The key's public half is
-[`deploy/release/release-key.pub`](deploy/release/); `install.sh` checks
-every release against it, and [`docs/RELEASING.md`](docs/RELEASING.md)
+
+    yJfK2IdWMGHZHAya4TRDXe51ZWMutjXAJHjjtV4PjKc
+
+(the same as in [`deploy/release/release-key.pub`](deploy/release/), and
+what `pt-agent status` prints); `install.sh` checks every release against
+it, and [`docs/RELEASING.md`](docs/RELEASING.md)
 says how to check one by hand. The script carries the key it checks
 with: if you doubt where your copy came from, compare that key with the
 one in this repository.

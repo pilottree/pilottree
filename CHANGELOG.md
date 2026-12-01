@@ -5,7 +5,7 @@ it asks of them. Before 1.0 the API, the protocol between servers and
 agents and the format of extension modules may change between releases;
 when one does, it is said here under **Upgrading**.
 
-## 0.1.0 — not released yet
+## 0.1.0 — 2026-12-01
 
 The first release. Everything the design's ten milestones describe
 (`docs/SPEC.md` §13), built and walked through end to end — with
