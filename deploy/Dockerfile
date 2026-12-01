@@ -17,14 +17,14 @@
 # <name>:<tag>` says what a tag points at now; move them on purpose, and
 # say so in the changelog.
 
-FROM --platform=$BUILDPLATFORM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS web
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
 # How many compile jobs to run at once; lower it on a small machine.
 ARG CARGO_BUILD_JOBS=4
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
@@ -90,7 +90,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && if [ "$image_cpu" = "$(uname -m)" ]; then test "$(/out/pt-agent version | cut -d' ' -f2)" = "$(cat "/agents/$kind/version")"; fi
 # The tool a release is signed and listed with (release/), for the machine
 # doing the building: deploy/release/build.sh runs it.
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS release-tool-build
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS release-tool-build
 ARG CARGO_BUILD_JOBS=4
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
@@ -104,7 +104,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p pilottree-release \
  && cp target/release/pt-release /pt-release
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS release-tool
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS release-tool
 COPY --from=release-tool-build /pt-release /usr/local/bin/pt-release
 ENTRYPOINT ["pt-release"]
 
@@ -115,7 +115,7 @@ ENTRYPOINT ["pt-release"]
 # reaches this one step as a secret and is in no layer. (The step is run
 # again whenever the public half changes, so that a build without the key
 # is never taken for one with it.)
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS signed
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS signed
 ARG PILOTTREE_RELEASE_SIGNER=
 COPY --from=release-tool-build /pt-release /usr/local/bin/pt-release
 COPY --from=build /agents /agents
@@ -169,7 +169,7 @@ CMD ["run"]
 # The stand-in machine of the demonstration: an agent with what sessions
 # need (tmux, git), a repository to work on, and nothing real. See
 # deploy/demo.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS demo
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS demo
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tmux git ca-certificates curl procps \
  && rm -rf /var/lib/apt/lists/* \
@@ -188,7 +188,7 @@ ENTRYPOINT ["/demo/start.sh"]
 # The account the server runs as, made where the making can be run: the
 # server's image is then put together for either kind of machine without
 # running anything in it.
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS account
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS account
 RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin pilottree \
  && mkdir -p /made/etc /made/data /made/backups \
  && cp -p /etc/passwd /etc/group /etc/shadow /made/etc/ \
@@ -196,7 +196,7 @@ RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin pilo
 
 # The server: the `pt` binary, the built web console, and the agent programs
 # it hands out.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 COPY --from=account /made/ /
 COPY --from=build /out/pt /usr/local/bin/pt
 COPY --from=signed /agents /app/agents
