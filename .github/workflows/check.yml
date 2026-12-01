@@ -21,6 +21,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # The tools container asks for four processors unless told otherwise
+      # (deploy/dev/compose.yml), and Docker refuses to start one that asks
+      # for more than the machine has: a runner may have two.
+      - name: No more processors than this runner has
+        run: |
+          have=$(nproc)
+          [ "$have" -le 4 ] || have=4
+          echo "TOOLS_CPUS=$have" >> "$GITHUB_ENV"
       - name: Build the tools image
         run: make tools
       - name: make check
