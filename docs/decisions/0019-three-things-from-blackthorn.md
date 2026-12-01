@@ -1,6 +1,6 @@
 # 0019 — Three things from blackthorn: what a session reaches, what an approval points at, what is kept before a tool runs
 
-2026-11-28 · made after M9 · asked for by the owner ("all three") · not yet confirmed by the owner
+2026-11-28 · made after M9 · asked for by the owner ("all three") · confirmed by the owner 2026-12-01
 
 Decision 0018 held the Claude Code adapter against blackthorn, the owner's
 other program, and named three things it does that PilotTree did not. Each
