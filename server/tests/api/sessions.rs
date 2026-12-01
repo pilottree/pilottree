@@ -1320,6 +1320,130 @@ async fn a_node_says_what_its_sessions_are_given_and_the_home_page_what_waits() 
 }
 
 #[tokio::test]
+async fn a_runtime_that_waits_for_a_sign_in_shows_its_page_to_its_own_person_and_it_is_kept_nowhere()
+ {
+    use pilottree_agent::sessions::launch::FAKE_SIGN_IN_CODE;
+    use pilottree_agent::sessions::runtime::{FAKE_SIGN_IN_AT, fake_sign_in};
+    use pilottree_proto::message::{Down, Up, UpdateMode};
+    use pilottree_proto::session::{SessionStatus, SignIn};
+
+    let app = TestApp::new().await;
+    let (url, mut owner, olivia, repository, machine) = workshop(&app).await;
+    let (mut dana, _) = developer(&app, &mut owner, &olivia, "dana", repository, &machine).await;
+    // The stand-in asks its person to sign in first, as a real runtime
+    // does on a machine they have never signed in on.
+    let home = machine.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (wanted, done) = fake_sign_in(&home);
+    std::fs::write(&wanted, b"").unwrap();
+
+    let session = id(&start_session(&mut owner, repository, &machine, "work", "fake").await["id"]);
+    let path = format!("/api/v1/sessions/{session}");
+    let shown = eventually(&mut owner, &path, |reply| {
+        reply["sign_in"]["link"]
+            .as_str()
+            .is_some_and(|link| link.starts_with(FAKE_SIGN_IN_AT))
+    })
+    .await;
+    // Waiting for its person, as far as anything that is kept goes.
+    assert_eq!(shown["state"], "idle");
+    assert_eq!(shown["sign_in"]["code"], "");
+    let home_page = owner.get("/api/v1/me/home").await.ok();
+    assert_eq!(home_page["sessions"][0]["needs_me"], true);
+
+    // Someone else who may look at the session is not sent to sign in to
+    // its runtime; nor is its person through the list of a node's sessions
+    // any less than on its own page.
+    let seen = dana.get(&path).await.ok();
+    assert_eq!(seen["state"], "idle");
+    assert!(seen["sign_in"].is_null(), "{seen}");
+    // Nor a script holding a token of its person's: it is the person who
+    // signs in, at the console.
+    let token = owner
+        .post("/api/v1/me/tokens", json!({ "name": "script" }))
+        .await
+        .ok();
+    let mut script = app.visitor();
+    script.bearer = Some(token["token"].as_str().unwrap().to_owned());
+    let seen = script.get(&path).await.ok();
+    assert_eq!(seen["id"], session.to_string());
+    assert!(seen["sign_in"].is_null(), "{seen}");
+    let listed = owner.get("/api/v1/sessions").await.ok();
+    assert!(listed.to_string().contains(FAKE_SIGN_IN_AT), "{listed}");
+    let listed = dana.get("/api/v1/sessions").await.ok();
+    assert!(
+        listed.to_string().contains(&session.to_string()),
+        "{listed}"
+    );
+    assert!(!listed.to_string().contains("sign-in.invalid"), "{listed}");
+
+    // Neither the page nor anything else of it is in the database: not
+    // with the session, not in the record of what happened.
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM session s WHERE row_to_json(s)::text LIKE '%sign-in.invalid%')
+              + (SELECT count(*) FROM event e WHERE row_to_json(e)::text LIKE '%sign-in.invalid%')",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 0);
+
+    // Another machine's agent says this session waits for a sign-in
+    // somewhere else: not its session to speak of.
+    let (_, _, _, mut intruder) =
+        crate::agents::enrolled(&app, &url, &mut owner, &olivia, "other", UpdateMode::Off).await;
+    intruder
+        .send(&Up::SessionReport {
+            sessions: vec![SessionStatus {
+                id: session,
+                attempt: 1,
+                state: "sign_in".to_owned(),
+                sign_in: Some(SignIn {
+                    link: "https://sign-in.invalid.example.org/oauth".to_owned(),
+                    code: String::new(),
+                }),
+                ..SessionStatus::default()
+            }],
+        })
+        .await
+        .unwrap();
+    // (Heard, once the next thing it says has been answered: a terminal
+    // it was never asked to open, which it is told to close.)
+    intruder
+        .send(&Up::TermOutput {
+            term: Uuid::new_v4(),
+            data: "aGk=".to_owned(),
+        })
+        .await
+        .unwrap();
+    loop {
+        if let Down::TermClose { .. } = crate::agents::next(&mut intruder).await {
+            break;
+        }
+    }
+    let shown = owner.get(&path).await.ok();
+    assert!(
+        shown["sign_in"]["link"]
+            .as_str()
+            .unwrap()
+            .starts_with(FAKE_SIGN_IN_AT),
+        "{shown}"
+    );
+
+    // The code is typed at the session's own terminal — which is what the
+    // console's field for it does. Then the runtime starts, and nothing
+    // of the sign-in is shown any more.
+    let mut screen = terminal(&url, &owner, session, "write").await;
+    screen.shows("Paste code here if prompted").await;
+    assert!(!screen.seen.contains("stand-in runtime"));
+    screen.type_in(&format!("{FAKE_SIGN_IN_CODE}\r")).await;
+    screen.shows("stand-in runtime").await;
+    let shown = eventually(&mut owner, &path, |reply| reply["sign_in"].is_null()).await;
+    assert_eq!(shown["state"], "idle");
+    assert!(done.exists());
+}
+
+#[tokio::test]
 async fn a_machine_speaks_only_of_its_own_sessions() {
     use pilottree_proto::message::{Down, Up, UpdateMode};
     use pilottree_proto::session::SessionStatus;

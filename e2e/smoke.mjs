@@ -1651,6 +1651,24 @@ try {
     const id = readFileSync("out/codex-session.txt", "utf8").trim();
     await pam.goto(`${base}/session/${id}`);
     await pam.getByRole("button", { name: "Start", exact: true }).click();
+
+    console.log("not signed in yet: the session's page says where to sign in, and what to enter there");
+    const signIn = pam.getByTestId("sign-in");
+    await signIn.getByTestId("sign-in-link").waitFor({ timeout: 120000 });
+    expect((await signIn.locator("h2").innerText()) === "Sign in to Codex", "the session's page says its runtime waits for pam to sign in");
+    expect((await signIn.getByTestId("sign-in-link").getAttribute("href")) === "https://auth.openai.com/codex/device",
+      "with the page to open, at the runtime's own provider, as the runtime printed it");
+    expect((await signIn.getByTestId("sign-in-link").innerText()).includes("auth.openai.com"), "and the link says where it leads");
+    await signIn.getByTestId("sign-in-code").getByText("AB12-CD345", { exact: true }).waitFor({ timeout: 30000 });
+    expect((await signIn.locator("label.field").count()) === 0, "this runtime gives a code to enter on its page, and asks for none back");
+    await pam.locator("h1 .badge", { hasText: "waiting for you to sign in" }).waitFor({ timeout: 30000 });
+    await terminalShows(pam, "https://auth.openai.com/codex/device");
+    expect(true, "the same sign-in is in the session's terminal: the page shows what the runtime printed there");
+    await pam.screenshot({ path: "out/54-sign-in-device.png", fullPage: true });
+    // (The stand-in has no page: Enter at its terminal is the code entered there.)
+    await typeIn(pam, "");
+    await signIn.waitFor({ state: "detached", timeout: 60000 });
+    expect(true, "signed in, the runtime starts and nothing of the sign-in is shown any more");
     await terminalShows(pam, "Codex stand-in — sandbox read-only, approvals on-request", 120000);
     await terminalShows(pam, "told at the start:");
     await pam.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 60000 });
@@ -1702,7 +1720,57 @@ try {
     await policy("Full");
     await owner.locator("dialog[open]").getByRole("button", { name: "Yes, allow it" }).click();
     await confirmIfAsked(owner, secret, owner.getByText("An AI may do what its owner may do, directly."));
+
+    console.log("the machine's page says which runtimes it keeps for its sessions, and how the others get there");
+    await owner.goto(`${base}/tree`);
+    await owner.locator(".tree").getByText("dev-1").click();
+    await owner.getByRole("link", { name: "Machine", exact: true }).click();
+    const runtimes = owner.getByTestId("machine-runtimes");
+    await runtimes.getByText("Codex: this machine keeps a copy for every session (codex-cli 0.0.0-standin).").waitFor({ timeout: 60000 });
+    const kept = await runtimes.innerText();
+    expect(kept.includes("Claude Code: this machine keeps no copy") && kept.includes("sudo pt-agent runtime install claude-code"),
+      "the one it keeps with its version, the one it does not with the command whoever looks after the machine runs");
+    expect(!kept.includes("Shell") && !kept.includes("Stand-in"), "and nothing about kinds that are not programs to be fetched");
+    await owner.screenshot({ path: "out/54-machine-runtimes.png", fullPage: true });
     await keepOwner();
+
+    console.log("a runtime that wants a code from its page: typed in from the session's page");
+    await pam.goto(`${base}/tree`);
+    await openNode(pam, /app$/, "Sessions");
+    await pam.getByRole("button", { name: "New session" }).click();
+    const dialog = pam.locator("dialog[open]");
+    await field(dialog, "Name").fill("pam signs in");
+    await field(dialog, "AI runtime").selectOption({ label: "Stand-in runtime (no AI)" });
+    await dialog.getByRole("button", { name: "Start" }).click();
+    await pam.waitForURL(/\/session\//, { timeout: 30000 });
+    const asked = pam.getByTestId("sign-in");
+    await asked.getByTestId("sign-in-link").waitFor({ timeout: 120000 });
+    const href = await asked.getByTestId("sign-in-link").getAttribute("href");
+    expect(href.startsWith("https://sign-in.invalid/oauth/authorize?"), "the page to open is the one the runtime printed");
+    expect((await asked.getByTestId("sign-in-code").count()) === 0, "this one gives no code to enter there");
+    await terminalShows(pam, "Paste code here if prompted");
+    expect(!(await terminalText(pam)).includes("stand-in runtime"), "the runtime itself is not started before its person has signed in");
+    const code = field(asked, "The code the page gives you");
+    await code.fill("https://evil.example/oauth/authorize?not-the-code");
+    await asked.getByRole("button", { name: "Send" }).click();
+    await terminalShows(pam, "That doesn't look like the full code");
+    await asked.getByText("Typed in. The terminal below says whether it was taken.").waitFor();
+    // (Longer than the machine takes to read the screen again.)
+    await pam.waitForTimeout(6000);
+    expect((await asked.getByTestId("sign-in-link").getAttribute("href")) === href,
+      "a code that was not it — a link to somewhere else — changes nothing: still waiting, still the runtime's own page");
+    await pam.screenshot({ path: "out/54-sign-in-code.png", fullPage: true });
+    await code.fill("fake-code#from-the-page");
+    await asked.getByRole("button", { name: "Send" }).click();
+    await asked.waitFor({ state: "detached", timeout: 60000 });
+    await terminalShows(pam, "stand-in runtime");
+    await pam.locator("h1 .badge", { hasText: "waiting for input" }).waitFor({ timeout: 30000 });
+    expect(true, "the code typed into the page's field reached the runtime through the session's terminal, and the runtime started");
+    // (Stopped again: a person has only so many sessions running at once,
+    // and the steps that follow start more of pam's.)
+    await pam.getByRole("button", { name: "Stop", exact: true }).click();
+    await pam.locator("dialog[open]").getByRole("button", { name: "Stop", exact: true }).click();
+    await pam.locator("h1 .badge", { hasText: "stopped" }).waitFor({ timeout: 30000 });
     expect(errors.length === 0, `no page error: ${errors.join("; ")}`);
     await save();
   } else if (phase === "batch") {

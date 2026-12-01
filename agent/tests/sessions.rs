@@ -103,6 +103,109 @@ async fn a_session_runs_takes_what_is_typed_and_keeps_its_secrets_off_the_screen
 }
 
 #[tokio::test]
+async fn a_runtime_that_is_not_signed_in_has_its_person_sign_in_and_the_page_is_passed_on() {
+    use pilottree_agent::sessions::launch::FAKE_SIGN_IN_CODE;
+    use pilottree_agent::sessions::runtime::{FAKE_SIGN_IN_AT, fake_sign_in};
+
+    let mut machine = Machine::new();
+    machine.connect().await;
+    // The stand-in is told to ask, as a real runtime does on a machine
+    // its person has never signed in on.
+    let (wanted, done) = fake_sign_in(&machine.home());
+    std::fs::create_dir_all(machine.home()).unwrap();
+    std::fs::write(&wanted, b"").unwrap();
+    let spec = machine.spec("alice");
+    let id = spec.id;
+    machine.tell(Command::Sessions(vec![spec.clone()])).await;
+
+    machine.in_state(id, "sign_in").await;
+    let waiting_since = std::time::Instant::now();
+    let passed_on = |machine: &Machine| {
+        machine
+            .state(id)
+            .is_some_and(|status| status.sign_in.is_some())
+    };
+    machine
+        .until("the page to sign in on is passed on", passed_on)
+        .await;
+    // At once — as the session says it waits, not when the agent next
+    // looks its sessions over.
+    assert!(
+        waiting_since.elapsed() < Duration::from_secs(6),
+        "the page came {:?} after the session said it waits",
+        waiting_since.elapsed()
+    );
+    let shown = machine.state(id).unwrap().sign_in.clone().unwrap();
+    assert!(shown.link.starts_with(FAKE_SIGN_IN_AT), "{shown:?}");
+    assert!(shown.link.contains("oauth/authorize"), "{shown:?}");
+    // The whole of it, though it is longer than the session's terminal is
+    // wide and the terminal broke it over two lines.
+    assert!(
+        shown.link.len() > 250 && shown.link.ends_with("&end=1"),
+        "{shown:?}"
+    );
+    assert_eq!(shown.code, "");
+
+    // The agent is started again while the session waits: it still
+    // waits, and the page is passed on again — it was kept nowhere.
+    machine.halt();
+    machine.boot();
+    machine.connect().await;
+    machine
+        .until("the page is passed on again", passed_on)
+        .await;
+    let status = machine.state(id).unwrap().clone();
+    assert_eq!(status.state, "sign_in");
+    assert_eq!(status.sign_in, Some(shown.clone()));
+
+    // It is the session's own terminal the runtime asks at: the runtime
+    // itself has not been started yet.
+    let term = machine.open(id, true).await;
+    machine.shows(term, "Paste code here if prompted").await;
+    assert!(!machine.screen(term).contains("stand-in runtime"));
+    // A code that is not the one, with a link in it to somewhere else:
+    // still waiting, and still the same page.
+    machine
+        .type_in(term, "https://claude.ai/oauth/authorize?not-this-one\n")
+        .await;
+    machine.shows(term, "full code").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = machine.in_state(id, "sign_in").await;
+    assert_eq!(status.sign_in, Some(shown));
+    assert!(!done.exists());
+
+    // The code: the runtime starts, and nothing of the sign-in is passed
+    // on any more.
+    machine
+        .type_in(term, &format!("{FAKE_SIGN_IN_CODE}\n"))
+        .await;
+    machine.in_state(id, "idle").await;
+    machine.shows(term, "stand-in runtime").await;
+    machine
+        .until("the sign-in is over for the server too", |machine| {
+            machine
+                .state(id)
+                .is_some_and(|status| status.sign_in.is_none())
+        })
+        .await;
+    assert!(done.exists());
+    // Neither the page nor the code is anywhere the agent keeps things.
+    let kept = std::fs::read_to_string(machine.paths.state.join("sessions.json")).unwrap();
+    assert!(!kept.contains("sign-in.invalid"), "{kept}");
+    assert!(!kept.contains("fake-code"), "{kept}");
+
+    // Signed in now: the next session of the same person is not asked.
+    let next = machine.spec("alice-again");
+    let next_id = next.id;
+    machine.tell(Command::Sessions(vec![spec, next])).await;
+    machine.in_state(next_id, "idle").await;
+    let term = machine.open(next_id, true).await;
+    machine.shows(term, "stand-in runtime").await;
+    assert!(!machine.screen(term).contains("Paste code"));
+    assert_eq!(machine.state(next_id).unwrap().sign_in, None);
+}
+
+#[tokio::test]
 async fn sessions_come_back_after_a_restart_with_their_conversation_and_without_the_server() {
     let mut machine = Machine::new();
     machine.connect().await;

@@ -421,6 +421,12 @@ pub fn uninstall(purge: bool, root: Option<&Path>) -> Result<Vec<String>, String
         if user_exists && run("userdel", &[USER]).is_ok() {
             done.push(format!("removed the user {USER}"));
         }
+        if root.is_none() && std::fs::remove_dir_all(crate::runtimes::DIR).is_ok() {
+            done.push(format!(
+                "removed {} (the AI runtimes this machine kept for sessions)",
+                crate::runtimes::DIR
+            ));
+        }
     } else {
         done.push("left in place — remove them yourself, or run again with --purge:".to_owned());
         if layout.state.exists() {
@@ -434,6 +440,12 @@ pub fn uninstall(purge: bool, root: Option<&Path>) -> Result<Vec<String>, String
         }
         if user_exists {
             done.push(format!("  the user {USER}"));
+        }
+        if root.is_none() && Path::new(crate::runtimes::DIR).exists() {
+            done.push(format!(
+                "  {} (the AI runtimes this machine kept for sessions)",
+                crate::runtimes::DIR
+            ));
         }
     }
     // People's work is never removed by a program: not even with --purge.

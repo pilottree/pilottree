@@ -26,6 +26,12 @@ pt-agent — PilotTree's agent
   pt-agent resume                          Lift that stop
   pt-agent helper --socket PATH            The privileged helper sessions need (root;
                                            started by its own service)
+  pt-agent runtime install KIND [--from FILE]
+                                           Put a copy of an AI runtime (claude-code,
+                                           codex) on this machine for every session,
+                                           or a newer one in its place (root): what
+                                           its maker's installer fetches, or FILE
+  pt-agent runtime list                    The copies this machine keeps
   pt-agent runtime-hooks KIND              Print the file that sets up a kind of AI
                                            runtime for the whole machine, where that
                                            is how it is set up (codex), and say
@@ -290,6 +296,39 @@ async fn command(args: &[String]) -> Result<ExitCode, String> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Some("runtime") => match args.get(1).map(String::as_str) {
+            Some("install") => {
+                let Some(kind) = args.get(2).filter(|kind| !kind.starts_with('-')) else {
+                    return Err(
+                        "runtime install needs the kind of runtime: claude-code or codex"
+                            .to_owned(),
+                    );
+                };
+                let from = option(args, "--from").map(PathBuf::from);
+                for line in pilottree_agent::runtimes::install(kind, from.as_deref())? {
+                    println!("{line}");
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            Some("list") | None => {
+                let dir = std::path::Path::new(pilottree_agent::runtimes::DIR);
+                for (kind, version) in pilottree_agent::runtimes::list(dir) {
+                    let version = if version.is_empty() {
+                        format!(
+                            "not on this machine (sudo pt-agent runtime install {})",
+                            kind.key
+                        )
+                    } else {
+                        version
+                    };
+                    println!("{:<12} {version}", kind.key);
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            Some(other) => Err(format!(
+                "runtime {other}: there is `runtime install KIND [--from FILE]` and `runtime list`"
+            )),
+        },
         Some("uninstall") => {
             let root = option(args, "--root").map(PathBuf::from);
             for line in install::uninstall(flag(args, "--purge"), root.as_deref())? {
@@ -351,6 +390,15 @@ fn inside_a_session(args: &[String]) -> Option<ExitCode> {
         Some("fake-runtime") => {
             launch::fake_runtime(args.get(1).map_or("conversation", String::as_str));
             Some(ExitCode::SUCCESS)
+        }
+        // The stand-in's own "are you signed in" and "sign in".
+        Some("fake-sign-in") => {
+            let signed_in = launch::fake_sign_in(args.get(1).map_or("status", String::as_str));
+            Some(if signed_in {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         _ => None,
     }

@@ -20,7 +20,7 @@ export interface Agent {
     modules?: string[];
     updates?: "off" | "auto";
     /** What the machine allows of sessions, when it hosts them. */
-    sessions?: { isolation: string; runtimes: { key: string; name: string }[]; database: boolean; secret_backends: string[]; limited: boolean };
+    sessions?: { isolation: string; runtimes: { key: string; name: string; machine?: string }[]; database: boolean; secret_backends: string[]; limited: boolean };
     /** What the machine allows of operations, when it takes any. */
     exec?: { capabilities: string[]; ai: string; managers: string[]; programs_listed: boolean };
     /** What the machine allows of people's own browsers, when it runs any. */
@@ -93,6 +93,9 @@ interface NodeAgent {
 }
 
 /** `12.3 GB`: sizes as people say them. */
+/** The kinds of AI runtime a machine can keep a copy of for everyone's sessions. */
+const KEPT_BY_A_MACHINE = ["claude-code", "codex"];
+
 export function bytes(value: number): string {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let size = value;
@@ -200,6 +203,23 @@ export function AgentTab({ node, onChanged }: { node: { id: string; name?: strin
                 : agent.limits.sessions.isolation === "users"
                   ? t("agent.sessionsUsers", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })
                   : t("agent.sessionsShared", { runtimes: agent.limits.sessions.runtimes.map((runtime) => runtime.name).join(", ") })}
+              {agent.limits.sessions && (
+                <ul className="plain" data-testid="machine-runtimes">
+                  {agent.limits.sessions.runtimes
+                    .filter((runtime) => KEPT_BY_A_MACHINE.includes(runtime.key))
+                    .map((runtime) => (
+                      <li key={runtime.key}>
+                        {runtime.machine ? (
+                          t("agent.runtimeKept", { name: runtime.name, version: runtime.machine })
+                        ) : (
+                          <>
+                            {t("agent.runtimeNotKept", { name: runtime.name })} <code>sudo pt-agent runtime install {runtime.key}</code>
+                          </>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              )}
             </dd>
             <dt>{t("agent.operations")}</dt>
             <dd>

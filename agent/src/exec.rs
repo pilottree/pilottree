@@ -229,8 +229,13 @@ pub enum As<'a> {
 #[must_use]
 pub fn base_env(user: &UserInfo) -> BTreeMap<String, String> {
     let home = user.home.to_string_lossy().into_owned();
-    let path =
-        format!("{home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    // A person's own programs first; then the runtimes the machine keeps
+    // for everyone's sessions (`pt-agent runtime install`), which only
+    // root can change; then the system's.
+    let path = format!(
+        "{home}/.local/bin:{}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        crate::runtimes::DIR
+    );
     let lang = std::env::var("LANG")
         .ok()
         .filter(|lang| !lang.is_empty())
@@ -490,11 +495,9 @@ mod tests {
         for given in ["HOME=/home/pt-alice", "USER=pt-alice", "TERM=xterm"] {
             assert!(after.contains(&given.to_owned()), "{given} in {argv:?}");
         }
-        assert!(
-            after
-                .iter()
-                .any(|one| one.starts_with("PATH=/home/pt-alice/.local/bin:"))
-        );
+        assert!(after.iter().any(|one| one.starts_with(
+            "PATH=/home/pt-alice/.local/bin:/opt/pilottree-runtimes/bin:/usr/local/sbin:"
+        )));
         let tail = &argv[argv.len() - 6..];
         assert!(tail[0].ends_with("/sh"), "{argv:?}");
         assert_eq!(tail[1..], ["-c", "exec \"$@\"", "sh", "tmux", "ls"]);

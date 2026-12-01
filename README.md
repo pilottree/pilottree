@@ -133,7 +133,9 @@ materials).
 
 PilotTree is not affiliated with Anthropic, OpenAI, Radicle or any other
 company or project it works with or is named like. It ships no AI tool
-and signs in to none: you install your own and sign in to it yourself.
+and signs in to none: a machine fetches one from its maker only when
+whoever looks after it says so, and each person signs in to it as
+themselves.
 
 It lets an AI act on real machines. The licence says there is no
 warranty; this says it again in plain words: **what an AI does through

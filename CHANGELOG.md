@@ -5,6 +5,33 @@ it asks of them. Before 1.0 the API, the protocol between servers and
 agents and the format of extension modules may change between releases;
 when one does, it is said here under **Upgrading**.
 
+## 0.2.0 — not released yet
+
+- **A machine keeps the AI runtimes its sessions use**: `sudo pt-agent
+  runtime install claude-code` (or `codex`) puts one copy there for
+  everyone's sessions, from its maker's installer or from a file; the
+  machine's page says which it keeps. Nobody has to install one in a
+  session of their own first.
+- **Signing in from the session's page**: a runtime that is not signed in
+  for its person asks before it starts, and the page shows where to sign
+  in and takes the code — the same sign-in as in the session's terminal.
+  Each person still signs in as themselves; nothing of it is kept.
+- The library the agents' channel is made with is updated
+  (RUSTSEC-2026-0626). 0.1.0 is not open to what the advisory describes,
+  as far as reading its two callers shows: neither side tries a failed
+  handshake again.
+
+### Upgrading
+
+- Nothing has to change. To use the first, update a machine's agent and
+  run the command there once for each kind of runtime; people who
+  installed their own copy keep using it.
+- **The protocol** has two additions (`SessionStatus.sign_in`,
+  `Runtime.machine`). An older server shows a session that waits for a
+  sign-in as "starting"; an older agent says nothing of either.
+- A session's `PATH` now has `/opt/pilottree-runtimes/bin` after
+  `~/.local/bin`.
+
 ## 0.1.0 — 2026-12-01
 
 The first release. Everything the design's ten milestones describe

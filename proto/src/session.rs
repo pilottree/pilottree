@@ -163,6 +163,45 @@ pub struct SessionStatus {
     pub dirty: Option<bool>,
     /// Whether the machine's limits on processor and memory are in force.
     pub limited: bool,
+    /// The runtime waits for its person to sign in to it (`state` is
+    /// `sign_in`): what it shows them for that, read off its own screen.
+    /// Shown to the person whose session it is, and kept nowhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
+}
+
+/// What a runtime that is not signed in shows its person. Neither is a
+/// secret by itself — the runtime that printed them holds the rest — and
+/// neither is of any use once the sign-in is over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignIn {
+    /// The page to open, at the runtime's own provider.
+    pub link: String,
+    /// A code to type in on that page, for a runtime that signs in that
+    /// way. Empty for one that wants a code from the page typed into it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+}
+
+/// The longest a sign-in link or code is taken to be.
+pub const MAX_SIGN_IN: usize = 2048;
+
+impl SignIn {
+    /// Whether this is something to show a person: a link to a web page
+    /// over https, and a code with nothing but what codes are made of.
+    #[must_use]
+    pub fn presentable(&self) -> bool {
+        let plain = |text: &str| text.chars().all(|c| c.is_ascii_graphic());
+        self.link.starts_with("https://")
+            && self.link.len() <= MAX_SIGN_IN
+            && plain(&self.link)
+            && self.code.len() <= 64
+            && self
+                .code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }
 }
 
 /// One of the kinds of AI runtime a machine offers.
@@ -171,6 +210,11 @@ pub struct SessionStatus {
 pub struct Runtime {
     pub key: String,
     pub name: String,
+    /// The version of the copy the machine itself keeps for everyone's
+    /// sessions (`pt-agent runtime install`). Empty: it keeps none, and a
+    /// session has the runtime only if its person installed their own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
 }
 
 /// What a machine's own configuration says about sessions on it.
@@ -310,6 +354,43 @@ mod tests {
         assert_eq!(spec.desired, Desired::Unknown);
         assert!(spec.repository.is_none());
         assert!(spec.secrets.is_empty());
+    }
+
+    #[test]
+    fn what_a_runtime_shows_for_signing_in_is_a_link_and_a_code_and_nothing_else() {
+        let shown = |link: &str, code: &str| SignIn {
+            link: link.to_owned(),
+            code: code.to_owned(),
+        };
+        assert!(shown("https://claude.ai/oauth/authorize?abc-DEF_1", "").presentable());
+        assert!(shown("https://auth.openai.com/codex/device", "AB12-CD345").presentable());
+        for (link, code) in [
+            ("http://claude.ai/oauth/authorize", ""),
+            ("javascript:alert(1)", ""),
+            ("", "AB12-CD345"),
+            ("https://example.org/a b", ""),
+            ("https://example.org/\u{1b}[2J", ""),
+            ("https://example.org/", "AB12 CD345"),
+            ("https://example.org/", "<b>"),
+        ] {
+            assert!(!shown(link, code).presentable(), "{link} {code}");
+        }
+        assert!(
+            !shown(
+                &format!("https://example.org/{}", "a".repeat(MAX_SIGN_IN)),
+                ""
+            )
+            .presentable()
+        );
+        // A status from an agent that knows nothing of signing in.
+        let status: SessionStatus = serde_json::from_value(json!({ "state": "idle" })).unwrap();
+        assert_eq!(status.sign_in, None);
+        // And one without it is written as it always was.
+        assert!(!serde_json::to_string(&status).unwrap().contains("sign_in"));
+        let runtime: Runtime =
+            serde_json::from_value(json!({ "key": "shell", "name": "Shell" })).unwrap();
+        assert!(runtime.machine.is_empty());
+        assert!(!serde_json::to_string(&runtime).unwrap().contains("machine"));
     }
 
     #[test]

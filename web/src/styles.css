@@ -709,6 +709,7 @@ textarea {
   color: #1e40af;
 }
 .badge.session-idle,
+.badge.session-sign_in,
 .badge.session-waiting_approval {
   background: #fef3c7;
   color: #92400e;
@@ -1259,4 +1260,17 @@ code.path {
 
 .demo-people li button {
   flex: none;
+}
+
+/* A session whose runtime waits for its person to sign in. */
+.card.sign-in {
+  border-left: 4px solid #d97706;
+}
+.card.sign-in a.button {
+  display: inline-block;
+  text-decoration: none;
+}
+.card.sign-in form.actions {
+  justify-content: flex-start;
+  align-items: flex-end;
 }

@@ -156,6 +156,12 @@ what an AI can do whether or not it has been turned:
   permission.
 - A person's own browser is closed to their sessions' AI until they let
   it in, and asks before it acts where they said to be asked.
+- **A session cannot send its person somewhere to "sign in".** When a
+  runtime waits for its person to sign in, the console shows the page to
+  open — read off the session's screen by the agent. A session can print
+  anything there, and say that it waits; only a link to the runtime's own
+  provider (`claude.ai`, `auth.openai.com`) is passed on, and only to the
+  person whose session it is.
 
 *What is left*, and it is a lot:
 
@@ -202,6 +208,12 @@ the key tickets are signed with. So, on each machine:
 | runs extension modules | ask a module that is there for any of its operations | have a package run that is not signed by a key the machine lists |
 | allows updates | replace the agent with a program **signed by a key the machine trusts** — the release key, for an agent from a release | replace it with a program of their own making, unless the machine was told to take the server's word (`server_key = true`) or the agent was built from source |
 
+A server has no message that puts an AI runtime on a machine or
+replaces one: that is a command someone runs there, as root. And what a
+person types to sign in to a runtime passes through the server as every
+key typed at a session's terminal does — on a machine that hosts
+sessions, whoever controls the server already types into them.
+
 That table is the point of the agent's design: **a machine protects itself
 from its server**, by a file the server cannot change, checks that run on
 the machine (`agent/src/ops.rs`), and a narrow root helper that acts only
@@ -229,6 +241,10 @@ They have that machine — they had it already. Towards the rest:
 - It sees the secrets and conversations of sessions on that machine, and
   the browsers that run there (root, or the container runtime's socket,
   reads their volumes).
+- Root there can replace the copies of AI runtimes the machine keeps for
+  its sessions (`/opt/pilottree-runtimes`), which every session then runs
+  as its own person — and reads what each person signed in to them with,
+  in their homes.
 - Root on the **server's** host reads the database and the keys: it is
   the server.
 
@@ -260,6 +276,12 @@ you would give a shell on that machine.
   vulnerabilities and licences on every change; `unsafe` is forbidden in
   this code. Each release lists what it is made of
   (`pilottree-<version>.cdx.json`).
+- **An AI runtime a machine fetches** (`pt-agent runtime install`) is not
+  PilotTree's and is not checked by it: the maker's installer, from the
+  maker's address over https, run as `nobody`, checks its own download.
+  What it leaves is run by every session on that machine. PilotTree
+  cannot say that it is the program its maker meant; `--from` takes one
+  you have checked yourself.
 
 *What is left*: whoever holds the release key can sign a release, and an
 agent program every machine that trusts the key will run. It is kept off

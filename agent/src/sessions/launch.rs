@@ -30,7 +30,10 @@ pub const ENV_HOOK_SOCKET: &str = "PILOTTREE_HOOK_SOCKET";
 pub const ENV_HOOK_TOKEN: &str = "PILOTTREE_HOOK_TOKEN";
 
 /// The states a runtime may report.
-pub const STATES: [&str; 3] = ["running", "idle", "waiting_approval"];
+pub const STATES: [&str; 4] = ["running", "idle", "waiting_approval", SIGN_IN];
+/// The runtime waits for its person to sign in to it. Said by the
+/// launcher, before the runtime itself is started.
+pub const SIGN_IN: &str = "sign_in";
 
 /// What the launcher is told.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +56,26 @@ pub struct Launch {
     /// machine's own configuration allows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust: Option<Trust>,
+    /// How the runtime is asked whether its person is signed in, and how
+    /// it signs them in: done before it is started, where it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
+    /// The runtime's program as it is found along `PATH`, and what it is
+    /// started with when the one found is the machine's own copy.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub machines_env: BTreeMap<String, String>,
+}
+
+/// The two commands of a runtime that has them: one that succeeds only
+/// when its person is signed in to it, and one that signs them in at the
+/// terminal it is run in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignIn {
+    pub check: Vec<String>,
+    pub login: Vec<String>,
 }
 
 /// Where a runtime keeps that a folder is trusted: in a JSON file of its
@@ -288,12 +311,24 @@ pub fn launch(dir: &Path, shell: bool) -> String {
     let resume =
         !launch.resume.is_empty() && !launch.resume_if.is_empty() && there(&launch.resume_if);
     let argv = if resume {
-        &launch.resume
+        launch.resume.clone()
     } else {
-        &launch.start
+        launch.start.clone()
     };
+    let argv = &argv;
     if argv.is_empty() {
         return "the session has no runtime to start".to_owned();
+    }
+    let mut launch = launch;
+    // The machine's own copy of the runtime, where that is the one this
+    // session finds: started with what such a copy is started with.
+    let kept = crate::runtimes::bin_dir(Path::new(crate::runtimes::DIR));
+    if machines_copy(&launch.program, &launch.env, &kept) {
+        let more = launch.machines_env.clone();
+        launch.env.extend(more);
+    }
+    if let Some(sign_in) = launch.sign_in.clone() {
+        signed_in_first(&sign_in, &launch);
     }
     if let Some(trust) = &launch.trust {
         // One at a time among a person's sessions, which may all start at
@@ -311,21 +346,101 @@ pub fn launch(dir: &Path, shell: bool) -> String {
         }
     }
     let error = command(argv, &launch).exec();
-    // The runtime is not installed for this user, most likely. A shell in
-    // its place lets the person see why and put it right.
+    // The runtime is not on this machine, most likely. A shell in its
+    // place lets the person see why and put it right.
+    println!("PilotTree: {} could not be started: {error}", argv[0]);
+    if let Some(kind) = crate::runtimes::KINDS
+        .iter()
+        .find(|kind| kind.program == launch.program)
+    {
+        println!(
+            "{} is not on this machine. Whoever looks after it puts a copy here for\neveryone's sessions, as root:\n  sudo pt-agent runtime install {}\nOr install one of your own in this shell, as its maker's documentation says.",
+            kind.name, kind.key
+        );
+    }
     println!(
-        "PilotTree: {} could not be started: {error}\nThis is a shell instead. Once that is put right, stop the session and start it again.",
-        argv[0]
+        "This is a shell instead. Once that is put right, stop the session and start it again."
     );
     let error = command(&launch.shell, &launch).exec();
     format!("{}: {error}", launch.shell[0])
+}
+
+/// Where a program is, looked for along the `PATH` a session is given.
+fn found(program: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(PathBuf::from(program));
+    }
+    env.get("PATH")?
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join(program))
+        .find(|path| path.is_file())
+}
+
+/// Whether the program a session finds under this name is the copy the
+/// machine keeps in `kept` — and not its person's own, which comes first.
+fn machines_copy(program: &str, env: &BTreeMap<String, String>, kept: &Path) -> bool {
+    !program.is_empty() && found(program, env).is_some_and(|path| path.starts_with(kept))
+}
+
+/// Has the runtime's person sign in to it before it is started, where the
+/// runtime says they are not: at this terminal — which is the session's,
+/// so also from the session's page, where the agent passes on the page to
+/// open. Whatever comes of it, the runtime is started after: one that is
+/// still not signed in says so in its own way.
+fn signed_in_first(sign_in: &SignIn, launch: &Launch) {
+    if sign_in.check.is_empty() || sign_in.login.is_empty() {
+        return;
+    }
+    let asked = command(&sign_in.check, launch)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    // A runtime that is not there cannot be asked: starting it says so.
+    // (127 and 126: a shell's word for a program it did not find, or
+    // could not run.)
+    let Ok(status) = asked else {
+        return;
+    };
+    if status.success() || matches!(status.code(), Some(126 | 127)) {
+        return;
+    }
+    let from = |name: &str| launch.env.get(name).cloned().unwrap_or_default();
+    let tell = |state: &str| {
+        say(
+            &from(ENV_HOOK_SOCKET),
+            from(ENV_SESSION),
+            from(ENV_HOOK_TOKEN),
+            state,
+        );
+    };
+    println!(
+        "PilotTree: you are not signed in to this session's AI runtime on this machine yet.\nSign in below — the same is on this session's page in PilotTree. It is your own\naccount, and what it signs in with stays in your own home here.\n"
+    );
+    tell(SIGN_IN);
+    let done = command(&sign_in.login, launch).status();
+    if !done.is_ok_and(|status| status.success()) {
+        println!("\nPilotTree: that did not sign you in. The runtime is started all the same.");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    tell("idle");
 }
 
 /// Tells the agent what the runtime is doing. Called by the runtime's
 /// hooks; never fails, so that it can never be in the runtime's way.
 pub fn hook(state: &str) {
     let var = |name: &str| std::env::var(name).unwrap_or_default();
-    let (socket, session, token) = (var(ENV_HOOK_SOCKET), var(ENV_SESSION), var(ENV_HOOK_TOKEN));
+    say(
+        &var(ENV_HOOK_SOCKET),
+        var(ENV_SESSION),
+        var(ENV_HOOK_TOKEN),
+        state,
+    );
+}
+
+/// [`hook`], for whoever knows the session's socket, name and token.
+fn say(socket: &str, session: String, token: String, state: &str) {
     if socket.is_empty() || session.is_empty() || !STATES.contains(&state) {
         return;
     }
@@ -335,7 +450,7 @@ pub fn hook(state: &str) {
         state: state.to_owned(),
         ..Report::default()
     };
-    let Ok(mut stream) = UnixStream::connect(&socket) else {
+    let Ok(mut stream) = UnixStream::connect(socket) else {
         return;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -724,6 +839,47 @@ fn fake_call(what: &str) -> String {
 }
 
 /// Where the stand-in runtime keeps a conversation.
+/// The stand-in's own `auth status` and `auth login`: signed in unless a
+/// file in its person's home says it is to ask — and then until they have
+/// typed the code its page would have given them.
+pub const FAKE_SIGN_IN_CODE: &str = "fake-code#from-the-page";
+
+#[must_use]
+pub fn fake_sign_in(what: &str) -> bool {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let (wanted, done) = super::runtime::fake_sign_in(&home);
+    let signed_in = !wanted.exists() || done.exists();
+    if what != "login" || signed_in {
+        return signed_in;
+    }
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit:\n");
+    println!(
+        "{}oauth/authorize?stand-in=1&state={}&end=1",
+        super::runtime::FAKE_SIGN_IN_AT,
+        // Longer than a terminal is wide, as the real ones have been.
+        "0123456789".repeat(26)
+    );
+    let stdin = std::io::stdin();
+    loop {
+        print!("\nPaste code here if prompted > ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match stdin.lock().read_line(&mut line) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {}
+        }
+        if line.trim() == FAKE_SIGN_IN_CODE {
+            let _ = std::fs::write(&done, b"");
+            println!("Login successful.");
+            return true;
+        }
+        println!(
+            "That doesn't look like the full code. Copy all of it, including the # in the middle."
+        );
+    }
+}
+
 fn fake_log(conversation: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     super::runtime::fake_conversation(&home, conversation)
@@ -1204,6 +1360,139 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // No file: the reason, not a panic.
         assert!(super::launch(&dir, false).contains(LAUNCH_FILE));
+    }
+
+    /// What a session says to the agent, heard here in its place.
+    fn heard(socket: &std::os::unix::net::UnixListener) -> Vec<String> {
+        socket.set_nonblocking(true).unwrap();
+        let mut states = Vec::new();
+        while let Ok((stream, _)) = socket.accept() {
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            let said: Report = serde_json::from_str(&line).unwrap();
+            assert_eq!((said.session.as_str(), said.token.as_str()), ("s-1", "t-1"));
+            states.push(said.state);
+        }
+        states
+    }
+
+    #[test]
+    fn a_runtime_that_is_not_signed_in_signs_its_person_in_before_it_is_started() {
+        let dir = std::env::temp_dir().join(format!("pt-sign-in-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("hooks.sock");
+        let socket = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let launch = Launch {
+            cwd: dir.to_string_lossy().into_owned(),
+            env: [
+                (ENV_HOOK_SOCKET, socket_path.to_string_lossy().into_owned()),
+                (ENV_SESSION, "s-1".to_owned()),
+                (ENV_HOOK_TOKEN, "t-1".to_owned()),
+                ("PATH", "/usr/bin:/bin".to_owned()),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+            ..Launch::default()
+        };
+        let sh = |script: &str| vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
+        let ran = dir.join("signed-in");
+        let login = sh("printf %s \"$PILOTTREE_SESSION\" > signed-in");
+
+        // Signed in already: nothing is asked of anyone, and nothing said.
+        signed_in_first(
+            &SignIn {
+                check: sh("exit 0"),
+                login: login.clone(),
+            },
+            &launch,
+        );
+        assert!(!ran.exists());
+        assert_eq!(heard(&socket), [""; 0]);
+
+        // Not signed in: the agent is told the session waits for that,
+        // the runtime's own sign-in runs with the session's environment,
+        // and then the agent is told it is over.
+        signed_in_first(
+            &SignIn {
+                check: sh("exit 1"),
+                login: login.clone(),
+            },
+            &launch,
+        );
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "s-1");
+        assert_eq!(heard(&socket), [SIGN_IN, "idle"]);
+
+        // A runtime that is not there cannot be asked: its person is not
+        // sent to sign in to nothing.
+        std::fs::remove_file(&ran).unwrap();
+        let missing = vec!["pilottree-no-such-runtime".to_owned(), "auth".to_owned()];
+        signed_in_first(
+            &SignIn {
+                check: missing,
+                login: login.clone(),
+            },
+            &launch,
+        );
+        assert!(!ran.exists());
+        assert_eq!(heard(&socket), [""; 0]);
+        // The same when it is a shell that did not find it.
+        let asked_through_a_shell = SignIn {
+            check: sh("exec pilottree-no-such-runtime auth status"),
+            login: login.clone(),
+        };
+        signed_in_first(&asked_through_a_shell, &launch);
+        assert!(!ran.exists());
+        assert_eq!(heard(&socket), [""; 0]);
+        // Nor one that has no such commands.
+        signed_in_first(&SignIn::default(), &launch);
+        signed_in_first(
+            &SignIn {
+                check: sh("exit 1"),
+                login: Vec::new(),
+            },
+            &launch,
+        );
+        assert_eq!(heard(&socket), [""; 0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_is_looked_for_along_the_path_the_session_is_given() {
+        let dir = std::env::temp_dir().join(format!("pt-found-{}", uuid::Uuid::new_v4()));
+        let (own, machines) = (dir.join("own"), dir.join("machines"));
+        for made in [&own, &machines] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::fs::write(machines.join("claude"), b"#!/bin/sh\n").unwrap();
+        let env = |path: String| -> BTreeMap<String, String> { [("PATH".to_owned(), path)].into() };
+        let path = format!("{}::{}:/usr/bin", own.display(), machines.display());
+        assert_eq!(
+            found("claude", &env(path.clone())),
+            Some(machines.join("claude"))
+        );
+        // It is the machine's copy this session runs, which is started
+        // with what such a copy is started with.
+        assert!(machines_copy("claude", &env(path.clone()), &machines));
+        assert!(!machines_copy("", &env(path.clone()), &machines));
+        assert!(!machines_copy("codex", &env(path.clone()), &machines));
+        // A person's own copy comes first — and is theirs to look after.
+        std::fs::write(own.join("claude"), b"#!/bin/sh\n").unwrap();
+        assert!(!machines_copy("claude", &env(path.clone()), &machines));
+        assert_eq!(
+            found("claude", &env(path.clone())),
+            Some(own.join("claude"))
+        );
+        // A directory of that name is not a program.
+        std::fs::create_dir(own.join("codex")).unwrap();
+        assert_eq!(found("codex", &env(path)), None);
+        assert_eq!(found("claude", &BTreeMap::new()), None);
+        assert_eq!(
+            found("/bin/sh", &BTreeMap::new()),
+            Some(PathBuf::from("/bin/sh"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

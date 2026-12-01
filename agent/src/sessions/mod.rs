@@ -228,11 +228,18 @@ struct Live {
     /// nothing of the session is shown or recorded before.
     masked: bool,
     sweeps: u32,
+    /// What its runtime shows its person for signing in, while it waits
+    /// for that; and whether its screen is being read for it.
+    sign_in: Option<pilottree_proto::session::SignIn>,
+    reading_sign_in: bool,
 }
 
 /// How long what shows or records a session's words waits to be told what
 /// they must be cleared of.
 const MASKS_WAIT: Duration = Duration::from_secs(30);
+/// How often the screen of a session that waits for its person to sign in
+/// is read for the page they are to open.
+const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 /// The tmux buffer an instruction is pasted from; it is deleted as it is.
 const TOLD_BUFFER: &str = "pt-told";
 /// How long after an instruction was pasted the key that sends it is pressed.
@@ -806,6 +813,9 @@ impl Inner {
                 let inspection = workspace::inspect(&self.runner, user, &entry.spec).await;
                 self.update(id, |live| live.inspection = inspection);
             }
+            // One that was waiting for a sign-in when the agent last ran
+            // still is.
+            self.read_sign_in(id);
         }
         if !listed {
             // Stopped, and no longer the server's wish: forgotten. Its
@@ -1076,6 +1086,9 @@ impl Inner {
                 .unwrap_or_default(),
             shell: vec!["/bin/bash".to_owned(), "-l".to_owned()],
             trust,
+            sign_in: plan.sign_in,
+            program: plan.program,
+            machines_env: plan.machines_env,
         };
         let launch = serde_json::to_string(&launch).expect("always serialisable");
         self.write(user, &run_dir, LAUNCH_FILE, launch).await?;
@@ -1121,6 +1134,15 @@ impl Inner {
             cpu_max: self.config.cpu_max.clone(),
             tasks_max: self.config.tasks_max,
         });
+        // Until it says otherwise, a runtime that speaks is waiting. Set
+        // before it is started: what it says first — that its person has
+        // to sign in, say — may come before this has returned.
+        let reports = adapter.reports_state();
+        self.update(id, |live| {
+            live.reported = reports.then(|| "idle".to_owned());
+            live.sign_in = None;
+        });
+        self.edit(id, |entry| entry.said = reports.then(|| "idle".to_owned()));
         let out = self.runner.run(user, tmux).await?;
         if !out.ok() {
             return Err(format!(
@@ -1132,7 +1154,6 @@ impl Inner {
             && (!self.config.memory_max.is_empty()
                 || !self.config.cpu_max.is_empty()
                 || self.config.tasks_max > 0);
-        let reports = adapter.reports_state();
         self.update(id, |live| {
             live.masks = masks;
             live.masked = true;
@@ -1141,11 +1162,8 @@ impl Inner {
             live.failed = None;
             live.failures = 0;
             live.retry_at = None;
-            // Until it says otherwise, a runtime that speaks is waiting.
-            live.reported = reports.then(|| "idle".to_owned());
             live.activity_at = Some(OffsetDateTime::now_utc());
         });
-        self.edit(id, |entry| entry.said = reports.then(|| "idle".to_owned()));
         tracing::info!(session = %id, user = %user.name, "a session was started");
         Ok(())
     }
@@ -1528,7 +1546,71 @@ impl Inner {
         }
     }
 
-    async fn heard(&self, report: &Report) {
+    /// Whether a session's runtime waits for its person to sign in — as
+    /// its launcher said, to this agent or to the one before it.
+    fn waits_for_sign_in(&self, id: Uuid) -> bool {
+        let said = locked(&self.book)
+            .sessions
+            .get(&id)
+            .and_then(|entry| entry.said.clone());
+        locked(&self.live).get(&id).is_some_and(|live| {
+            (live.alive || live.starting)
+                && live.reported.as_deref().or(said.as_deref()) == Some(launch::SIGN_IN)
+        })
+    }
+
+    /// Reads the screen of a session that waits for its person to sign
+    /// in, for as long as it does, and passes on the page its runtime
+    /// tells them to open — what its adapter makes of the screen, which
+    /// is only ever a page at the runtime's own provider. Nothing of it
+    /// is written anywhere here.
+    fn read_sign_in(self: &Arc<Self>, id: Uuid) {
+        if !self.waits_for_sign_in(id)
+            || self.update(id, |live| {
+                std::mem::replace(&mut live.reading_sign_in, true)
+            })
+        {
+            return;
+        }
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            let name = tmux_name(id);
+            while inner.waits_for_sign_in(id) {
+                let known = locked(&inner.book)
+                    .sessions
+                    .get(&id)
+                    .and_then(|entry| Some((entry.user.clone()?, entry.spec.runtime.clone())));
+                let Some((user, runtime)) = known else { break };
+                let Some(adapter) = runtime::adapter(&runtime) else {
+                    break;
+                };
+                // -J: a line the terminal broke is read as the one line it is.
+                let screen = Self::tmux(id, &["capture-pane", "-p", "-J", "-t", &name]).timeout(10);
+                if let Ok(out) = inner.runner.run(&user, screen).await
+                    && out.ok()
+                    && let Some(shown) = adapter.sign_in_shown(&out.stdout)
+                {
+                    let new = inner.update(id, |live| {
+                        let new = live.sign_in.as_ref() != Some(&shown);
+                        live.sign_in = Some(shown);
+                        new
+                    });
+                    if new {
+                        tracing::info!(session = %id, "a session's runtime asks its person to sign in");
+                        inner.report().await;
+                    }
+                }
+                tokio::time::sleep(SIGN_IN_LOOK).await;
+            }
+            inner.update(id, |live| {
+                live.reading_sign_in = false;
+                live.sign_in = None;
+            });
+            inner.report().await;
+        });
+    }
+
+    async fn heard(self: &Arc<Self>, report: &Report) {
         // Its token was checked where it was heard.
         let Ok(id) = report.session.parse::<Uuid>() else {
             return;
@@ -1547,6 +1629,7 @@ impl Inner {
         if !kept {
             self.edit(id, |entry| entry.said = Some(report.state.clone()));
         }
+        self.read_sign_in(id);
         self.report().await;
     }
 
@@ -1595,6 +1678,7 @@ impl Inner {
                     ahead: now.inspection.ahead,
                     dirty: now.inspection.dirty,
                     limited: now.limited,
+                    sign_in: now.sign_in.filter(|_| state == launch::SIGN_IN),
                 }
             })
             .collect()

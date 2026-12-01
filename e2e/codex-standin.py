@@ -16,7 +16,12 @@ nothing else:
   saying nothing leaves the person at the terminal to be asked;
 - `-c mcp_servers.<name>.command|args|env_vars` name a server whose tools
   it can call, handed only the environment variables listed;
-- `resume --last` takes up the conversation of the working directory.
+- `resume --last` takes up the conversation of the working directory;
+- `--version` says a version; `login status` ends with a failure where
+  nobody is signed in; `login --device-auth` prints the page to open and
+  a one-time code, in the words the real program prints them, and signs
+  in once the code has been "entered there" — which here is Enter pressed
+  at its terminal, there being no page.
 
 What it "decides" to do is what its person types:
 
@@ -202,7 +207,44 @@ class Session:
         print(said, flush=True)
 
 
+AUTH = os.path.expanduser("~/.codex/auth.json")
+DEVICE_CODE = "AB12-CD345"
+
+
+def login(words):
+    if words[:2] == ["login", "status"]:
+        if os.path.exists(AUTH):
+            print("Logged in using ChatGPT")
+            return 0
+        print("Not logged in")
+        return 1
+    if "--device-auth" not in words:
+        print("the stand-in signs in by device code only", file=sys.stderr)
+        return 2
+    print("Welcome to Codex [stand-in]")
+    print("OpenAI's command-line coding agent\n")
+    print("Follow these steps to sign in with ChatGPT using device code authorization:\n")
+    print("1. Open this link in your browser and sign in to your account")
+    print("   https://auth.openai.com/codex/device\n")
+    print("2. Enter this one-time code (expires in 15 minutes)")
+    print(f"   {DEVICE_CODE}\n")
+    print("Continue only if you started this login in Codex. If a website or another person gave you this code, cancel.")
+    print("(stand-in: there is no page — press Enter here as if the code had been entered on it)", flush=True)
+    if not sys.stdin.readline():
+        return 1
+    os.makedirs(os.path.dirname(AUTH), exist_ok=True)
+    with open(AUTH, "w") as kept:
+        json.dump({"stand_in": True}, kept)
+    print("Successfully logged in", flush=True)
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--version"]:
+        print("codex-cli 0.0.0-standin")
+        return
+    if sys.argv[1:2] == ["login"]:
+        sys.exit(login(sys.argv[1:]))
     given = options(sys.argv[1:])
     session = Session(given)
     print(f"Codex stand-in — sandbox {given.get('--sandbox', 'unset')}, approvals {given.get('--ask-for-approval', 'unset')}", flush=True)

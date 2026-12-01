@@ -803,7 +803,39 @@ browser codex-unready
 # own, in the one place where that runtime runs them without anyone being
 # asked to trust them.
 docker exec "$DEV" sh -ec 'mkdir -p /etc/codex && pt-agent runtime-hooks codex > /etc/codex/hooks.json 2>/dev/null && grep -q "hook tool codex" /etc/codex/hooks.json'
+# And keeps the runtime itself for everyone's sessions: a copy that is
+# root's, in a place of its own, which a session finds after its person's
+# own programs. (From a file: the walk-through fetches nothing.)
+docker exec "$DEV" sh -ec '
+    pt-agent runtime list | grep -q "^codex .*not on this machine"
+    pt-agent runtime install codex --from /usr/local/bin/codex | grep -q "is on this machine for every session"
+    # Only the machine'"'"'s copy is left: a session that starts it found it there.
+    rm /usr/local/bin/codex
+    pt-agent runtime list | grep -q "^codex .*0\.0\.0-standin"
+    [ "$(stat -c %U:%a /opt/pilottree-runtimes/codex/codex)" = "root:755" ]
+    [ "$(stat -c %U:%a /opt/pilottree-runtimes/bin)" = "root:755" ]
+    # One that does not run does not take the place of one that does.
+    printf "#!/bin/sh\nexit 3\n" > /tmp/broken-runtime && chmod 755 /tmp/broken-runtime
+    if pt-agent runtime install codex --from /tmp/broken-runtime 2>/dev/null; then echo "a runtime that does not run was put on the machine"; exit 1; fi
+    pt-agent runtime list | grep -q "^codex .*0\.0\.0-standin"
+    # Not something a session user can do, or change.
+    if runuser -u pt-pam -- pt-agent runtime install codex --from /tmp/broken-runtime 2>/dev/null; then echo "a session user put a runtime on the machine"; exit 1; fi
+    if runuser -u pt-pam -- sh -c ": >> /opt/pilottree-runtimes/codex/codex" 2>/dev/null; then echo "a session user can change the machine'"'"'s copy"; exit 1; fi
+    systemctl restart pilottree-agent
+    # The stand-in for the other kind asks pam to sign in first, too.
+    runuser -u pt-pam -- touch /home/pt-pam/.pilottree-fake-sign-in
+'
+echo "  ok  on dev-1 the machine keeps a copy of the second runtime for every session: root's, tried before it replaces the one before, and not a session user's to change"
 browser codex
+docker exec "$DEV" sh -ec '
+    [ -s /home/pt-pam/.codex/auth.json ] || { echo "the second runtime was not signed in to as pam"; exit 1; }
+    [ "$(stat -c %U /home/pt-pam/.codex/auth.json)" = pt-pam ]
+    [ -e /home/pt-pam/.pilottree-fake-signed-in ] || { echo "the stand-in was not signed in to as pam"; exit 1; }
+    if grep -rqs "auth.openai.com\|sign-in.invalid\|AB12-CD345" /var/lib/pilottree-agent; then echo "something of a sign-in is kept by the agent"; exit 1; fi
+'
+kept=$(sql "COPY (SELECT (SELECT count(*) FROM event e WHERE row_to_json(e)::text ~ 'auth[.]openai[.]com|sign-in[.]invalid|AB12-CD345') + (SELECT count(*) FROM session s WHERE row_to_json(s)::text ~ 'auth[.]openai[.]com|sign-in[.]invalid|AB12-CD345')) TO STDOUT")
+[ "$kept" = 0 ] || { echo "something of a sign-in is kept by the server ($kept)"; exit 1; }
+echo "  ok  on dev-1 pam signed in to both runtimes as herself, from her sessions' pages; what she signed in with is in her own home, and neither the page nor the code is kept by the agent or the server"
 docker exec "$DEV" sh -ec '
     found=""
     for dir in /home/pt-pam/pilottree/sessions/*/; do

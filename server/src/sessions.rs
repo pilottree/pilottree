@@ -13,7 +13,7 @@ use pilottree_core::builtin::{cap, event};
 use pilottree_proto::message::Down;
 use pilottree_proto::operation::{Gate, SessionPolicy};
 use pilottree_proto::session::{
-    Desired, Repository, SecretRef, SessionSpec, SessionStatus, Setup, valid_cache_name,
+    Desired, Repository, SecretRef, SessionSpec, SessionStatus, Setup, SignIn, valid_cache_name,
     valid_env_name, valid_ref, valid_url,
 };
 use pilottree_proto::turn::Author;
@@ -423,6 +423,10 @@ fn shown(reported: &str, desired: &str) -> Option<&'static str> {
         ("running", "running") => Some("running"),
         ("idle", "running") => Some("idle"),
         ("waiting_approval", "running") => Some("waiting_approval"),
+        // Its runtime waits for its person to sign in to it: waiting for
+        // its person, which is what is kept. What they are to do about it
+        // is not kept at all ([`SignIns`]).
+        ("sign_in", "running") => Some("idle"),
         ("failed", "running") => Some("failed"),
         // Not running yet: the machine has not got to it.
         ("stopped", "running") => Some("starting"),
@@ -432,6 +436,51 @@ fn shown(reported: &str, desired: &str) -> Option<&'static str> {
         (_, "stopped") => Some("stopped"),
         _ => None,
     }
+}
+
+/// What sessions' runtimes show their people for signing in — the page to
+/// open, a code to type there — as their machines last said. Held in
+/// memory by the process the machine is connected to and nowhere else:
+/// not in the database, not in the record of events, not in a backup.
+/// An entry without a link: the runtime waits, and the machine has not
+/// read the page off its screen yet.
+#[derive(Default)]
+pub struct SignIns(std::sync::Mutex<std::collections::HashMap<Uuid, SignIn>>);
+
+impl SignIns {
+    fn set(&self, session: Uuid, shown: Option<SignIn>) {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match shown {
+            Some(shown) => held.insert(session, shown),
+            None => held.remove(&session),
+        };
+    }
+
+    /// What a session's runtime shows for signing in, if it waits for that.
+    #[must_use]
+    pub fn of(&self, session: Uuid) -> Option<SignIn> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&session)
+            .cloned()
+    }
+}
+
+/// What is held of a sign-in from what a machine says of a session that
+/// should be running: something only while its runtime waits for one,
+/// and of what the machine sent only what is a link and a code.
+fn signing_in(status: &SessionStatus, desired: &str) -> Option<SignIn> {
+    (status.state == "sign_in" && desired == "running").then(|| {
+        status
+            .sign_in
+            .clone()
+            .filter(SignIn::presentable)
+            .unwrap_or_default()
+    })
 }
 
 /// Takes in what a machine says about its sessions. Only its own: a
@@ -465,6 +514,10 @@ pub async fn reported(
             continue;
         };
         let ended = status.state == "ended" && desired == "running";
+        // What its runtime shows for signing in, while it waits for that
+        // — and only what can be shown as a link and a code; anything
+        // else a machine sends in their place is dropped.
+        state.sign_ins.set(status.id, signing_in(&status, &desired));
         let detail: String = status.detail.chars().take(1000).collect();
         sqlx::query(
             "UPDATE session SET state = $2, detail = $3, port_base = $4, port_count = $5,
@@ -836,6 +889,70 @@ pub async fn stop_all_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_what_a_machine_says_of_a_sign_in_only_a_link_and_a_code_are_held() {
+        let said = |state: &str, link: &str, code: &str| SessionStatus {
+            state: state.to_owned(),
+            sign_in: Some(SignIn {
+                link: link.to_owned(),
+                code: code.to_owned(),
+            }),
+            ..SessionStatus::default()
+        };
+        let page = "https://claude.ai/oauth/authorize?abc";
+        let held = signing_in(&said("sign_in", page, ""), "running").unwrap();
+        assert_eq!((held.link.as_str(), held.code.as_str()), (page, ""));
+        let held = signing_in(
+            &said(
+                "sign_in",
+                "https://auth.openai.com/codex/device",
+                "AB12-CD345",
+            ),
+            "running",
+        )
+        .unwrap();
+        assert_eq!(held.code, "AB12-CD345");
+        // Anything else in their place: the session still waits, and
+        // there is nothing to send its person to.
+        for (link, code) in [
+            ("javascript:alert(1)", ""),
+            ("http://claude.ai/oauth/authorize", ""),
+            ("https://claude.ai/\u{1b}[2J", ""),
+            (page, "<script>"),
+        ] {
+            assert_eq!(
+                signing_in(&said("sign_in", link, code), "running"),
+                Some(SignIn::default()),
+                "{link} {code}"
+            );
+        }
+        let waiting = SessionStatus {
+            state: "sign_in".to_owned(),
+            ..SessionStatus::default()
+        };
+        assert_eq!(signing_in(&waiting, "running"), Some(SignIn::default()));
+        // A page said to go with any other state is nobody's to open,
+        // nor one of a session that is to be stopped.
+        for state in [
+            "idle",
+            "running",
+            "waiting_approval",
+            "starting",
+            "failed",
+            "ended",
+        ] {
+            assert_eq!(
+                signing_in(&said(state, page, ""), "running"),
+                None,
+                "{state}"
+            );
+        }
+        assert_eq!(signing_in(&said("sign_in", page, ""), "stopped"), None);
+        // And what is kept of such a session is that it waits for its person.
+        assert_eq!(shown("sign_in", "running"), Some("idle"));
+        assert_eq!(shown("sign_in", "stopped"), Some("stopped"));
+    }
 
     #[test]
     fn a_username_becomes_a_name_a_linux_user_can_have() {

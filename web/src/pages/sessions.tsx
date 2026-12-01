@@ -3,11 +3,11 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 
 import { ApiError, del, get, patch, post, put } from "../api";
 import { type Translate, label, useI18n } from "../i18n";
-import { Button, ConfirmButton, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
+import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Link, Loading, Select, TextInput, Time, navigate, useAction, useLoad, usePoll } from "../ui";
 import { bytes } from "./agent";
 import { LinkToWork } from "./delivery";
 import { ApprovalsBrief } from "./operations";
@@ -29,6 +29,11 @@ export interface Session {
   runtime: string;
   desired: "running" | "stopped" | "archived";
   state: string;
+  /** Its runtime waits for its person to sign in to it: the page to open
+   * (empty until the machine has read it off the runtime's screen) and,
+   * for a runtime that signs in that way, a code to enter there. Only on
+   * one's own session. */
+  sign_in?: { link: string; code: string } | null;
   detail: string;
   watchable: boolean;
   branch: string;
@@ -68,7 +73,7 @@ interface Machine {
   online: boolean;
   production: boolean;
   isolation: string;
-  runtimes: { key: string; name: string }[];
+  runtimes: { key: string; name: string; machine?: string }[];
   database: boolean;
   secret_backends: string[];
   limited: boolean;
@@ -83,13 +88,14 @@ interface Options {
   limit: number;
 }
 
-export function StateBadge({ session }: { session: Pick<Session, "state" | "machine_online" | "desired"> }) {
+export function StateBadge({ session }: { session: Pick<Session, "state" | "machine_online" | "desired" | "sign_in"> }) {
   const { t } = useI18n();
   // What a machine that cannot be reached last said is not what is so now.
   const away = !session.machine_online && session.desired === "running";
+  const state = session.sign_in ? "sign_in" : session.state;
   return (
-    <span className={`badge session-${away ? "away" : session.state}`}>
-      {away ? t("session.state.away") : label(t, "session.state", session.state)}
+    <span className={`badge session-${away ? "away" : state}`} data-testid="session-state">
+      {away ? t("session.state.away") : label(t, "session.state", state)}
     </span>
   );
 }
@@ -656,6 +662,8 @@ export function SessionPage({ id }: { id: string }) {
   const { t } = useI18n();
   const session = usePoll(() => get<Session & SessionExtras>(`/api/v1/sessions/${id}`), [id], 4000);
   const [renaming, setRenaming] = useState(false);
+  // What types into the session's terminal, while one is open for writing.
+  const typeIn = useRef<((text: string) => void) | null>(null);
   if (!session.data) {
     return (
       <>
@@ -714,8 +722,9 @@ export function SessionPage({ id }: { id: string }) {
         </p>
       )}
       {shown.detail && <p className={shown.state === "failed" ? "error" : "hint"}>{shown.detail}</p>}
+      {shown.sign_in && <SignIn shown={shown.sign_in} runtime={shown.runtime} typeIn={mode === "write" ? typeIn : null} />}
       {mode ? (
-        <TerminalView key={`${shown.id}-${mode}`} session={shown.id} mode={mode} />
+        <TerminalView key={`${shown.id}-${mode}`} session={shown.id} mode={mode} typeIn={typeIn} />
       ) : (
         <section className="card">
           <p className="muted">{terminalAbsent(t, shown)}</p>
@@ -783,7 +792,72 @@ function SessionSettings({ session, onClose, onSaved }: { session: Session; onCl
 
 /** The terminal itself: what is typed goes to the session, what the session
  *  prints is shown. With `watch`, it only shows. */
-function TerminalView({ session, mode }: { session: string; mode: "write" | "watch" }) {
+/**
+ * A session's runtime waits for its person to sign in to it. The page it
+ * tells them to open — read off its screen by the machine, and only ever
+ * a page at the runtime's own provider — and what goes with it: a code to
+ * enter on that page, or a field for the code the page gives, which is
+ * typed into the session's terminal exactly as pasting it there would.
+ */
+function SignIn({ shown, runtime, typeIn }: { shown: { link: string; code: string }; runtime: string; typeIn: MutableRefObject<((text: string) => void) | null> | null }) {
+  const { t } = useI18n();
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState(false);
+  let host = "";
+  try {
+    const page = new URL(shown.link);
+    if (page.protocol === "https:") host = page.host;
+  } catch {
+    // Not a link: nothing is offered to open.
+  }
+  return (
+    <section className="card sign-in" data-testid="sign-in">
+      <h2>{t("session.signIn.title", { runtime: label(t, "session.runtime", runtime) })}</h2>
+      <p>{t("session.signIn.why")}</p>
+      {host ? (
+        <p>
+          <a className="button primary" href={shown.link} target="_blank" rel="noopener noreferrer" data-testid="sign-in-link">
+            {t("session.signIn.open", { host })}
+          </a>
+        </p>
+      ) : (
+        <p className="muted" data-testid="sign-in-waiting">
+          {t("session.signIn.noLink")}
+        </p>
+      )}
+      {host && shown.code && (
+        <>
+          <p>{t("session.signIn.enter")}</p>
+          <div data-testid="sign-in-code">
+            <Copyable text={shown.code} />
+          </div>
+        </>
+      )}
+      {host && !shown.code && typeIn && (
+        <form
+          className="actions"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const typed = code.trim();
+            if (!typed || !typeIn.current) return;
+            typeIn.current(`${typed}\r`);
+            setCode("");
+            setSent(true);
+          }}
+        >
+          <Field label={t("session.signIn.code")} hint={sent ? t("session.signIn.sent") : t("session.signIn.codeHint")}>
+            <TextInput value={code} onChange={setCode} autoComplete="off" />
+          </Field>
+          <Button kind="primary" type="submit" disabled={!code.trim()}>
+            {t("session.signIn.send")}
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function TerminalView({ session, mode, typeIn }: { session: string; mode: "write" | "watch"; typeIn?: MutableRefObject<((text: string) => void) | null> }) {
   const { t } = useI18n();
   const holder = useRef<HTMLDivElement>(null);
   const [closed, setClosed] = useState<string | null>(null);
@@ -838,9 +912,11 @@ function TerminalView({ session, mode }: { session: string; mode: "write" | "wat
       }
     };
     const encoder = new TextEncoder();
-    const typed = terminal.onData((data) => {
+    const send = (data: string) => {
       if (mode === "write" && socket.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
-    });
+    };
+    const typed = terminal.onData(send);
+    if (typeIn) typeIn.current = send;
     const resized = terminal.onResize(({ cols, rows }) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "resize", cols, rows }));
     });
@@ -848,6 +924,7 @@ function TerminalView({ session, mode }: { session: string; mode: "write" | "wat
     observer.observe(element);
     if (mode === "write") terminal.focus();
     return () => {
+      if (typeIn) typeIn.current = null;
       clearTimeout(again);
       observer.disconnect();
       typed.dispose();

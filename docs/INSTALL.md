@@ -314,11 +314,43 @@ The machine's own configuration decides the rest:
     dir = ""                    # see below
     age_key_file = ""
 
-**The AI runtime is yours to install.** PilotTree ships none. For Claude
-Code, each person installs it and signs in once, in their own session —
-start a session with the runtime *Shell*, install it (it lands in
-`~/.local/bin`), run it and sign in; from then on their *Claude Code*
-sessions start it. Nobody shares a login.
+**The AI runtime is yours to put there.** PilotTree ships none. Whoever
+looks after the machine puts one copy on it for everyone's sessions, as
+root:
+
+    sudo pt-agent runtime install claude-code      # or: codex
+    pt-agent runtime list                          # what the machine keeps
+
+That fetches the installer the runtime's own maker publishes, over
+https, runs it as `nobody` in a directory that is thrown away, and keeps
+the one program it leaves in `/opt/pilottree-runtimes` — root's, which
+sessions run and cannot change. A copy is tried (`--version`) before it
+takes the place of the one before, so running the command again is how a
+newer one is put there: **it does not update itself**. The machine's page
+in the console says which copies it keeps; the agent tells the server at
+its next start (`systemctl restart pilottree-agent`). Only someone on the
+machine can do this: the server has no message for it.
+
+What that trusts: the maker's address and what is served there. PilotTree
+knows no checksum of a program that changes every few days; the
+installer checks its download against a list from the same place. To
+fetch nothing, hand over a program you already have and have looked at:
+
+    sudo pt-agent runtime install claude-code --from /path/to/claude
+
+A person who installs a copy of their own in a session (`~/.local/bin`)
+uses that one instead: theirs comes first.
+
+**Each person signs in as themselves, once on each machine.** When a
+session's runtime is not signed in for its person, it asks before it
+starts: the session's page shows *Sign in to Claude Code* with the page
+to open at the runtime's provider and a field for the code that page
+gives (for Codex: a code to enter on the page). The same is in the
+session's terminal — the field types into it — and either can be used.
+What it signs in with stays in that person's own home on the machine;
+nobody shares a login, and PilotTree keeps neither the page nor the code.
+Codex signs in this way only where the person's ChatGPT settings allow
+device codes; otherwise it says so in the terminal.
 
 Claude Code asks, the first time it is started in a folder, whether the
 folder is trusted, and keeps the answer by repository: a person is asked
@@ -339,8 +371,8 @@ well run commands as the people with sessions there. A mark stays when
 the setting is turned off again. (Decision 0018.)
 
 **Codex** is the second kind of runtime (`runtimes = ["claude-code",
-"codex", "shell"]`). Each person installs it and signs in as for the
-first. One thing more is yours, once for the machine, as root:
+"codex", "shell"]`), put on the machine and signed in to as the first.
+One thing more is yours, once for the machine, as root:
 
     mkdir -p /etc/codex
     pt-agent runtime-hooks codex > /etc/codex/hooks.json
@@ -1347,6 +1379,12 @@ everything that is wrong.
 - An agent that lists containers through the `docker` group holds a
   permission as wide as root on its machine, though it uses it only to ask
   for a list.
+- **A machine that keeps an AI runtime for its sessions** (`pt-agent
+  runtime install`) runs, in every session and as each person, a program
+  fetched from that runtime's maker by the maker's own installer. Whoever
+  controls that address decides what that program is — as they would if
+  each person had run the same installer themselves. `--from` takes a
+  program you chose instead.
 - **On a machine that hosts sessions, whoever controls the server can act
   as the people who have sessions there**: start a session as their Linux
   user, type into it, read the secrets given to it. That is what hosting

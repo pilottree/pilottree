@@ -786,6 +786,10 @@ impl Config {
                     .map(|adapter| Runtime {
                         key: adapter.key().to_owned(),
                         name: adapter.name().to_owned(),
+                        machine: crate::runtimes::machine_version(
+                            Path::new(crate::runtimes::DIR),
+                            adapter.key(),
+                        ),
                     })
                     .collect(),
                 database: !self.sessions.postgres_url_file.is_empty(),

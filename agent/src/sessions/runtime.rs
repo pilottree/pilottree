@@ -11,7 +11,7 @@ use pilottree_proto::operation::Gate;
 use pilottree_proto::turn::{Step, clip};
 use serde_json::{Value, json};
 
-use super::launch::Trust;
+use super::launch::{SignIn, Trust};
 use super::turns::Event;
 
 /// What a runtime told one of its hooks, as PilotTree understands it.
@@ -73,6 +73,14 @@ pub struct Plan {
     /// if it asks before it does anything in one. Marked only where the
     /// machine says sessions' folders are to be trusted.
     pub trust: Option<Trust>,
+    /// How it is asked whether its person is signed in to it, and how it
+    /// signs them in, where it has commands for both.
+    pub sign_in: Option<SignIn>,
+    /// The program it is, as it is found along the session's `PATH`, and
+    /// what it is started with when the one found is the machine's own
+    /// copy — which the session cannot replace with a newer one.
+    pub program: String,
+    pub machines_env: BTreeMap<String, String>,
 }
 
 pub trait Adapter: Sync {
@@ -158,6 +166,33 @@ pub trait Adapter: Sync {
     fn machine_file(&self, _exe: &Path) -> Option<(&'static str, String)> {
         None
     }
+    /// What it shows its person while it waits for them to sign in, read
+    /// off its screen: the page to open and, for one that signs in that
+    /// way, the code to type there. Only a page at its own provider's
+    /// address counts — whatever else is on a session's screen, and a
+    /// session can put anything there, is not passed on as a sign-in.
+    fn sign_in_shown(&self, _screen: &str) -> Option<Shown> {
+        None
+    }
+}
+
+/// What a runtime shows for signing in, as the server is told it.
+pub type Shown = pilottree_proto::session::SignIn;
+
+/// The first word on a screen that is a link to one of these places.
+fn link_to<'a>(screen: &'a str, places: &[&str]) -> Option<&'a str> {
+    screen
+        .split_whitespace()
+        .find(|word| places.iter().any(|place| word.starts_with(place)))
+}
+
+/// A page to sign in on, and what is to be typed there, if anything.
+fn shown(link: &str, code: &str) -> Option<Shown> {
+    Some(Shown {
+        link: link.to_owned(),
+        code: code.to_owned(),
+    })
+    .filter(Shown::presentable)
 }
 
 /// The command a runtime runs to report a state, as `sh -c` takes it.
@@ -312,6 +347,15 @@ impl Adapter for ClaudeCode {
 
     fn takes_instructions(&self) -> bool {
         true
+    }
+
+    /// `claude auth login` prints the page — "If the browser didn't
+    /// open, visit:" — and waits for the code that page gives.
+    fn sign_in_shown(&self, screen: &str) -> Option<Shown> {
+        shown(
+            link_to(screen, &["https://claude.ai/", "https://claude.com/"])?,
+            "",
+        )
     }
 
     fn tool_class(&self, tool: &str) -> ToolClass {
@@ -590,7 +634,19 @@ impl Adapter for ClaudeCode {
             id.clone(),
         ]);
         start.extend(["--name".to_owned(), context.name.to_owned()]);
+        let words = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect();
         Plan {
+            // The CLI reference: `claude auth status` "exits with code 0
+            // if logged in, 1 if not"; `claude auth login` signs in.
+            sign_in: Some(SignIn {
+                check: words(&["claude", "auth", "status"]),
+                login: words(&["claude", "auth", "login"]),
+            }),
+            program: "claude".to_owned(),
+            // "Set to 1 to disable automatic background updates": a copy
+            // that is root's is replaced by whoever looks after the
+            // machine, not by a session that cannot write to it.
+            machines_env: [("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned())].into(),
             start,
             resume: common(vec!["claude".to_owned(), "--resume".to_owned(), id]),
             resume_if: Some(transcript),
@@ -701,6 +757,29 @@ impl Adapter for Codex {
 
     fn takes_instructions(&self) -> bool {
         true
+    }
+
+    /// `codex login --device-auth` prints the page and, under it, a
+    /// one-time code to enter there: capitals and digits around a dash.
+    fn sign_in_shown(&self, screen: &str) -> Option<Shown> {
+        let link = link_to(
+            screen,
+            &["https://auth.openai.com/", "https://chatgpt.com/"],
+        )?;
+        let after = &screen[screen.find(link)? + link.len()..];
+        let code = after
+            .split_whitespace()
+            .find(|word| {
+                (6..=20).contains(&word.len())
+                    && word.contains('-')
+                    && !word.starts_with('-')
+                    && !word.ends_with('-')
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')
+            })
+            .unwrap_or("");
+        shown(link, code)
     }
 
     /// The hooks page, "Tool coverage": a command arrives as `Bash`, a
@@ -956,7 +1035,26 @@ impl Adapter for Codex {
             argv.extend(more.iter().map(|&word| word.to_owned()));
             argv
         };
+        let words = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect();
         Plan {
+            // The authentication page: `codex login status` says whether
+            // there is a login (and fails where there is none);
+            // "Login on headless devices" prefers `--device-auth`, which
+            // needs no browser on the machine. Nobody is asked to sign
+            // in on a machine that is not set up for it: no session of
+            // this kind is started there (the script above says why).
+            sign_in: Some(SignIn {
+                check: vec![
+                    "/bin/sh".to_owned(),
+                    "-c".to_owned(),
+                    format!(
+                        "grep -qs 'hook event codex' {CODEX_HOOKS} || exit 0\nexec codex login status"
+                    ),
+                ],
+                login: words(&["codex", "login", "--device-auth"]),
+            }),
+            program: "codex".to_owned(),
+            machines_env: BTreeMap::new(),
             start: argv(&[]),
             resume: argv(&["resume", "--last"]),
             resume_if: Some(marker),
@@ -1004,6 +1102,19 @@ pub fn fake_conversation(home: &Path, conversation: &str) -> PathBuf {
         .join(format!("{conversation}.log"))
 }
 
+/// The page the stand-in sends its person to for signing in. Nobody's.
+pub const FAKE_SIGN_IN_AT: &str = "https://sign-in.invalid/";
+
+/// Where the stand-in is told to ask its person to sign in first, and
+/// where it keeps that they have.
+#[must_use]
+pub fn fake_sign_in(home: &Path) -> (PathBuf, PathBuf) {
+    (
+        home.join(".pilottree-fake-sign-in"),
+        home.join(".pilottree-fake-signed-in"),
+    )
+}
+
 /// Where the stand-in is told which folders its person trusts.
 #[must_use]
 pub fn fake_trust(home: &Path) -> PathBuf {
@@ -1025,6 +1136,10 @@ impl Adapter for Fake {
 
     fn takes_instructions(&self) -> bool {
         true
+    }
+
+    fn sign_in_shown(&self, screen: &str) -> Option<Shown> {
+        shown(link_to(screen, &[FAKE_SIGN_IN_AT])?, "")
     }
 
     /// Its tools are named as the commonest runtime names its own, so a
@@ -1055,7 +1170,17 @@ impl Adapter for Fake {
             "fake-runtime".to_owned(),
             context.conversation.to_owned(),
         ];
+        let exe = context.exe.to_string_lossy().into_owned();
+        let sign_in = |what: &str| vec![exe.clone(), "fake-sign-in".to_owned(), what.to_owned()];
         Plan {
+            // Signed in unless its person's home says it is to be asked
+            // for: then it asks the way a real one does.
+            sign_in: Some(SignIn {
+                check: sign_in("status"),
+                login: sign_in("login"),
+            }),
+            program: String::new(),
+            machines_env: BTreeMap::new(),
             start: argv.clone(),
             resume: argv,
             resume_if: Some(fake_conversation(context.home, context.conversation)),
@@ -1106,6 +1231,140 @@ mod tests {
     }
 
     static NO_ENV: BTreeMap<String, String> = BTreeMap::new();
+
+    /// What `claude auth login` of 2.1.333 put on a screen, as `tmux
+    /// capture-pane -J` gives it back.
+    const CLAUDE_SIGN_IN: &str = "Opening browser to sign in…\nIf the browser didn't open, visit:\n\nhttps://claude.ai/oauth/authorize?z-PUNQ7mSi662HhyeqQraDppq9L8tdTzyJeLZcx0tGqT8\n\nPaste code here if prompted > \n";
+    /// And `codex login --device-auth` of codex-cli 0.172.0 (the code is
+    /// made up, in the shape it had).
+    const CODEX_SIGN_IN: &str = "Welcome to Codex [v0.172.0]\nOpenAI's command-line coding agent\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n\n2. Enter this one-time code (expires in 15 minutes)\n   AB12-CD345\n\nContinue only if you started this login in Codex. If a website or another person gave you this code, cancel.\n";
+
+    #[test]
+    fn what_a_runtime_shows_for_signing_in_is_read_off_its_screen() {
+        let shown = |key: &str, screen: &str| adapter(key).unwrap().sign_in_shown(screen);
+        let page = shown("claude-code", CLAUDE_SIGN_IN).unwrap();
+        assert_eq!(
+            page.link,
+            "https://claude.ai/oauth/authorize?z-PUNQ7mSi662HhyeqQraDppq9L8tdTzyJeLZcx0tGqT8"
+        );
+        // It wants a code typed into it; it gives none to type elsewhere.
+        assert_eq!(page.code, "");
+        // The same after a code it did not take: the page is still there.
+        let again = format!(
+            "{CLAUDE_SIGN_IN}not-a-code\nThat doesn't look like the full code. Copy all of it, including the # in the middle.\nPaste code here if prompted > "
+        );
+        assert_eq!(shown("claude-code", &again), Some(page));
+
+        let page = shown("codex", CODEX_SIGN_IN).unwrap();
+        assert_eq!(page.link, "https://auth.openai.com/codex/device");
+        assert_eq!(page.code, "AB12-CD345");
+        // The page before the code is on the screen: the page alone.
+        let early = CODEX_SIGN_IN.split("2. Enter").next().unwrap();
+        let page = shown("codex", early).unwrap();
+        assert_eq!(
+            (page.link.as_str(), page.code.as_str()),
+            ("https://auth.openai.com/codex/device", "")
+        );
+        // What stands before the page is not its code, nor is a word that
+        // only has a dash in it.
+        let page = shown(
+            "codex",
+            "RETRY-12345 see https://auth.openai.com/codex/device then one-time code -AB12 AB12- ab12-cd345 ZZ99-YY888",
+        )
+        .unwrap();
+        assert_eq!(page.code, "ZZ99-YY888");
+
+        let page = shown(
+            "fake",
+            "If the browser didn't open, visit:\n\nhttps://sign-in.invalid/oauth/authorize?stand-in=1&state=1234\n",
+        )
+        .unwrap();
+        assert!(page.link.starts_with(FAKE_SIGN_IN_AT), "{page:?}");
+        // A plain shell signs nobody in to anything.
+        assert_eq!(shown("shell", CLAUDE_SIGN_IN), None);
+    }
+
+    #[test]
+    fn only_a_page_at_the_runtimes_own_provider_is_passed_on_as_a_sign_in() {
+        // A session can put anything on its own screen, and say it waits
+        // for a sign-in: none of this reaches its person as one.
+        for screen in [
+            "",
+            "Sign in again at https://claude.ai.evil.example/oauth/authorize?x=1",
+            "https://evil.example/?next=https://claude.ai/oauth/authorize",
+            "http://claude.ai/oauth/authorize?x=1",
+            "visit https://auth.openai.com.evil.example/codex/device AB12-CD345",
+            "https://sign-in.invalid.evil.example/oauth",
+            "xhttps://claude.ai/oauth/authorize",
+            // Something a terminal would take for a key, in the link.
+            "https://claude.ai/oauth\u{1b}[2J",
+            "https://auth.openai.com/\u{7}",
+        ] {
+            for key in ["claude-code", "codex", "fake", "shell"] {
+                assert_eq!(
+                    adapter(key).unwrap().sign_in_shown(screen),
+                    None,
+                    "{key}: {screen}"
+                );
+            }
+        }
+        // Each reads only its own provider's page.
+        assert_eq!(
+            adapter("codex").unwrap().sign_in_shown(CLAUDE_SIGN_IN),
+            None
+        );
+        assert_eq!(
+            adapter("claude-code").unwrap().sign_in_shown(CODEX_SIGN_IN),
+            None
+        );
+        assert_eq!(adapter("fake").unwrap().sign_in_shown(CLAUDE_SIGN_IN), None);
+        // A link too long to be one.
+        let long = format!("https://claude.ai/{}", "a".repeat(3000));
+        assert_eq!(adapter("claude-code").unwrap().sign_in_shown(&long), None);
+    }
+
+    #[test]
+    fn a_runtime_is_asked_whether_its_person_is_signed_in_before_it_is_started() {
+        let run_dir = PathBuf::from("/run/pilottree-sessions/pt-alice/abc");
+        let plan = adapter("claude-code").unwrap().plan(&context(&run_dir));
+        let sign_in = plan.sign_in.unwrap();
+        assert_eq!(sign_in.check, ["claude", "auth", "status"]);
+        assert_eq!(sign_in.login, ["claude", "auth", "login"]);
+        // The machine's own copy does not try to replace itself.
+        assert_eq!(plan.program, "claude");
+        assert_eq!(
+            plan.machines_env,
+            [("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned())].into()
+        );
+        // Not in what every session is started with, whoever's copy it is.
+        assert!(
+            !plan
+                .files
+                .iter()
+                .any(|(_, content)| content.contains("DISABLE_AUTOUPDATER"))
+        );
+
+        let plan = adapter("codex").unwrap().plan(&context(&run_dir));
+        let sign_in = plan.sign_in.unwrap();
+        // Asked only on a machine that is set up for it.
+        assert_eq!(sign_in.check[..2], ["/bin/sh", "-c"]);
+        assert_eq!(
+            sign_in.check[2],
+            "grep -qs 'hook event codex' /etc/codex/hooks.json || exit 0\nexec codex login status"
+        );
+        // Without a browser on the machine.
+        assert_eq!(sign_in.login, ["codex", "login", "--device-auth"]);
+        assert_eq!(plan.program, "codex");
+
+        let plan = adapter("fake").unwrap().plan(&context(&run_dir));
+        let sign_in = plan.sign_in.unwrap();
+        assert_eq!(sign_in.check[1..], ["fake-sign-in", "status"]);
+        assert_eq!(sign_in.login[1..], ["fake-sign-in", "login"]);
+        assert_eq!(
+            adapter("shell").unwrap().plan(&context(&run_dir)).sign_in,
+            None
+        );
+    }
 
     #[test]
     fn a_conversation_is_started_with_its_id_and_resumed_by_it() {

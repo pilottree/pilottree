@@ -47,6 +47,8 @@ pub struct Inner {
     /// The epoch of the snapshot machines were last told their sessions'
     /// policies from.
     pub policies_told: std::sync::atomic::AtomicI64,
+    /// What sessions' runtimes show for signing in, as machines last said.
+    pub sign_ins: crate::sessions::SignIns,
     /// The previews browsers have open, as last checked.
     pub previews: crate::preview::Previews,
     /// What is kept about people's own browsers between requests.
@@ -107,6 +109,7 @@ impl AppState {
             batches: std::sync::Mutex::default(),
             calls: crate::tools::Calls::default(),
             policies_told: std::sync::atomic::AtomicI64::new(0),
+            sign_ins: crate::sessions::SignIns::default(),
             previews: crate::preview::Previews::default(),
             browsers: crate::browser::Browsers::default(),
             retention: crate::retention::Looked::default(),

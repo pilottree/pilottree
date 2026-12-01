@@ -78,6 +78,13 @@ fn session_json(
     let purging = row
         .get::<Option<OffsetDateTime>, _>("purge_requested_at")
         .is_some();
+    // What its runtime shows for signing in: for the person whose session
+    // it is, signed in here themselves, while the machine that said so is
+    // there. Nobody else is sent to sign in to someone's runtime.
+    let sign_in = (facts.owner.0 == me.account && me.token.is_none() && running && online)
+        .then(|| state.sign_ins.of(row.get("id")))
+        .flatten()
+        .filter(|_| row.get::<String, _>("state") == "idle");
     json!({
         "id": row.get::<Uuid, _>("id"),
         "name": row.get::<String, _>("name"),
@@ -98,6 +105,7 @@ fn session_json(
         "runtime": row.get::<String, _>("runtime"),
         "desired": desired,
         "state": row.get::<String, _>("state"),
+        "sign_in": sign_in.map(|shown| json!({ "link": shown.link, "code": shown.code })),
         "detail": row.get::<String, _>("detail"),
         "watchable": row.get::<bool, _>("watchable"),
         "branch": row.get::<String, _>("branch"),
