@@ -5,7 +5,7 @@ it asks of them. Before 1.0 the API, the protocol between servers and
 agents and the format of extension modules may change between releases;
 when one does, it is said here under **Upgrading**.
 
-## 0.2.0 — not released yet
+## 0.2.0 — 2026-12-02
 
 - **A machine keeps the AI runtimes its sessions use**: `sudo pt-agent
   runtime install claude-code` (or `codex`) puts one copy there for

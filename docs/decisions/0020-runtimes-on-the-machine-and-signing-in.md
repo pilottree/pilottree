@@ -1,6 +1,6 @@
 # 0020 — A machine keeps the AI runtimes its sessions use, and a person signs in to one from the session's page
 
-2026-12-02 · made after the first release · asked for by the owner, on the first machine PilotTree was installed on in earnest · not yet confirmed by the owner
+2026-12-02 · made after the first release · asked for by the owner, on the first machine PilotTree was installed on in earnest · confirmed by the owner 2026-12-02
 
 The first session started on a real machine said `claude could not be
 started: No such file or directory` and gave a shell. That is what the
