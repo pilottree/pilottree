@@ -59,8 +59,11 @@ COPY release release
 # workspace's (0.0.0: older than any release).
 ARG PILOTTREE_VERSION=
 # What is compiled stays in a cache between builds; what is kept is copied out of it.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+# One build at a time has it (sharing=locked): a release builds for two
+# kinds of machine at once, each in a container of its own, and cargo's
+# own lock on the crates it unpacks is not in what the two share.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
     . /cross.sh && toolchain "$image_cpu" \
  && PILOTTREE_BUILD_VERSION="${PILOTTREE_VERSION}" \
     cargo build --release --locked -p pilottree-server --bin pt --target "$gnu" \
@@ -71,8 +74,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # unless its machine says otherwise.
 ARG PILOTTREE_AGENT_VERSION=
 ARG PILOTTREE_RELEASE_SIGNER=
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
     . /cross.sh \
  && stamped="${PILOTTREE_AGENT_VERSION:-$PILOTTREE_VERSION}" \
  && for cpu in $agent_cpus; do \
@@ -100,8 +103,8 @@ COPY proto proto
 COPY agent agent
 COPY server server
 COPY release release
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --release --locked -p pilottree-release \
  && cp target/release/pt-release /pt-release
 FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS release-tool
@@ -143,8 +146,8 @@ FROM build AS parts-build
 ARG PILOTTREE_VERSION=
 COPY --from=web /src/web/package-lock.json /web/package-lock.json
 COPY --from=web /src/web/node_modules /web/node_modules
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
     mkdir -p /metadata /parts \
  && for triple in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-gnu aarch64-unknown-linux-musl; do \
         cargo metadata --locked --format-version 1 --filter-platform "$triple" > "/metadata/$triple.json" || exit 1; \
