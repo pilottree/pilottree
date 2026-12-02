@@ -1,6 +1,6 @@
 # 0021 — The server is brought to a newer release from its console, by its host
 
-2026-12-02 · made after 0.2.0 · asked for by the owner ("like blackthorn: straight from the web page"), who chose that a check is made only when asked · not yet confirmed by the owner
+2026-12-02 · made after 0.2.0 · asked for by the owner ("like blackthorn: straight from the web page"), who chose that a check is made only when asked · confirmed by the owner 2026-12-02
 
 Until now a newer release reached an installation by three commands in
 its directory, the first of which fetched the newest `install.sh` and
@@ -88,6 +88,13 @@ on its own host. This is narrow — two words, a signed release, never
 backwards — but it is the first such thing, and it runs with the rights
 of whoever runs `docker compose` there, which on most hosts is as good
 as root.
+
+The owner was shown what is narrower — a console that can only have the
+host look, the update itself run by hand; or one that asks nothing — and
+kept both buttons: what someone who took the server over gains is the
+newest signed release installed sooner than its owner would have. Each
+host still chooses for itself: nothing is asked of one where `enable`
+was not run.
 
 ## Looking for a newer release is the one thing that asks outside — **Review** (what the README promised)
 
