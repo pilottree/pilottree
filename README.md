@@ -70,7 +70,8 @@ takes a while.)
   product by name.
 
 English and Traditional Chinese. No telemetry: PilotTree sends nothing
-anywhere.
+anywhere by itself. (It looks for a newer release when an administrator
+asks it to, and at no other time.)
 
 ## Install it
 

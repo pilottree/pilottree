@@ -21,6 +21,7 @@ mod sessions;
 mod sign_in;
 mod timeline;
 mod tree;
+mod update;
 
 use serde_json::Value;
 use uuid::Uuid;

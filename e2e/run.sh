@@ -8,8 +8,9 @@
 # merged, a preview and a work item; what the machine holds put on a map;
 # people's own browsers, one each, stopped when nobody looks and gone with
 # the account; a second server, and one client going between the two; two
-# machines with agents and an update of one; then a backup to a bucket and
-# a restore from it on a clean host.
+# machines with agents and an update of one; the server itself brought to
+# a newer release from its console, by its host; then a backup to a bucket
+# and a restore from it on a clean host.
 # Leaves nothing behind.
 #
 #   make e2e                        (or: sh e2e/run.sh) from scratch
@@ -1021,6 +1022,137 @@ browser agents-bad-update -e NEWER="$newer" -e BROKEN="$broken"
 running=$(docker exec "$DB" /opt/pilottree-agent/pt-agent version | cut -d' ' -f2)
 [ "$running" = "$newer" ] || { echo "db-1 runs $running after a failed update"; exit 1; }
 echo "  ok  the program on db-1 is still $newer"
+fi
+
+if begin server-update "the server itself: the console asks its host for a newer release, and the host checks what it fetches"; then
+next=0.10.0
+# Where releases are published, as far as this installation knows: a
+# directory. (A real one is told an address, in update/release.env.)
+FORGE="$OUT/forge"
+rm -rf "$FORGE" "$OUT/next" && mkdir -p "$FORGE/newest" "$FORGE/download/v$next" "$OUT/next"
+cp "$RELEASE/SHA256SUMS" "$RELEASE/SHA256SUMS.sig" "$FORGE/newest/"
+# What it was installed with: the script, where the project's releases
+# are, and the key this release was signed with — the walk-through's.
+[ -s "$INSTALL/update/update.sh" ] && grep -q '^PILOTTREE_RELEASE_NEWEST=https://' "$INSTALL/update/release.env"
+tool pem "$signer" | cmp -s - "$INSTALL/update/release-key.pem" || { echo "the installation does not hold its release's key"; exit 1; }
+[ "$(stat -c %a "$INSTALL/update")/$(stat -c %a "$INSTALL/update/ask")" = 700/777 ] || { echo "update/ is not kept as init.sh leaves it"; exit 1; }
+echo "  ok  the installation holds what updates it: the script, where releases are published, and the key its own release was signed with"
+forge_env() { printf 'PILOTTREE_RELEASE_URL=%s\nPILOTTREE_RELEASE_NEWEST=%s\n' "$FORGE/download" "$FORGE/newest"; }
+forge_env > "$INSTALL/update/release.env"
+# The host's side, as whoever runs `docker compose` here: this project,
+# with the walk-through's own additions to it.
+host() {
+    COMPOSE_PROJECT_NAME="$PROJECT" \
+    COMPOSE_FILE="$INSTALL/compose.yml:$PWD/e2e/compose.s3.yml:$PWD/e2e/compose.preview.yml${E2E_AGENTS:+:$PWD/e2e/compose.agents.yml}" \
+        sh "$INSTALL/update/update.sh" "$@"
+}
+said() { sed -n "s/^$1 //p" "$INSTALL/update/says/status"; }
+
+# Nobody on the host has said the console may ask: it can only say how.
+browser server-update-none -e OLDER="$VERSION"
+[ -z "$(ls -A "$INSTALL/update/ask")" ] || { echo "the console asked a host that nobody enabled"; exit 1; }
+
+# What `update.sh enable` sets up is a unit that runs `update.sh asked`
+# whenever something is in update/ask. Here, a loop does that. (The unit
+# itself is tried on dev-1, below: it needs root and a real init.)
+host asked
+[ "$(said watched)" = yes ]
+touch "$OUT/watching"
+( while [ -e "$OUT/watching" ] && kill -0 $$ 2>/dev/null; do
+    if [ -n "$(ls -A "$INSTALL/update/ask" 2>/dev/null)" ]; then host asked >> "$OUT/update.log" 2>&1 || true; fi
+    sleep 1
+  done ) &
+watcher=$!
+unwatch() { rm -f "$OUT/watching"; wait "$watcher" 2>/dev/null || true; }
+
+browser server-update-check -e OLDER="$VERSION"
+[ "$(said newest)/$(said newer)" = "$VERSION/no" ] || { cat "$INSTALL/update/says/status"; unwatch; exit 1; }
+echo "  ok  the host looked where releases are published, and only when the console asked"
+
+# The next release. Its server is built and pushed as a release's is ...
+docker buildx build -q -f deploy/Dockerfile --build-arg "PILOTTREE_VERSION=$next" \
+    --build-arg "PILOTTREE_RELEASE_SIGNER=$signer" --secret "id=release_key,src=$OUT/release.key" \
+    -t "$REGISTRY_AT/pilottree/pilottree:$next" --push --metadata-file "$OUT/next.json" . >/dev/null \
+    || { unwatch; echo "the next release's server could not be built"; exit 1; }
+digest=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' "$OUT/next.json" | head -1)
+[ -n "$digest" ] || { unwatch; echo "the registry did not say what the next server was pushed as"; exit 1; }
+# ... and its files are this release's, naming that image.
+tar -xzf "$RELEASE/pilottree-$VERSION.tar.gz" -C "$OUT/next"
+mv "$OUT/next/pilottree-$VERSION" "$OUT/next/pilottree-$next"
+echo "$next" > "$OUT/next/pilottree-$next/VERSION"
+sed -i "s|image: $REGISTRY_AT/pilottree/pilottree@sha256:[0-9a-f]*\$|image: $REGISTRY_AT/pilottree/pilottree@$digest|" "$OUT/next/pilottree-$next/compose.yml"
+grep -q "image: $REGISTRY_AT/pilottree/pilottree@$digest\$" "$OUT/next/pilottree-$next/compose.yml"
+forge_env > "$OUT/next/pilottree-$next/update/release.env"
+tar -C "$OUT/next" -czf "$FORGE/download/v$next/pilottree-$next.tar.gz" "pilottree-$next"
+(cd "$FORGE/download/v$next" && sha256sum -- * > "$OUT/next/SHA256SUMS" && mv "$OUT/next/SHA256SUMS" SHA256SUMS)
+
+# First as whoever took over the place releases are published would offer
+# it: every file, and a signature — with a key of their own.
+tool keygen /out/other.key >/dev/null
+tool sign --key /out/other.key --public "$(tool public /out/other.key)" "/out/forge/download/v$next/SHA256SUMS" >/dev/null
+cp "$FORGE/download/v$next/SHA256SUMS" "$FORGE/download/v$next/SHA256SUMS.sig" "$FORGE/newest/"
+browser server-update-forged -e OLDER="$VERSION" -e NEWER="$next"
+[ "$(said state)/$(said error)" = failed/signature ] || { cat "$INSTALL/update/says/status"; unwatch; exit 1; }
+[ "$(cat "$INSTALL/VERSION")" = "$VERSION" ] && [ "$(compose exec -T server pt version </dev/null)" = "pt $VERSION" ] \
+    || { unwatch; echo "a release signed with another key changed the installation"; exit 1; }
+echo "  ok  the same files signed with another key: the host says so, names no newer release, and changes nothing"
+
+# Then as the project publishes it.
+tool sign --key /out/release.key --public "$signer" "/out/forge/download/v$next/SHA256SUMS" >/dev/null
+cp "$FORGE/download/v$next/SHA256SUMS" "$FORGE/download/v$next/SHA256SUMS.sig" "$FORGE/newest/"
+printf 'kept through the update' > "$INSTALL/secrets/kept"
+env_before=$(sha256sum < "$INSTALL/.env")
+browser server-update -e OLDER="$VERSION" -e NEWER="$next"
+unwatch
+[ "$(cat "$INSTALL/VERSION")" = "$next" ] || { echo "the installation's files are not $next"; exit 1; }
+[ "$(server_compose exec -T server pt version </dev/null)" = "pt $next" ] || { echo "the server does not say it is $next"; exit 1; }
+docker inspect --format '{{.Image}} {{.Config.Image}}' "${PROJECT}-server-1" | grep -q "@$digest\$" || { echo "the server does not run the image the release names"; exit 1; }
+[ "$(said installed)/$(said before)/$(said newer)/$(said state)" = "$next/$VERSION/no/idle" ] || { cat "$INSTALL/update/says/status"; exit 1; }
+[ "$(cat "$INSTALL/secrets/kept")" = 'kept through the update' ] && [ "$(sha256sum < "$INSTALL/.env")" = "$env_before" ] \
+    || { echo "what is the owner's was not left alone"; exit 1; }
+[ "$(compose exec -T db psql -qAt -U pilottree -d pilottree -c "SELECT count(*) FROM event WHERE type = 'server.update_requested'" </dev/null)" = 1 ]
+[ -z "$(ls -A "$INSTALL/update/ask")" ]
+echo "  ok  the server is $next: its files, the image they name, what it says of itself — and what was the owner's is as it was"
+# (0.9 to 0.10: numbers, not letters.)
+
+# The unit itself, where there is a real init: on dev-1, an installation's
+# update/ directory and the same releases, owned by someone who is not root.
+docker exec "$DEV" sh -c 'useradd --create-home keeper 2>/dev/null; rm -rf /srv/pilottree /srv/forge; mkdir -p /srv/pilottree/update'
+docker cp "$INSTALL/update/update.sh" "$DEV:/srv/pilottree/update/update.sh"
+docker cp "$INSTALL/update/release-key.pem" "$DEV:/srv/pilottree/update/release-key.pem"
+docker cp "$INSTALL/init.sh" "$DEV:/srv/pilottree/init.sh"
+docker cp "$FORGE" "$DEV:/srv/forge"
+docker exec "$DEV" sh -e -c "
+    cd /srv/pilottree
+    echo $VERSION > VERSION
+    printf 'PILOTTREE_RELEASE_URL=/srv/forge/download\nPILOTTREE_RELEASE_NEWEST=/srv/forge/newest\n' > update/release.env
+    chown -R keeper: /srv/pilottree && chmod -R a+rX /srv/forge
+    runuser -u keeper -- sh init.sh >/dev/null
+    runuser -u keeper -- sh -c '! sh update/update.sh enable' 2>&1 | grep -q 'run it with sudo'
+    sh update/update.sh enable >/dev/null
+    systemctl is-enabled --quiet pilottree-update.path && systemctl is-active --quiet pilottree-update.path
+    test \"\$(systemctl show -p User --value pilottree-update.service)\" = keeper
+    grep -qx 'watched yes' update/says/status && test \"\$(stat -c %U update/says/status)\" = keeper
+    if grep -q '^checked ' update/says/status; then echo 'it looked before anyone asked'; exit 1; fi
+"
+echo "  ok  on a machine with a real init, enabling it writes a unit that runs as the installation's owner — and looks nowhere until asked"
+# As the server's container would: a file, from someone who is not the owner.
+docker exec "$DEV" sh -c 'echo "now; reboot" > /srv/pilottree/update/ask/check'
+for _ in $(seq 30); do
+    if docker exec "$DEV" grep -q "^newest $next\$" /srv/pilottree/update/says/status 2>/dev/null; then break; fi
+    sleep 1
+done
+docker exec "$DEV" sh -e -c "
+    cd /srv/pilottree
+    grep -qx 'newest $next' update/says/status && grep -qx 'newer yes' update/says/status && grep -qx 'state idle' update/says/status
+    test -z \"\$(ls -A update/ask)\" && test \"\$(cat VERSION)\" = $VERSION
+    sh update/update.sh disable >/dev/null
+    if systemctl is-enabled --quiet pilottree-update.path 2>/dev/null; then echo 'the unit is still enabled'; exit 1; fi
+    test ! -e /etc/systemd/system/pilottree-update.service
+    grep -qx 'watched no' update/says/status
+    touch update/ask/update && sleep 3 && test -e update/ask/update
+"
+echo "  ok  a file put in update/ask is taken up within seconds, by name; disabled, nothing takes it up"
 fi
 
 if begin backup "a backup, copied to a bucket, and a restore from the bucket on a clean host"; then

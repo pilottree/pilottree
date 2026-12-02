@@ -14,10 +14,11 @@ RUN CARGO_BUILD_JOBS=4 cargo install --locked cargo-deny --version "${CARGO_DENY
  && rm -rf /usr/local/cargo/registry
 
 # What the tests of sessions run: tmux for the sessions themselves, and SOPS
-# with age for a secret backend to read. (After the slow layer above, so
-# that changing these does not rebuild it.)
+# with age for a secret backend to read; and openssl, which the script that
+# updates an installation checks a release with. (After the slow layer
+# above, so that changing these does not rebuild it.)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tmux age curl procps \
+ && apt-get install -y --no-install-recommends tmux age curl procps openssl \
  && rm -rf /var/lib/apt/lists/*
 ARG SOPS_VERSION=3.13.3
 RUN arch="$(dpkg --print-architecture)" \

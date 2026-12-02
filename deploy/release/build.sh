@@ -11,6 +11,7 @@
 #   --public KEY       its public half; read from deploy/release/release-key.pub if not given
 #   --registry R       where the images go (deploy/release/project.env)
 #   --url U            where the release's files will be fetched from (the same)
+#   --newest U         where the newest release's files will be fetched from (the same)
 #   --platforms P      linux/amd64,linux/arm64
 #   --out DIR          where the release's files are written: dist
 #   --untagged         for trying this out: any commit, any state of the files —
@@ -24,7 +25,7 @@ cd "$(dirname "$0")/../.."
 . deploy/release/project.env
 
 version= key= public= platforms=linux/amd64,linux/arm64 out=dist untagged=
-registry=$PILOTTREE_REGISTRY url=$PILOTTREE_RELEASE_URL named_registry=
+registry=$PILOTTREE_REGISTRY url=$PILOTTREE_RELEASE_URL newest=$PILOTTREE_RELEASE_NEWEST named_registry=
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) version=$2; shift 2 ;;
@@ -32,6 +33,7 @@ while [ $# -gt 0 ]; do
         --public) public=$2; shift 2 ;;
         --registry) registry=$2; named_registry=yes; shift 2 ;;
         --url) url=$2; shift 2 ;;
+        --newest) newest=$2; shift 2 ;;
         --platforms) platforms=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         --untagged) untagged=yes; shift ;;
@@ -113,7 +115,7 @@ cp "$work/parts/THIRD-PARTY-NOTICES.txt" "$out/THIRD-PARTY-NOTICES.txt"
 
 say "the files to install from"
 bundle=$work/pilottree-$version
-mkdir -p "$bundle/agent" "$bundle/demo" "$bundle/browser"
+mkdir -p "$bundle/agent" "$bundle/demo" "$bundle/browser" "$bundle/update"
 # The same files as in deploy/, with each image named by the digest it was
 # pushed as — so that the signature over this release covers what is run.
 pin() { sed -e "s|\${$1:-[^}]*}|$2|" -e '/^    build:$/,/^      dockerfile: /d' -e 's|deploy/||g' "$3" > "$4"
@@ -128,6 +130,16 @@ sed 's|deploy/||g' deploy/init.sh > "$bundle/init.sh"
 sed 's|deploy/||g' deploy/.env.example > "$bundle/.env.example"
 cp deploy/browser/Dockerfile deploy/browser/pt-chromium "$bundle/browser/"
 cp LICENSE "$out/THIRD-PARTY-NOTICES.txt" "$bundle/"
+# What brings the installation to the release after this one: the script,
+# where it asks, and the key it checks the answer with — this release's,
+# as openssl reads it.
+tool pem "$public" > "$work/key.pem"
+if [ -z "$untagged" ]; then
+    cmp -s "$work/key.pem" deploy/release/release-key.pem || fail "deploy/release/release-key.pem is not the key in release-key.pub as openssl reads it"
+fi
+cp deploy/update/update.sh "$bundle/update/update.sh"
+cp "$work/key.pem" "$bundle/update/release-key.pem"
+printf 'PILOTTREE_RELEASE_URL=%s\nPILOTTREE_RELEASE_NEWEST=%s\n' "$url" "$newest" > "$bundle/update/release.env"
 echo "$version" > "$bundle/VERSION"
 sed "s|@VERSION@|$version|g" deploy/release/BUNDLE.md > "$bundle/README.md"
 # The same bytes whenever it is made from the same commit.
@@ -136,10 +148,6 @@ tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$when" 
 
 # What installs it: this release's version, where it is fetched from, and
 # the key it is checked against, written into the script.
-tool pem "$public" > "$work/key.pem"
-if [ -z "$untagged" ]; then
-    cmp -s "$work/key.pem" deploy/release/release-key.pem || fail "deploy/release/release-key.pem is not the key in release-key.pub as openssl reads it"
-fi
 awk -v version="$version" -v url="$url" -v keyfile="$work/key.pem" '
     /^@RELEASE_KEY_PEM@$/ { while ((getline line < keyfile) > 0) print line; next }
     { gsub(/@VERSION@/, version); gsub(/@RELEASE_URL@/, url); print }' deploy/release/install.sh > "$out/install.sh"

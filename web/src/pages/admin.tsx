@@ -1,11 +1,11 @@
 // The platform's administration: accounts, invitations, settings, the
-// platform's own events, the server's health.
-import { useState } from "react";
+// platform's own events, the server's health and its own version.
+import { useEffect, useRef, useState } from "react";
 
 import { type EventRow, type Subjects, del, get, patch, post } from "../api";
 import type { Session } from "../app";
 import { label, useI18n } from "../i18n";
-import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Loading, Tabs, TextInput, Time, useAction, useLoad } from "../ui";
+import { Button, ConfirmButton, Copyable, Dialog, ErrorText, Field, Link, Loading, Tabs, TextInput, Time, useAction, useLoad, usePoll } from "../ui";
 import { Agents, Backups } from "./fleet";
 import { EventTable } from "./tree";
 import { ServicesAdmin } from "./automation";
@@ -455,17 +455,151 @@ function Health() {
     [t("health.owner"), health.data.project_owner_missing_from == null ? t("health.ownerPresent") : t("health.ownerMissing")],
   ];
   return (
-    <section className="card">
-      <table>
-        <tbody>
-          {rows.map(([name, value]) => (
-            <tr key={name}>
-              <th>{name}</th>
-              <td>{value}</td>
-            </tr>
+    <>
+      <ServerVersion />
+      <section className="card">
+        <table>
+          <tbody>
+            {rows.map(([name, value]) => (
+              <tr key={name}>
+                <th>{name}</th>
+                <td>{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </>
+  );
+}
+
+interface Update {
+  version: string;
+  host: boolean;
+  offered: boolean;
+  asked: { what: "check" | "update"; at: string } | null;
+  said: {
+    installed: string | null;
+    newest: string | null;
+    newer: boolean;
+    checked_at: string | null;
+    before: string | null;
+    state: string;
+    changed_at: string | null;
+    error: string | null;
+    detail: string | null;
+  } | null;
+}
+
+// How long the host may leave a request lying before the console says so.
+const UNANSWERED_MS = 20000;
+
+// Which release runs, which is the newest as far as the server's host was
+// asked, and the two things the host can be asked: to look, and to install
+// it. The server itself fetches nothing and replaces nothing.
+function ServerVersion() {
+  const { t } = useI18n();
+  const poll = usePoll(() => get<Update>("/api/v1/admin/update"), [], 2000);
+  // While the server is away being replaced, what it last said stays.
+  const last = useRef<Update | null>(null);
+  if (poll.data) last.current = poll.data;
+  const update = last.current;
+  const away = !poll.data && !poll.loading && Boolean(poll.error);
+  // The version this page was loaded from: a newer server serves a newer console.
+  const loaded = useRef<string | null>(null);
+  useEffect(() => {
+    if (update && loaded.current == null) loaded.current = update.version;
+  }, [update]);
+  const act = useAction();
+  if (!update) return poll.error ? <ErrorText error={poll.error} /> : null;
+  const said = update.said;
+  const state = said?.state ?? "idle";
+  const working = state !== "idle" && state !== "failed";
+  const busy = act.busy || working || update.asked != null;
+  const unanswered = update.asked != null && Date.now() - new Date(update.asked.at).getTime() > UNANSWERED_MS;
+  const ask = (path: string) => act.run(() => post(path));
+  return (
+    <section className="card" data-testid="server-version">
+      <h2>{t("update.title")}</h2>
+      <p>
+        <span data-testid="update-runs">{t("update.runs", { version: update.version })}</span>{" "}
+        {said?.newest != null &&
+          (said.newer ? (
+            <strong data-testid="update-newest">{t("update.out", { version: said.newest })}</strong>
+          ) : (
+            <span data-testid="update-newest">{t("update.isNewest")}</span>
           ))}
-        </tbody>
-      </table>
+      </p>
+      {loaded.current != null && loaded.current !== update.version && (
+        <p className="warning" data-testid="update-reload">
+          {t("update.reloadHint", { version: update.version })}{" "}
+          <Button onClick={() => window.location.reload()}>{t("update.reload")}</Button>
+        </p>
+      )}
+      {said?.before != null && said.installed === update.version && state === "idle" && (
+        <p className="muted" data-testid="update-done">
+          {t("update.done", { before: said.before })} <Link to="/admin/agents">{t("update.agents")}</Link>
+        </p>
+      )}
+      {update.offered ? (
+        <>
+          {working && (
+            <p className="warning" data-testid="update-state">
+              {t(`update.state.${state}`, { version: said?.newest ?? "" })}
+            </p>
+          )}
+          {away && working && <p className="muted">{t("update.away")}</p>}
+          {!working && update.asked != null && (
+            <p className="muted" data-testid="update-asked">
+              {unanswered ? t("update.unanswered") : t("update.asked")}
+            </p>
+          )}
+          {state === "failed" && (
+            <p className="error" data-testid="update-failed">
+              {t.has(`update.error.${said?.error}`) ? t(`update.error.${said?.error}`) : t("update.error.other")}
+              {said?.detail && (
+                <>
+                  {" "}
+                  <code>{said.detail}</code>
+                </>
+              )}
+            </p>
+          )}
+          <ErrorText error={act.error} />
+          <div className="actions">
+            <Button disabled={busy} onClick={() => ask("/api/v1/admin/update/check")}>
+              {said?.checked_at ? t("update.checkAgain") : t("update.check")}
+            </Button>
+            {said?.newer && said.newest != null && (
+              <ConfirmButton
+                kind="primary"
+                title={t("update.start", { version: said.newest })}
+                message={t("update.startAsk", { version: said.newest })}
+                confirmLabel={t("update.start", { version: said.newest })}
+                disabled={busy}
+                action={() => post("/api/v1/admin/update")}
+              >
+                {t("update.start", { version: said.newest })}
+              </ConfirmButton>
+            )}
+            {said?.checked_at && (
+              <span className="muted">
+                {t("update.checked")} <Time at={said.checked_at} />
+              </span>
+            )}
+          </div>
+          <p className="hint">{t("update.checkHint")}</p>
+        </>
+      ) : (
+        update.host && (
+          <div data-testid="update-enable">
+            <p className="hint">{t("update.notOffered")}</p>
+            <Copyable text="sudo sh update/update.sh enable" />
+            <p className="hint">{t("update.byHand")}</p>
+            <Copyable text="sh update/update.sh now" />
+          </div>
+        )
+      )}
     </section>
   );
 }

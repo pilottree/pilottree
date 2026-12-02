@@ -56,6 +56,11 @@ pub struct Config {
     /// Where people's own browsers are shown: as previews are, at an
     /// origin that is neither the console's nor the previews'.
     pub browser: Option<Preview>,
+    /// Where the server leaves what it asks of its host — look for a newer
+    /// release, install it — and reads what the host answers
+    /// (`crate::update`). `PILOTTREE_UPDATE_DIR`, optional: without it the
+    /// console only says which version runs.
+    pub update_dir: Option<PathBuf>,
     /// A demonstration: made-up people whom anyone who reaches the console
     /// may be, and a stand-in machine (`crate::demo`). `PILOTTREE_DEMO`.
     /// Only a database that has never held anything else becomes one.
@@ -313,6 +318,7 @@ impl Config {
                 listen,
                 public_origin,
                 web_dir: var("WEB_DIR").map(PathBuf::from),
+                update_dir: var("UPDATE_DIR").map(PathBuf::from),
                 trust_forwarded_for,
                 demo,
             })

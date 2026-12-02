@@ -8,7 +8,7 @@ one by hand.
 | | |
 | --- | --- |
 | three images, for x86_64 and arm64 | `pilottree` (the server, with the agent programs for both kinds of machine inside), `pilottree-agent` (the agent as a container), `pilottree-demo` (the demonstration's stand-in machine) |
-| `pilottree-<version>.tar.gz` | the files an installation is made from: the compose files with **each of PilotTree's images named by its digest**, `init.sh`, the demonstration, the browser image's source, the notices |
+| `pilottree-<version>.tar.gz` | the files an installation is made from: the compose files with **each of PilotTree's images named by its digest**, `init.sh`, the demonstration, the browser image's source, the notices — and `update/`: the script that brings the installation to the release after this one, where it will look, and this release's key to check that one with |
 | `pt-agent-<version>-x86_64-linux`, `…-aarch64-linux` | the agent programs, one file each, for installing by hand |
 | `pilottree-<version>.cdx.json` | what it is all made of (CycloneDX) |
 | `THIRD-PARTY-NOTICES.txt` | the same, for people, with the licence texts |
@@ -93,10 +93,21 @@ server.
    it as a stranger would, and `docker compose -f
    /tmp/try/demo/compose.yml up` runs it.
 6. Publish: a release on the forge for the tag, with every file of `dist/`
-   attached and the changelog's section as its text.
+   attached and the changelog's section as its text. **Publishing is
+   what tells installations**: from then on the forge answers "the
+   newest release" with this one, and every installation whose
+   administrator asks is offered it (`update/update.sh`; a draft and a
+   pre-release are not offered). Look at it first — step 5.
 
-`deploy/release/project.env` says where images and files are published. A
-fork that makes its own releases changes that file and has its own key.
+`deploy/release/project.env` says where images and files are published,
+and where the newest release's files are found. A fork that makes its
+own releases changes that file and has its own key.
+
+**The key in a release is the key the next one is checked with.** An
+installation updates only to a release signed with the key in its own
+`update/release-key.pem`. To change the release key, make one release
+signed with the old key that carries the new one, and only then sign
+with the new.
 
 **Building for both kinds of machine** needs no emulation for the server
 and the agent: they are compiled for the other kind on the machine doing

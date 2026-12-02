@@ -191,6 +191,11 @@ pub mod event {
     pub const AGENT_UPDATE_REFUSED: &str = "agent.update_refused";
     pub const AGENT_UPDATE_CANCELLED: &str = "agent.update_cancelled";
 
+    /// The server's host was asked which release is the newest.
+    pub const SERVER_UPDATE_CHECK_REQUESTED: &str = "server.update_check_requested";
+    /// The server's host was asked to install the newest release.
+    pub const SERVER_UPDATE_REQUESTED: &str = "server.update_requested";
+
     pub const BACKUP_CREATED: &str = "backup.created";
     pub const BACKUP_FAILED: &str = "backup.failed";
     /// The backup was made; its copy did not reach the bucket.
@@ -440,6 +445,8 @@ pub mod event {
         AGENT_UPDATE_FAILED,
         AGENT_UPDATE_REFUSED,
         AGENT_UPDATE_CANCELLED,
+        SERVER_UPDATE_CHECK_REQUESTED,
+        SERVER_UPDATE_REQUESTED,
         BACKUP_CREATED,
         BACKUP_FAILED,
         BACKUP_UPLOAD_FAILED,

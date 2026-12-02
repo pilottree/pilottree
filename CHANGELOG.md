@@ -5,6 +5,30 @@ it asks of them. Before 1.0 the API, the protocol between servers and
 agents and the format of extension modules may change between releases;
 when one does, it is said here under **Upgrading**.
 
+## 0.3.0 — not released yet
+
+- **The server is updated from its console**: Admin → Health says which
+  release runs; a platform administrator can have the server's host look
+  for a newer one and install it. The host does it (`update/update.sh`),
+  not the server: it checks the release against the release key the
+  installation already holds, installs nothing that is not newer, pulls
+  before it replaces, and puts back a release that does not come up.
+  Enabled on the host, once: `sudo sh update/update.sh enable`.
+- **The same script is the way by hand**: `sh update/update.sh now`, in
+  place of fetching the newest `install.sh` and running it unchecked.
+- **Looking for a newer release is the one thing that asks outside**,
+  and only when an administrator presses the button or someone runs the
+  script. Nothing looks by itself.
+
+### Upgrading
+
+- From 0.2.0 or earlier, once more the way it was: `install.sh --dir .`
+  and `docker compose up -d` (`docs/INSTALL.md`, Upgrading). From this
+  release on: `sh update/update.sh now`, or the console.
+- `compose.yml` mounts two new directories into the server, `update/ask`
+  and `update/says`; `init.sh` makes them (the installer runs it). Until
+  `update.sh enable` is run on the host, nothing reads what is put there.
+
 ## 0.2.0 — 2026-12-02
 
 - **A machine keeps the AI runtimes its sessions use**: `sudo pt-agent

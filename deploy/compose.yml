@@ -35,6 +35,9 @@ services:
       # of its own. Naming it lets browsers be switched on (docs/INSTALL.md).
       PILOTTREE_BROWSER_URL: ${PILOTTREE_BROWSER_URL:-}
       PILOTTREE_BROWSER_LISTEN: ${PILOTTREE_BROWSER_LISTEN:-}
+      # Where the server leaves what it asks of this host, and reads the
+      # answer: see the two directories below.
+      PILOTTREE_UPDATE_DIR: /update
     secrets:
       - database_url
       - backup_passphrase
@@ -44,6 +47,13 @@ services:
       # Where backups are written. Point it at a directory that is copied
       # off this machine: a backup beside what it backs up protects little.
       - ${PILOTTREE_BACKUP_PATH:-backups}:/backups
+      # Updating from the console (docs/INSTALL.md, Upgrading): the server
+      # leaves an empty file here whose name says what it asks — look for a
+      # newer release, or install it — and reads what update/update.sh on
+      # this host answered. It can ask for nothing else, and until someone
+      # on this host enables it, nothing does what is asked.
+      - ./update/ask:/update/ask
+      - ./update/says:/update/says:ro
     ports:
       # Local only by default: put a reverse proxy with TLS in front.
       - "${PILOTTREE_BIND:-127.0.0.1:8080}:8080"

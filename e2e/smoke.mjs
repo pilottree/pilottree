@@ -2023,6 +2023,76 @@ try {
     await owner.getByRole("heading", { name: "My page", exact: true }).waitFor();
     expect(errors.length === 0, `no errors in the page (${errors.join("; ")})`);
     await save();
+  } else if (phase === "server-update-none") {
+    // Nobody on the server's host has said that the console may ask it for
+    // anything: the console says which version runs, and how that is done.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/admin/health`);
+    const card = owner.getByTestId("server-version");
+    await card.getByText(`This server runs ${process.env.OLDER}.`).waitFor();
+    await card.getByTestId("update-enable").getByText("sudo sh update/update.sh enable").waitFor();
+    expect((await card.getByRole("button", { name: /Check|Update/ }).count()) === 0, "until the host is told to answer, the console offers to ask it nothing — and says what to run there");
+    await save();
+  } else if (phase === "server-update-check") {
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/admin/health`);
+    const card = owner.getByTestId("server-version");
+    await card.getByText("It is the only thing PilotTree ever asks of anyone outside.").waitFor();
+    expect((await card.getByTestId("update-newest").count()) === 0, "nothing is said of a newest release before anyone asked");
+    await card.getByRole("button", { name: "Check for a newer release" }).click();
+    await card.getByText("That is the newest release.").waitFor({ timeout: 60000 });
+    await card.getByRole("button", { name: "Check again" }).waitFor();
+    expect((await card.getByRole("button", { name: /^Update to/ }).count()) === 0, `asked, the host says ${process.env.OLDER} is the newest release: there is nothing to update to`);
+    await owner.goto(`${base}/admin/events`);
+    await owner.getByText("The server's host was asked which release is the newest").first().waitFor();
+    expect(true, "that it was asked is on record");
+    await save();
+  } else if (phase === "server-update-forged") {
+    // A newer release is where releases are published — signed with a key
+    // that is not this installation's.
+    const { page: owner, save } = await ownerPage(browser);
+    await owner.goto(`${base}/admin/health`);
+    const card = owner.getByTestId("server-version");
+    await card.getByRole("button", { name: "Check again" }).click();
+    await card.getByTestId("update-failed").getByText("not signed with this installation's release key").waitFor({ timeout: 60000 });
+    expect(!(await card.innerText()).includes(process.env.NEWER), "a release signed with another key is not so much as named");
+    expect((await card.getByRole("button", { name: /^Update to/ }).count()) === 0, "and cannot be asked for");
+    await owner.screenshot({ path: "out/15-update-forged.png", fullPage: true });
+    await save();
+  } else if (phase === "server-update") {
+    const { page: owner, secret, save } = await ownerPage(browser);
+    await owner.goto(`${base}/admin/health`);
+    let card = owner.getByTestId("server-version");
+    await card.getByRole("button", { name: "Check again" }).click();
+    await card.getByTestId("update-newest").getByText(`${process.env.NEWER} is out.`).waitFor({ timeout: 60000 });
+    expect(true, `asked again, the host found ${process.env.NEWER}, signed with the release key`);
+    await owner.screenshot({ path: "out/15-update-out.png", fullPage: true });
+    await card.getByRole("button", { name: `Update to ${process.env.NEWER}` }).click();
+    const sure = owner.locator("dialog[open]");
+    await sure.getByText("puts back what runs now if the new one does not come up").waitFor();
+    await sure.getByRole("button", { name: `Update to ${process.env.NEWER}` }).click();
+    await confirmIfAsked(owner, secret, card.getByTestId("update-state").or(card.getByTestId("update-asked")).or(card.getByTestId("update-reload")).first());
+    await owner.screenshot({ path: "out/15-updating.png", fullPage: true });
+    // The host fetches it, checks it, replaces the server. The page waits
+    // through the server being away.
+    await card.getByTestId("update-reload").waitFor({ timeout: 420000 });
+    expect((await card.getByTestId("update-reload").innerText()).includes(`The server is now ${process.env.NEWER}`), "the page stayed through the server being replaced, and says the server is a newer one now");
+    await card.getByRole("button", { name: "Reload" }).click();
+    card = owner.getByTestId("server-version");
+    await card.getByText(`This server runs ${process.env.NEWER}.`).waitFor();
+    await card.getByTestId("update-done").getByText(`Updated from ${process.env.OLDER}.`).waitFor();
+    await card.getByText("That is the newest release.").waitFor();
+    expect(true, `the console is ${process.env.NEWER}'s, the owner is still signed in, and it says where it came from`);
+    await owner.screenshot({ path: "out/15-updated.png", fullPage: true });
+    await owner.goto(`${base}/admin/events`);
+    await owner.getByText("The server's host was asked to install the newest release").first().waitFor();
+    expect(true, "who asked for the update is on record");
+    await owner.goto(`${base}/tree`);
+    for (const machine of ["web-1", "db-1", "dev-1"]) {
+      await owner.locator(".tree a", { hasText: machine }).locator(".dot.agent-online").waitFor({ timeout: 90000 });
+    }
+    expect(true, "the agents are back with the newer server");
+    await save();
   } else if (phase === "backup") {
     const { page: owner, secret, save } = await ownerPage(browser);
     await owner.goto(`${base}/admin/backups`);

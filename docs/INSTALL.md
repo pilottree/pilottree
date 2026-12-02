@@ -1285,18 +1285,64 @@ Restore refuses to run over an installation that holds anything.
 ## Upgrading
 
 Read the section of [`CHANGELOG.md`](../CHANGELOG.md) for the version you
-are going to: before 1.0 it may ask something of you. Then, in the
-installation's directory:
+are going to: before 1.0 it may ask something of you. Then, on the
+server's host, in the installation's directory:
+
+    sh update/update.sh check    # which release is the newest; changes nothing
+    sh update/update.sh now      # fetches it, checks it, starts it
+
+as whoever runs `docker compose` there. Or **from the console**: once,
+
+    sudo sh update/update.sh enable
+
+and from then on a platform administrator has **Check for a newer
+release** and **Update to …** under Admin → Health.
+
+Either way it is the same script, and it does this:
+
+1. It asks where releases are published (`update/release.env`) for the
+   newest release's list of files and its signature, and checks the
+   signature with the release key in `update/release-key.pem` — the key
+   the release you are running was itself checked with. The newest
+   version is read from that signed list. **This is the only time
+   PilotTree asks anything of anyone outside**, and it happens only
+   when you run the script or press the button: nothing looks by itself.
+2. A release that is not newer than the one installed is left alone,
+   whoever signed it.
+3. It fetches the release's files, checks them against the list, pulls
+   the images they name by their digests — and only then replaces the
+   installation's files and runs `docker compose up -d`. `secrets/` and
+   `.env` are yours and are left as they are; any secret a newer
+   version needs is created.
+4. If the new server is not up within five minutes, the files of the
+   one before are put back and it is started again. (The server makes a
+   backup before it changes its database. Where the new one got as far
+   as changing it, the one before refuses that database: restore the
+   backup — *Backup and restore*, above — into the version before.)
+
+Then update the agents (Admin → Agents). An agent that came from a
+release takes a newer program only when the release's key signed it —
+which the ones your server now hands out are.
+
+**What `enable` sets up**: a systemd unit, `pilottree-update.path`,
+that watches `update/ask` and runs `sh update/update.sh asked` as the
+owner of the installation's directory — who must be able to run `docker
+compose`. The server leaves an empty file there named `check` or
+`update`; the name is the whole request, and which release or where
+from is not the server's to say. `sudo sh update/update.sh disable`
+removes the unit. On a host without systemd, run `sh
+/path/to/update/update.sh asked` from cron every minute instead. What
+the unit did is in `journalctl -u pilottree-update`.
+
+**Coming from 0.2.0 or earlier**, which had no `update/`: once more the
+way it was —
 
     curl -fsSLO https://github.com/pilottree/pilottree/releases/latest/download/install.sh
     sh install.sh --dir .    # checks the newer release and unpacks it over this one
     docker compose up -d
 
-`secrets/` and `.env` are yours and are left as they are; the installer
-creates any secret a newer version needs. Then update the agents (Admin →
-Agents). An agent that came from a release takes a newer program only
-when the release's key signed it — which the ones your server now hands
-out are.
+(That script carries its key with it and nothing checks the script; the
+one in `update/` was checked with the release it came in.)
 
 (From a checkout: `git pull`, `sh deploy/init.sh`, `docker compose -f
 deploy/compose.yml up -d --build`.)
@@ -1454,4 +1500,7 @@ everything that is wrong.
 - The event log is append-only and hash-chained: tampering shows
   (`pt doctor`, or Admin → Events). It does not make the log
   impossible to rewrite for someone who owns the database.
-- PilotTree sends nothing anywhere. There is no telemetry.
+- PilotTree sends nothing anywhere by itself. There is no telemetry.
+  One thing asks outside, and only when someone says so: looking for a
+  newer release (*Upgrading*) — the server's host fetches the newest
+  release's list of files from where releases are published.

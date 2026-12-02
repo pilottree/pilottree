@@ -38,6 +38,7 @@ pub mod state;
 pub mod timeline;
 pub mod tools;
 pub mod tunnel;
+pub mod update;
 
 use axum::Router;
 use axum::extract::{Request, State};

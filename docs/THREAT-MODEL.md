@@ -214,6 +214,16 @@ person types to sign in to a runtime passes through the server as every
 key typed at a session's terminal does — on a machine that hosts
 sessions, whoever controls the server already types into them.
 
+**Its own host** is one more machine, and the same holds there. A server
+asks its host for one of two things — look for a newer release, install
+it — by leaving an empty file whose name is the request, and only where
+someone on the host enabled that (`update/update.sh enable`). Whoever
+controls the server can so have the host look where releases are
+published, once a minute at most, and install the newest release **the
+release key signed** that is newer than the one installed; and can keep
+that unit busy or make it fail. They cannot say which release or from
+where, go back to an older one, or have anything else run on the host.
+
 That table is the point of the agent's design: **a machine protects itself
 from its server**, by a file the server cannot change, checks that run on
 the machine (`agent/src/ops.rs`), and a narrow root helper that acts only
@@ -272,6 +282,12 @@ you would give a shell on that machine.
 - Agents from a release take a newer program only when the release key
   signed it, only a newer one, and only after it has shown it can reach
   the server; a failed one is put back.
+- An installation is brought to a newer release (`update/update.sh`)
+  only when that release's list of files is signed with the release key
+  the installation **already holds**, and only to a newer one. The
+  script and the key came in the release before and were checked with
+  it; which release is the newest is read from the signed list, not
+  from what the place it was fetched from says.
 - Dependencies are pinned by lock files and checked for known
   vulnerabilities and licences on every change; `unsafe` is forbidden in
   this code. Each release lists what it is made of
@@ -291,8 +307,12 @@ through their digests in the signed files, which helps nobody who pulls an
 image by its tag; PostgreSQL's image is named by its tag. **The installer
 checks everything but itself**: whoever can replace a release's files can
 replace `install.sh` and the key in it — compare that key with the one in
-the repository. A release that is old and genuinely signed still passes:
-nothing says which is the newest. Builds are not reproducible bit for bit.
+the repository. That is so for a first installation; an update goes by
+the key already there. A release that is old and genuinely signed still
+passes a first installation: nothing says which is the newest. (An
+update refuses one that is not newer than what is installed; whoever
+controls where releases are published can still keep an installation
+from hearing of a newer one.) Builds are not reproducible bit for bit.
 
 ### Whoever takes a backup, or the bucket it is in
 

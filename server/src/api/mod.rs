@@ -28,6 +28,7 @@ pub mod sessions;
 pub mod setup;
 pub mod timeline;
 pub mod tree;
+pub mod update;
 pub mod work;
 
 use crate::authz::Stage;
@@ -104,6 +105,9 @@ pub fn api() -> Api {
         .route("GET",    "/api/v1/admin/events",                    Platform, NO, "Events that are not about a node", admin::platform_events)
         .route("GET",    "/api/v1/admin/events/verify",             Platform, NO, "Check the event log's hash chain", admin::verify_events)
         .route("GET",    "/api/v1/admin/health",                    Platform, NO, "The state of the server", admin::health)
+        .route("GET",    "/api/v1/admin/update",                    Platform, NO, "The release this server runs, and the newest its host found when last asked", update::get)
+        .route("POST",   "/api/v1/admin/update/check",              Platform, NO, "Ask the server's host which release is the newest", update::check)
+        .route("POST",   "/api/v1/admin/update",                    Platform, REAUTH, "Ask the server's host to install the newest release", update::start)
         .route("GET",    "/api/v1/admin/backups",                   Platform, NO, "The backups, and whether one can be made", backups::list)
         .route("POST",   "/api/v1/admin/backups",                   Platform, REAUTH, "Make a backup now", backups::create)
         .route("DELETE", "/api/v1/admin/backups/{name}",            Platform, REAUTH, "Delete a backup", backups::remove)

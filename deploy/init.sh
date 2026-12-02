@@ -41,4 +41,14 @@ if [ ! -e secrets/backup_s3_secret ]; then
     chmod 644 secrets/backup_s3_secret
 fi
 
+# Where the console leaves what it asks of this host — look for a newer
+# release, install it — and where the host answers (update/update.sh).
+# Nothing reads what is asked until someone on this host says so. The
+# first is written to by the container's unprivileged user; the directory
+# above both keeps other users of this host out.
+mkdir -p update/ask update/says
+chmod 700 update
+chmod 777 update/ask
+chmod 755 update/says
+
 echo "deploy/secrets is ready. Keep it out of version control."

@@ -160,6 +160,17 @@ impl TestApp {
         Self::assemble(pool, config, |_| Programs::default())
     }
 
+    /// A server on a host it can ask for a newer release: the two
+    /// directories every installation has, and nothing in them yet.
+    pub async fn with_update_dir() -> Self {
+        let (pool, mut config) = installation(Some(template().await)).await;
+        let dir = config.data_dir.join("update");
+        std::fs::create_dir_all(dir.join("ask")).unwrap();
+        std::fs::create_dir_all(dir.join("says")).unwrap();
+        config.update_dir = Some(dir);
+        Self::assemble(pool, config, |_| Programs::default())
+    }
+
     /// A server that shows what sessions serve, at an origin of its own.
     pub async fn with_previews() -> Self {
         let (pool, mut config) = installation(Some(template().await)).await;
